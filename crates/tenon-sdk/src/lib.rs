@@ -182,15 +182,18 @@ impl Client {
             Backend::Remote(http) => http.post("sessions", &req, key).await,
         }
     }
-    pub async fn start(&self, req: StartRun, key: &str) -> Result<RunHandle> {
-        let view: RunView = match &self.0 {
+    /// Return the exact admission receipt, including on idempotent replay after progress.
+    pub async fn admit_run(&self, req: StartRun, key: &str) -> Result<RunView> {
+        match &self.0 {
             Backend::Embedded(db) => {
                 let key = key.to_owned();
-                db.query(move |s| s.start_run(req, &key)).await?
+                db.query(move |s| s.start_run(req, &key)).await
             }
-            Backend::Remote(http) => http.post("runs", &req, key).await?,
-        };
-        Ok(self.run(view.id))
+            Backend::Remote(http) => http.post("runs", &req, key).await,
+        }
+    }
+    pub async fn start(&self, req: StartRun, key: &str) -> Result<RunHandle> {
+        Ok(self.run(self.admit_run(req, key).await?.id))
     }
     pub fn run(&self, id: RunId) -> RunHandle {
         RunHandle {

@@ -293,6 +293,9 @@ fn main() -> ExitCode {
 }
 
 fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
+    if let Some(result) = runs::remote(&cli.command) {
+        return result;
+    }
     if matches!(&cli.command, Command::Catalog(options) if options.server.is_some())
         && let Command::Catalog(options) = cli.command
     {

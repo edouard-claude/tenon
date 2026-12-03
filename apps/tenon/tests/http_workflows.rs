@@ -2310,3 +2310,146 @@ fn browser_text_attachments_bind_to_owner_session_and_reach_the_model_as_data() 
             .is_err()
     );
 }
+
+#[test]
+fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
+    use tenon_runtime::{
+        config::ConfigRevision,
+        runs::{Authority, RunService, StartRun, StartSession},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = home.path().join("controls.toml");
+    std::fs::write(
+        &path,
+        include_str!("../../../specification/examples/tenon.toml")
+            .replace("model = \"local\"", "model = \"delegated\""),
+    )
+    .unwrap();
+    let config = ConfigRevision::load(&path).unwrap();
+    let mut db = tenon_store::Store::open(home.path()).unwrap();
+    let ws = db.register_workspace(root.path(), "controls").unwrap();
+    let auth = Authority::local(&db).unwrap();
+    let mut local = RunService::new(&mut db, &auth, Some(&config));
+    let session = local
+        .start_session(
+            StartSession {
+                workspace_id: ws.id,
+                title: None,
+            },
+            KEY_A,
+        )
+        .unwrap();
+    let lost = local
+        .start_run(
+            StartRun {
+                session_id: session.id.clone(),
+                agent: "reviewer".into(),
+                input: "seed interrupted attempt".into(),
+                contract_revision: None,
+            },
+            KEY_A,
+        )
+        .unwrap();
+    let claim = tenon_protocol::Event {
+        version: 1,
+        run_id: lost.id.clone(),
+        seq: lost.last_seq.next().unwrap(),
+        generation: lost.generation.next().unwrap(),
+        at: "2026-01-01T12:00:00Z".into(),
+        kind: "run.transition".into(),
+        data: serde_json::from_value(
+            json!({"from":"queued","to":"running","reason":"fixture_claim"}),
+        )
+        .unwrap(),
+        caused_by: None,
+        effect_id: None,
+        projection_delta_ref: None,
+    };
+    db.append(&claim, lost.generation).unwrap();
+    drop(db);
+    let server = Server::start_config(home, Some(path));
+    let origin = format!("http://{}", server.addr);
+    let missing = root.path().join("must-not-be-opened.toml");
+    let run_cli = |args: &[&str], token: &str, env_origin: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tenon"));
+        cmd.arg("--home")
+            .arg(server._dir.path())
+            .arg("--config")
+            .arg(&missing)
+            .env_remove("TENON_ORIGIN")
+            .env("TENON_API_TOKEN", token)
+            .args(args);
+        if env_origin {
+            cmd.env("TENON_ORIGIN", &origin);
+        } else {
+            cmd.args(["--server", &origin]);
+        }
+        cmd.output().unwrap()
+    };
+    let owner = CREDENTIAL.strip_prefix("Bearer ").unwrap();
+    let ok = |args: &[&str], env: bool| {
+        let r = run_cli(args, owner, env);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        serde_json::from_slice::<Value>(&r.stdout).unwrap()
+    };
+    let create = [
+        "run",
+        "--session",
+        session.id.as_str(),
+        "--agent",
+        "reviewer",
+        "--idempotency-key",
+        KEY_B,
+        "fixture request",
+    ];
+    let admitted = ok(&create, false);
+    assert_eq!(admitted["state"], "queued");
+    let id = admitted["id"].as_str().unwrap();
+    let cancel = [
+        "cancel",
+        id,
+        "--idempotency-key",
+        KEY_C,
+        "--expected-seq",
+        admitted["last_seq"].as_str().unwrap(),
+    ];
+    let cancelled = ok(&cancel, true);
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(ok(&cancel, false), cancelled);
+    assert_eq!(ok(&create, true), admitted);
+    assert_eq!(
+        run_cli(&["resume", id], owner, false).status.code(),
+        Some(4)
+    );
+    assert_eq!(
+        run_cli(&["cancel", id, "--expected-seq", "invalid"], owner, false)
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_cli(&create, "wrong-credential-01234567890123456", true)
+            .status
+            .code(),
+        Some(3)
+    );
+    let prior = server.get(&format!("/v1/runs/{}", lost.id.as_str())).body;
+    assert_eq!(prior["state"], "interrupted");
+    let resume = [
+        "resume",
+        lost.id.as_str(),
+        "--expected-seq",
+        prior["last_seq"].as_str().unwrap(),
+        "--idempotency-key",
+        KEY_D,
+    ];
+    let resumed = ok(&resume, false);
+    assert_eq!(resumed["state"], "queued");
+    assert_eq!(ok(&resume, true), resumed);
+    assert_eq!(
+        ok(&["cancel", lost.id.as_str()], true)["state"],
+        "cancelled"
+    );
+    assert!(!missing.exists());
+}

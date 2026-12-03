@@ -119,3 +119,15 @@ tenon catalog --server http://127.0.0.1:7337 run review --revision "$REVISION" -
 ```
 
 The home owner can inspect timing and token observations through [run metrics](run-metrics.md).
+
+## CLI against a running server
+
+Use `--server ORIGIN` (alias `--origin`) or set `TENON_ORIGIN` for `run`, `cancel` and `resume`. Supply the applicable bearer credential in `TENON_API_TOKEN`. The CLI sends the request directly to the selected server and prints its JSON receipt. It does not read the local configuration or acquire its home lock. Omitting both origin settings retains local operation.
+
+```sh
+tenon run --server http://127.0.0.1:7337 --session "$SESSION" --agent reviewer --idempotency-key "$KEY" "Review this change"
+tenon cancel --server http://127.0.0.1:7337 "$RUN" --expected-seq "$SEQ" --idempotency-key "$CANCEL_KEY"
+tenon resume --server http://127.0.0.1:7337 "$RUN" --expected-seq "$SEQ" --idempotency-key "$RESUME_KEY"
+```
+
+A repeated admission returns its original receipt even after the run has advanced. When retrying a control request, supply the same `--expected-seq` and key. Omitting the sequence reads the current run state before the mutation. A concurrent update can cause a conflict. Exit codes are 2 for invalid input, 3 for denied access, 4 for conflict or service failure and 5 for an outcome requiring reconciliation.
