@@ -39,6 +39,14 @@ impl<'a> RunService<'a> {
             .create_managed_session(self.authority, request, key)
     }
     pub fn start_run(&mut self, request: StartRun, key: &str) -> Result<RunView, RunError> {
+        self.start_bound_run(request, key, None)
+    }
+    pub(crate) fn start_bound_run(
+        &mut self,
+        request: StartRun,
+        key: &str,
+        parent: Option<&tenon_store::runs::ParentNode<'_>>,
+    ) -> Result<RunView, RunError> {
         self.authority.authorize_write(self.store)?;
         let revision = self.config.ok_or(RunError::Unavailable)?;
         let config = revision.config();
@@ -50,7 +58,7 @@ impl<'a> RunService<'a> {
             .models
             .get(&agent.model)
             .ok_or(RunError::Invalid("unknown model profile"))?;
-        self.store.admit_run(
+        self.store.admit_bound_run(
             self.authority,
             request,
             key,
@@ -61,6 +69,7 @@ impl<'a> RunService<'a> {
                 max_queued: config.limits.max_queued.unwrap_or(128),
                 max_input_bytes: config.limits.max_input_bytes.unwrap_or(1 << 20),
             },
+            parent,
         )
     }
     pub fn status(&self, id: &RunId) -> Result<RunView, RunError> {

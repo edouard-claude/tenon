@@ -69,6 +69,9 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
         tx.execute_batch(include_str!("runs.sql"))?;
         tx.execute_batch(include_str!("plugins.sql"))?;
     }
+    if version < 8 {
+        tx.execute_batch(include_str!("runs/children.sql"))?;
+    }
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())

@@ -1,5 +1,7 @@
 //! Durable execution of immutable local workflow revisions.
+mod agents;
 mod tools;
+use crate::config::ConfigRevision;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,10 +38,14 @@ pub enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
+    Run(#[from] tenon_store::runs::RunError),
+    #[error(transparent)]
     Kernel(#[from] tenon_kernel::workflow::FeedbackError),
 }
 #[derive(Serialize, Deserialize)]
 struct Scope {
+    #[serde(default)]
+    config: Option<String>,
     principal: PrincipalId,
     workspace: WorkspaceId,
     workspace_revision: String,
@@ -65,7 +71,12 @@ fn definition(store: &Store, scope: &Scope) -> Result<WorkflowDefinition, Error>
     }
     Ok(def)
 }
-fn validate(scope: &Scope, def: &Workflow, store: &Store) -> Result<(), Error> {
+fn validate(
+    scope: &Scope,
+    def: &Workflow,
+    store: &Store,
+    cfg: Option<&ConfigRevision>,
+) -> Result<(), Error> {
     if scope.principal != store.owner_id()?
         || store.open_workspace_root(&scope.workspace)?.0.revision != scope.workspace_revision
     {
@@ -74,8 +85,21 @@ fn validate(scope: &Scope, def: &Workflow, store: &Store) -> Result<(), Error> {
     if def.contract_revision.is_some() {
         return Err(Error::Unsupported);
     }
+    let mut children = 0u32;
+    let mut reservation = 0u32;
     for n in &def.nodes {
         match n.kind {
+            NodeKind::Agent => {
+                if scope.config.as_deref() != cfg.map(|c| c.revision()) {
+                    return Err(Error::Denied);
+                }
+                let agent = agents::validate_profile(cfg, &n.target)?;
+                children += 1;
+                reservation = reservation.saturating_add(agent.limits.max_tokens);
+                if children > 32 || reservation > 65536 {
+                    return Err(Error::Limit);
+                }
+            }
             NodeKind::Gate => {}
             NodeKind::Tool => tools::validate_target(store, &n.target)?,
             _ => return Err(Error::Unsupported),
@@ -164,7 +188,18 @@ pub fn admit(
     workspace: &WorkspaceId,
     inputs: Value,
 ) -> Result<RunId, Error> {
+    admit_with_config(store, id, revision, workspace, inputs, None)
+}
+pub fn admit_with_config(
+    store: &mut Store,
+    id: &str,
+    revision: &str,
+    workspace: &WorkspaceId,
+    inputs: Value,
+    cfg: Option<&ConfigRevision>,
+) -> Result<RunId, Error> {
     let scope = Scope {
+        config: cfg.map(|c| c.revision().to_owned()),
         principal: store.owner_id()?,
         workspace: workspace.clone(),
         workspace_revision: store.open_workspace_root(workspace)?.0.revision,
@@ -173,7 +208,7 @@ pub fn admit(
         inputs,
     };
     let def = definition(store, &scope)?;
-    validate(&scope, def.workflow(), store)?;
+    validate(&scope, def.workflow(), store, cfg)?;
     let metadata = put(store, &serde_json::to_value(&scope)?)?;
     let run = format!("run_{}", ulid::Ulid::new())
         .parse()
@@ -186,6 +221,9 @@ pub fn admit(
         "run.transition",
         json!({"from":null,"to":"queued","reason":"workflow_admitted","pinned_revisions":{"workflow":revision,"workflow_launch":metadata,"workspace":scope.workspace_revision}}),
     )?;
+    if let Some(config) = &scope.config {
+        e.data.get_mut("pinned_revisions").ok_or(Error::Stale)?["config"] = json!(config)
+    }
     e.caused_by = Some(workspace.as_str().into());
     store.append(&e, zero)?;
     Ok(run)
@@ -210,6 +248,7 @@ fn scope(store: &Store, run: &RunId, admission: &Event) -> Result<Scope, Error> 
         return Err(Error::Denied);
     }
     Ok(Scope {
+        config: None,
         principal: s.principal,
         workspace: s.definition.workspace_id,
         workspace_revision: s.workspace_revision,
@@ -290,6 +329,8 @@ struct Coordinator<'a> {
     run: &'a RunId,
     revision: &'a str,
     graph: &'a Workflow,
+    config: Option<&'a ConfigRevision>,
+    next_child: Option<RunId>,
     workspace: &'a WorkspaceId,
     engine: WorkflowExecution<'a>,
     nodes: Nodes,
@@ -415,6 +456,12 @@ impl Coordinator<'_> {
                 return Ok(());
             }
             RunState::Cancelling => {
+                if let Some(pending) = self.store.quiesce_children(self.run)? {
+                    if pending == RunState::BlockedUnknown {
+                        transition(self.store, self.run, pending, "child_unknown")?;
+                    }
+                    return Ok(());
+                }
                 self.poll_tools(true)?;
                 if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
                     return Ok(());
@@ -481,6 +528,10 @@ impl Coordinator<'_> {
         }
         loop {
             if self.now() >= self.deadline {
+                if let Some(pending) = self.store.quiesce_children(self.run)? {
+                    transition(self.store, self.run, pending, "child_deadline")?;
+                    return Ok(());
+                }
                 self.poll_tools(true)?;
                 if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
                     return Ok(());
@@ -546,6 +597,18 @@ impl Coordinator<'_> {
                     .graph
                     .nodes
                     .iter()
+                    .any(|n| n.id == execution.node && matches!(n.kind, NodeKind::Agent))
+                {
+                    transition(self.store, self.run, RunState::Running, "agent_node")?;
+                    if self.agent(&execution, &inputs)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                if self
+                    .graph
+                    .nodes
+                    .iter()
                     .any(|n| n.id == execution.node && matches!(n.kind, NodeKind::Tool))
                 {
                     self.prepare_tool(&execution, &inputs)?;
@@ -605,6 +668,14 @@ pub fn advance(
     run: &RunId,
     decision: Option<GateDecision<'_>>,
 ) -> Result<Value, Error> {
+    advance_with_config(store, run, decision, None)
+}
+pub fn advance_with_config(
+    store: &mut Store,
+    run: &RunId,
+    decision: Option<GateDecision<'_>>,
+    cfg: Option<&ConfigRevision>,
+) -> Result<Value, Error> {
     let admission = store
         .events_after(run, Counter::default(), 1)?
         .into_iter()
@@ -612,7 +683,7 @@ pub fn advance(
         .ok_or(Error::Stale)?;
     let s = scope(store, run, &admission)?;
     let def = definition(store, &s)?;
-    if let Err(err) = validate(&s, def.workflow(), store) {
+    if let Err(err) = validate(&s, def.workflow(), store, cfg) {
         if store.run_projection(run)?.state == Some(RunState::Queued) {
             transition(store, run, RunState::Running, "workflow_claim")?;
             transition(store, run, RunState::Failed, "launch_rejected")?;
@@ -642,6 +713,8 @@ pub fn advance(
         run,
         revision: &s.revision,
         graph: def.workflow(),
+        config: cfg,
+        next_child: None,
         workspace: &s.workspace,
         engine,
         nodes,
@@ -651,7 +724,7 @@ pub fn advance(
     runner.drive(decision)?;
     let p = runner.store.run_projection(run)?;
     Ok(
-        json!({"run_id":run,"generation":p.generation,"state":p.state,"workflow_revision":s.revision,"nodes":runner.nodes}),
+        json!({"run_id":run,"generation":p.generation,"state":p.state,"workflow_revision":s.revision,"nodes":runner.nodes,"pending_child":runner.next_child}),
     )
 }
 

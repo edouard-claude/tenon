@@ -70,6 +70,9 @@ fn publish_snapshot(
             match operation {
                 Snapshot::Pack(blobs) => pack(&mut copy, blobs)?,
                 Snapshot::Unpack(home) => {
+                    if version >= 8 {
+                        crate::runs::close_restored_children(&mut copy)?;
+                    }
                     if version >= 7 {
                         crate::plugin_effects::recover_restored_tools(&mut copy)?;
                     }

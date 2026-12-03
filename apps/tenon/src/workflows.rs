@@ -114,7 +114,11 @@ fn definition(path: &Path) -> Result<WorkflowDefinition, (u8, String)> {
     WorkflowDefinition::parse(&read_definition_bytes(path)?).map_err(failure)
 }
 
-pub(super) fn execute(command: WorkflowCommand, home: &Path) -> Result<(), (u8, String)> {
+pub(super) fn execute(
+    command: WorkflowCommand,
+    home: &Path,
+    cfg: Option<&tenon_runtime::config::ConfigRevision>,
+) -> Result<(), (u8, String)> {
     let store = || Store::open(home).map_err(|error| (4, error.to_string()));
     match command {
         WorkflowCommand::Run {
@@ -129,19 +133,16 @@ pub(super) fn execute(command: WorkflowCommand, home: &Path) -> Result<(), (u8, 
             let inputs = tenon_protocol::json::parse_strict(inputs.as_bytes())
                 .map_err(|e| (2, e.to_string()))?;
             let mut store = store()?;
-            let run =
-                tenon_runtime::workflow::admit(&mut store, &id, &revision, &workspace, inputs)
-                    .map_err(runtime_error)?;
-            print_json(
-                &tenon_runtime::workflow::advance(&mut store, &run, None).map_err(runtime_error)?,
+            let run = tenon_runtime::workflow::admit_with_config(
+                &mut store, &id, &revision, &workspace, inputs, cfg,
             )
+            .map_err(runtime_error)?;
+            drive(store, &run, None, cfg)
         }
         WorkflowCommand::Inspect { run, node } => print_json(
             &tenon_runtime::workflow::inspect(&store()?, &run, &node).map_err(runtime_error)?,
         ),
-        WorkflowCommand::Advance { run } => print_json(
-            &tenon_runtime::workflow::advance(&mut store()?, &run, None).map_err(runtime_error)?,
-        ),
+        WorkflowCommand::Advance { run } => drive(store()?, &run, None, cfg),
         WorkflowCommand::Gate {
             run,
             node,
@@ -155,10 +156,7 @@ pub(super) fn execute(command: WorkflowCommand, home: &Path) -> Result<(), (u8, 
                 generation: generation.try_into().map_err(|e: &str| (2, e.to_owned()))?,
                 ordinal,
             };
-            print_json(
-                &tenon_runtime::workflow::advance(&mut store()?, &run, Some(decision))
-                    .map_err(runtime_error)?,
-            )
+            drive(store()?, &run, Some(decision), cfg)
         }
         WorkflowCommand::Validate { path } => {
             let parsed = definition(&path)?;
@@ -204,6 +202,54 @@ pub(super) fn execute(command: WorkflowCommand, home: &Path) -> Result<(), (u8, 
                     .replace_workflow_layout(&id, &if_match, layout)
                     .map_err(failure)?,
             )
+        }
+    }
+}
+
+fn drive(
+    mut store: Store,
+    run: &tenon_core::RunId,
+    mut decision: Option<tenon_runtime::workflow::GateDecision<'_>>,
+    cfg: Option<&tenon_runtime::config::ConfigRevision>,
+) -> Result<(), (u8, String)> {
+    use std::sync::{Arc, Mutex};
+    // No live worker can share this CLI's exclusively owned home at entry.
+    store
+        .recover_abandoned_children(run)
+        .map_err(|e| (e.exit_code(), e.to_string()))?;
+    let db = Arc::new(Mutex::new(store));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| (4, e.to_string()))?;
+    loop {
+        let status = {
+            let mut guard = db
+                .lock()
+                .map_err(|_| (4, "workflow store unavailable".into()))?;
+            tenon_runtime::workflow::advance_with_config(&mut guard, run, decision.take(), cfg)
+                .map_err(runtime_error)?
+        };
+        let Some(child) = status["pending_child"].as_str() else {
+            return print_json(&status);
+        };
+        let child = child
+            .parse()
+            .map_err(|_| (4, "invalid child identity".into()))?;
+        let path = cfg
+            .ok_or_else(|| (3, "workflow agent profile required".into()))?
+            .path()
+            .to_path_buf();
+        if runtime
+            .block_on(tenon_runtime::worker::run_one(
+                db.clone(),
+                path,
+                Some(child),
+            ))
+            .map_err(|e| (4, e.to_string()))?
+            .is_none()
+        {
+            return print_json(&status);
         }
     }
 }
