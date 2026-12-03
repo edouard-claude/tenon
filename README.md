@@ -36,3 +36,7 @@ format 1 home saves a verified SQLite backup beside the database before
 transactionally upcasting its history. Legacy admissions with an empty
 revision map reference the original envelope hash. Opening a home and
 running `doctor` both verify journal deltas and the persisted read views.
+
+Use `tenon --home HOME backup FILE` to snapshot the format 2 database and its
+journal deltas. Restore with `tenon --home NEW_HOME restore FILE`. Both commands
+verify the staged database before publishing it and refuse to overwrite existing data.

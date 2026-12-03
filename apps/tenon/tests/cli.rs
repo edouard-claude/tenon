@@ -48,3 +48,85 @@ fn validates_the_spec_example_and_rejects_cycles() {
         "workflow contains a cycle"
     );
 }
+
+#[test]
+fn backs_up_and_restores_history_without_overwriting_an_existing_home() {
+    let temporary = tempfile::tempdir().unwrap();
+    let original = temporary.path().join("original");
+    let restored = temporary.path().join("restored");
+    let snapshot = temporary.path().join("snapshot.sqlite");
+    fs::create_dir(&original).unwrap();
+    fs::write(
+        original.join("tenon.sqlite"),
+        include_bytes!("../../../crates/tenon-store/tests/fixtures/pre-r2.sqlite"),
+    )
+    .unwrap();
+    let cli = |home: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tenon"));
+        cmd.arg("--home").arg(home);
+        cmd
+    };
+    assert!(
+        cli(&original)
+            .arg("backup")
+            .arg(&snapshot)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let before = fs::read(&snapshot).unwrap();
+    assert!(
+        !cli(&original)
+            .arg("backup")
+            .arg(&snapshot)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(before, fs::read(&snapshot).unwrap());
+    assert!(
+        cli(&restored)
+            .arg("restore")
+            .arg(&snapshot)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let replay = |home: &Path| {
+        let result = cli(home)
+            .args(["replay", "run_00000000000000000000000000"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        result.stdout
+    };
+    let history = replay(&original);
+    assert!(!history.is_empty());
+    assert_eq!(history, replay(&restored));
+    assert!(
+        !cli(&restored)
+            .arg("restore")
+            .arg(&snapshot)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let corrupt = temporary.path().join("corrupt.sqlite");
+    fs::write(&corrupt, b"incomplete backup").unwrap();
+    let failed = temporary.path().join("failed");
+    assert!(
+        !cli(&failed)
+            .arg("restore")
+            .arg(corrupt)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!failed.join("tenon.sqlite").exists());
+}

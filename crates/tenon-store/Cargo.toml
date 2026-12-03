@@ -9,7 +9,7 @@ sha2 = "0.10"
 serde_jcs = "0.1"
 jsonschema = { version = "0.33", default-features = false }
 serde.workspace = true
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.38", features = ["bundled", "backup"] }
 serde_json.workspace = true
 tenon-core.workspace = true
 tenon-kernel.workspace = true

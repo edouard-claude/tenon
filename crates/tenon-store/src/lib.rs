@@ -9,6 +9,7 @@ use std::{
 use tenon_core::{Counter, RunId};
 use tenon_kernel::Projection;
 use tenon_protocol::{Event, RunState};
+mod backup;
 mod journal;
 mod migration;
 use thiserror::Error;
@@ -45,18 +46,7 @@ pub struct Store {
 impl Store {
     /// Acquires the home lock before opening or initializing SQLite.
     pub fn open(home: &Path) -> Result<Self, Error> {
-        fs::create_dir_all(home)?;
-        let ownership = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(home.join("owner.lock"))?;
-        match ownership.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(Error::Busy),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        let ownership = lock_home(home)?;
 
         let mut connection = Connection::open(home.join("tenon.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(2))?;
@@ -189,4 +179,20 @@ enum Writer<'a> {
     Coordinator,
     Runner,
     Reconciliation(&'a str),
+}
+
+fn lock_home(home: &Path) -> Result<File, Error> {
+    fs::create_dir_all(home)?;
+    let ownership = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join("owner.lock"))?;
+    match ownership.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(Error::Busy),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    Ok(ownership)
 }

@@ -18,6 +18,10 @@ struct Cli {
 enum Command {
     /// Initialize the local journal.
     Init,
+    /// Write a verified SQLite snapshot to a new file.
+    Backup { destination: PathBuf },
+    /// Restore a verified snapshot into a fresh home.
+    Restore { snapshot: PathBuf },
     /// Check the local journal against its run projections.
     Doctor,
     /// Check the shape and static topology of a workflow.
@@ -54,6 +58,17 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
     match cli.command {
         Command::Init => {
             open()?;
+        }
+        Command::Backup { destination } => {
+            if !cli.home.join("tenon.sqlite").is_file() {
+                return Err((4, "no Tenon database in the selected home".into()));
+            }
+            open()?
+                .backup(&destination)
+                .map_err(|error| (4, error.to_string()))?;
+        }
+        Command::Restore { snapshot } => {
+            Store::restore(&snapshot, &cli.home).map_err(|error| (4, error.to_string()))?
         }
         Command::Doctor => open()?
             .verify_projections()
