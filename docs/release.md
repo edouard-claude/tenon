@@ -136,3 +136,28 @@ OS high-water mark for the server process over the full test, including shutdown
 The thresholds are regression limits for this workload. Each run stores
 `append.json` and `runtime.json` under its runtime-measurements artifact,
 including the binary digest, commit, platform, workload and results.
+
+## Clean Linux installation and restore drill
+
+The Check job `clean-install-restore` verifies the GNU release archive and builds
+a scratch image from its executable and the exact ELF interpreter and libraries
+reported by the runner's `ldd`. Each invocation uses a read-only root filesystem,
+a numeric unprivileged user, and Docker's `none` network. A host HTTP client
+enters the server's network namespace and requires loopback as its only
+interface. The server image contains neither a shell nor a language runtime.
+
+The drill initializes a fresh home, checkpoints a file, imports a workflow and
+grants a gate with a bound input. It exchanges a single-use browser code and
+retrieves the editor's hashed CSS, bootstrap, bindings and WASM. It backs up
+while the server accepts session writes and restores into a separate home that
+has no mount for the original home. The restored sessions must form a consistent
+prefix of the acknowledged writes. The drill also damages a copy of a packed
+artifact and checks that restore rejects it before publishing the database.
+
+The `clean-install-restore-linux` artifact identifies the archive and image,
+the rootfs file hashes, the workflow and checkpoint, the observed write boundary,
+audit and replay digests, restored artifact digest, local asset responses and
+both SIGTERM exit codes. The final CLI replay must match byte for byte after
+the restored server exits. The pinned Chromium and Firefox jobs exercise browser
+execution and keyboard editing separately. Migration and storage-fault tests
+run in the Rust suite.
