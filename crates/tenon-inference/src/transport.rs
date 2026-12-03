@@ -2,9 +2,8 @@ use crate::{Completion, Failure, FailureClass, Limits, Request, stream::Decoder,
 use reqwest::{
     Client, Url,
     header::{self, HeaderValue},
-    redirect::Policy,
 };
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use tenon_network::loopback_host;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Endpoint {
@@ -161,79 +160,25 @@ impl InferenceClient {
     }
 
     async fn client(&self) -> Result<Client, Failure> {
-        let host = self.endpoint.host_str().expect("validated host");
-        let port = self
-            .endpoint
-            .port_or_known_default()
-            .expect("HTTP(S) endpoint");
-        let mut builder = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(self.limits.timeout);
-        match self.kind {
-            Endpoint::Mlx if host.eq_ignore_ascii_case("localhost") => {
-                builder = builder.resolve(host, SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port));
-            }
-            Endpoint::OpenRouter => {
-                let host = host.trim_matches(['[', ']']);
-                let addrs: Vec<_> = match host.parse::<IpAddr>() {
-                    Ok(ip) => vec![SocketAddr::new(ip, port)],
-                    Err(_) => tokio::time::timeout(
-                        self.limits.timeout,
-                        tokio::net::lookup_host((host, port)),
-                    )
-                    .await
-                    .map_err(|_| Failure::new(FailureClass::Timeout, "DNS lookup timed out"))?
-                    .map_err(|_| Failure::new(FailureClass::Unavailable, "DNS lookup failed"))?
-                    .collect(),
-                };
-                if addrs.is_empty() || addrs.iter().any(|addr| !public_ip(addr.ip())) {
-                    return Err(Failure::new(
-                        FailureClass::Denied,
-                        "destination is outside the remote network profile",
-                    ));
+        use tenon_network::{ConnectError, Network};
+        let network = match self.kind {
+            Endpoint::Mlx => Network::Loopback,
+            Endpoint::OpenRouter => Network::PublicHttps,
+        };
+        tenon_network::pinned_client(&self.endpoint, network, self.limits.timeout)
+            .await
+            .map_err(|error| match error {
+                ConnectError::Denied => Failure::new(
+                    FailureClass::Denied,
+                    "destination is outside network profile",
+                ),
+                ConnectError::Timeout => {
+                    Failure::new(FailureClass::Timeout, "DNS lookup timed out")
                 }
-                builder = builder.resolve_to_addrs(host, &addrs);
-            }
-            _ => {}
-        }
-        builder
-            .build()
-            .map_err(|_| Failure::new(FailureClass::Unavailable, "HTTP client unavailable"))
-    }
-}
-
-fn loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
-
-fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !ip.is_private()
-                && !ip.is_loopback()
-                && !ip.is_link_local()
-                && !ip.is_documentation()
-                && a != 0
-                && a < 224
-                && !(a == 100 && (64..128).contains(&b))
-                && !(a == 198 && (b == 18 || b == 19))
-                && !(a == 192 && (b == 0 && c == 0 || b == 88 && c == 99))
-        }
-        IpAddr::V6(ip) => {
-            let [a, b, ..] = ip.segments();
-            // Global unicast only, excluding transition, documentation and special-use prefixes.
-            a >> 13 == 1
-                && a != 0x2002
-                && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
-                && !(a == 0x3fff && b < 0x1000)
-        }
+                ConnectError::Unavailable => {
+                    Failure::new(FailureClass::Unavailable, "HTTP client unavailable")
+                }
+            })
     }
 }
 
