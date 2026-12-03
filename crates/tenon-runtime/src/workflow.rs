@@ -468,13 +468,18 @@ pub fn pending_reviews(store: &Store, run: &RunId) -> Result<PendingReviews, Err
             }),
             NodeKind::Verify => {
                 let checkpoint = progress.verification_ref.as_deref().ok_or(Error::Stale)?;
-                reviews.verification = Some(verify::pending(
+                reviews.verification = verify::pending(
                     store,
-                    &node.id,
-                    progress.ordinal,
-                    checkpoint,
+                    verify::Check {
+                        run,
+                        node: &node.id,
+                        ordinal: progress.ordinal,
+                        checkpoint,
+                        generation: p.generation,
+                    },
+                    &launch,
                     workflow.contract_revision.as_deref().ok_or(Error::Stale)?,
-                )?);
+                )?;
             }
             _ => {}
         }

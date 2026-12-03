@@ -34,6 +34,22 @@ impl Store {
             |r| r.get(0),
         )?)
     }
+    pub fn latest_verification_report(
+        &self,
+        run: &tenon_core::RunId,
+    ) -> Result<Option<Value>, Error> {
+        if !self.has_verification_report(run)? {
+            return Ok(None);
+        }
+        let data: String = self.connection.query_row(
+            "SELECT json_extract(envelope,'$.data') FROM (
+               SELECT seq,envelope FROM events WHERE run_id=?1 ORDER BY seq DESC LIMIT 16384
+             ) WHERE json_extract(envelope,'$.kind')='verification.result' ORDER BY seq DESC LIMIT 1",
+            [run.as_str()],
+            |r| r.get(0),
+        )?;
+        Ok(Some(serde_json::from_str(&data)?))
+    }
     pub fn named_contract(&self, id: &str) -> Result<Value, ResourceError> {
         let rev: String = self
             .connection

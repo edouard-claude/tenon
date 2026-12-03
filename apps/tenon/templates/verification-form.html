@@ -1,22 +1,23 @@
 <form class="card" action="/runs/{{ id }}/verification/decision" method="post">
-<h2>{% if check.correction %}Correct candidate{% else %}Approve verification{% endif %}</h2>
-<p>Node <code>{{ check.node }}</code> · correction {{ check.cycle }} of {{ check.max_corrections }}</p>
-<dl><dt>Contract revision</dt><dd><code>{{ check.contract }}</code></dd>
-<dt>Verifier</dt><dd>{{ check.verifier_name }} <code>{{ check.verifier }}</code></dd>
-<dt>Candidate digest</dt><dd><code>{{ check.candidate_ref }}</code></dd>
-<dt>{% if check.correction %}Previous verification seal{% else %}Verification seal{% endif %}</dt><dd><code>{{ check.seal }}</code></dd>
-{% if !check.correction %}<dt>Approval expires</dt><dd>{{ check.expires_at }}</dd>{% endif %}</dl>
-<details><summary>Contract criteria</summary><ul>{% for criterion in check.criteria %}<li><code>{{ criterion.id }}</code> · {{ criterion.description }}{% if criterion.mandatory %} (required){% endif %}</li>{% endfor %}</ul></details>
+<h2>{% if check.correction %}Corriger le candidat{% else %}Vérifier le candidat{% endif %}</h2>
+<p>Tâche <code>{{ check.node }}</code> · correction {{ check.cycle }} sur {{ check.max_corrections }}</p>
+<dl><dt>Révision du contrat</dt><dd><code>{{ check.contract }}</code></dd>
+<dt>Vérificateur</dt><dd>{{ check.verifier_name }} <code>{{ check.verifier }}</code></dd>
+<dt>Empreinte du candidat</dt><dd><code>{{ check.candidate_ref }}</code></dd>
+<dt>{% if check.correction %}Sceau de la vérification précédente{% else %}Sceau de vérification{% endif %}</dt><dd><code>{{ check.seal }}</code></dd>
+{% if !check.correction %}<dt>Expiration de l’autorisation</dt><dd>{{ check.expires_at }}</dd>{% endif %}</dl>
+<details><summary>Critères du contrat</summary><ul>{% for criterion in check.criteria %}<li><code>{{ criterion.id }}</code> · {{ criterion.description }}{% if criterion.mandatory %} (obligatoire){% endif %}</li>{% endfor %}</ul></details>
+{% if !return_session.is_empty() %}<input type="hidden" name="session_id" value="{{ return_session }}">{% endif %}
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
 <input type="hidden" name="expected_seq" value="{{ sequence }}"><input type="hidden" name="node" value="{{ check.node }}">
 <input type="hidden" name="ordinal" value="{{ check.ordinal }}"><input type="hidden" name="checkpoint" value="{{ check.checkpoint }}">
 {% if check.correction %}
-<p>Outstanding criteria</p><ul>{% for criterion in check.outstanding %}<li><code>{{ criterion }}</code></li>{% endfor %}</ul>
-<label for="candidate">Corrected candidate (JSON)</label><textarea id="candidate" name="candidate" rows="9" required spellcheck="false">{{ check.candidate }}</textarea>
-<p>A corrected candidate requires a new verification approval.</p>
-<button name="action" value="correct">Prepare corrected candidate</button>
+<p>Critères à corriger</p><ul>{% for criterion in check.outstanding %}<li><code>{{ criterion }}</code></li>{% endfor %}</ul>
+<label for="candidate">Candidat corrigé (JSON)</label><textarea id="candidate" name="candidate" rows="9" required spellcheck="false">{{ check.candidate }}</textarea>
+<p>Une nouvelle autorisation est requise pour vérifier le candidat corrigé.</p>
+<button name="action" value="correct">Préparer le candidat corrigé</button>
 {% else %}
-<h3>Candidate</h3><pre>{{ check.candidate }}</pre>
-<button name="action" value="verify">Run pinned verifier</button>
+<h3>Candidat</h3><pre>{{ check.candidate }}</pre>
+<button name="action" value="verify">Lancer les tests</button>
 {% endif %}
 </form>

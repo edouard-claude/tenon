@@ -264,6 +264,7 @@ impl Feed {
             pill.set_text_content(snapshot["label"].as_str());
             pill.set_attribute("data-state", snapshot["state"].as_str().unwrap_or(""))?;
         }
+        self.render_verification(snapshot)?;
         let Some(list) = self.element("live-timeline") else {
             return Ok(());
         };
@@ -319,10 +320,67 @@ impl Feed {
         }
         Ok(())
     }
+    fn render_verification(&self, snapshot: &Value) -> std::result::Result<(), JsValue> {
+        let Some(review) = self.element("verification-review") else {
+            return Ok(());
+        };
+        let check = &snapshot["verification"];
+        if let (Some(checkpoint), Some(seq)) =
+            (check["checkpoint"].as_str(), check["sequence"].as_str())
+        {
+            if review.get_attribute("data-checkpoint").as_deref() != Some(checkpoint)
+                || review.get_attribute("data-seq").as_deref() != Some(seq)
+            {
+                let link = self.document.create_element("a")?;
+                link.set_attribute(
+                    "href",
+                    &format!(
+                        "/sessions/{}?run={}#verification-review",
+                        self.session, self.run
+                    ),
+                )?;
+                link.set_text_content(Some(if check["correction"] == true {
+                    "Examiner la correction"
+                } else {
+                    "Lancer les tests"
+                }));
+                review.set_text_content(None);
+                review.append_child(&link)?;
+                review.set_attribute("data-checkpoint", checkpoint)?;
+                review.set_attribute("data-seq", seq)?;
+            }
+        } else {
+            review.set_text_content(None);
+            review.remove_attribute("data-checkpoint")?;
+            review.remove_attribute("data-seq")?;
+        }
+        if let (Some(panel), Some(summary)) = (
+            self.element("verification-result"),
+            snapshot["report"].as_str(),
+        ) && panel.get_attribute("data-report").as_deref() != Some(summary)
+        {
+            let text = self.document.create_element("p")?;
+            text.set_text_content(Some(summary));
+            let proof = self.document.create_element("a")?;
+            proof.set_attribute("href", &format!("/runs/{}/verification/evidence", self.run))?;
+            proof.set_text_content(Some("Consulter les preuves"));
+            panel.set_text_content(None);
+            panel.append_child(&text)?;
+            panel.append_child(&proof)?;
+            panel.set_attribute("data-report", summary)?;
+        }
+        Ok(())
+    }
     fn append_event(&self, event: &Event) -> Result<()> {
         let Some(list) = self.element("live-events") else {
             return Ok(());
         };
+        if list
+            .get_attribute("data-kind")
+            .is_some_and(|kind| !kind.is_empty() && kind != event.kind)
+        {
+            return Ok(());
+        }
         if list.child_element_count() >= 40
             && let Some(first) = list.first_element_child()
         {

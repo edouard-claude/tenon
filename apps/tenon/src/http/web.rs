@@ -386,6 +386,7 @@ async fn history(
                     let activity = live::activity(store, &run, view.last_seq)?;
                     let mut stream = LiveRun::new(view)?;
                     stream.activity = activity;
+                    stream.load_verification(store, &run)?;
                     let (model, interim) = store
                         .chat_run_presentation(&run)
                         .map_err(|_| unavailable())?;
@@ -494,8 +495,33 @@ struct Inspector<'a> {
     reviews: tenon_runtime::workflow::PendingReviews,
     has_report: bool,
     workflow_revision: String,
+    kind: String,
+    filters: &'static [(&'static str, &'static str)],
     events: Vec<EventRow>,
     next: String,
+}
+impl Inspector<'_> {
+    fn selected(&self, kind: &str) -> bool {
+        self.kind == kind
+    }
+}
+const FILTERS: &[(&str, &str)] = &[
+    ("", "Tous les événements"),
+    ("run.transition", "Exécution"),
+    ("attempt.transition", "Tentative"),
+    ("node.transition", "Tâche"),
+    ("effect.transition", "Opération"),
+    ("approval.decision", "Décision"),
+    ("verification.result", "Vérification"),
+    ("workspace.checkpoint", "Checkpoint du workspace"),
+    ("message.finalized", "Message"),
+];
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JournalQuery {
+    after: Option<String>,
+    #[serde(default)]
+    kind: String,
 }
 struct EventRow {
     artifacts: Vec<(&'static str, String)>,
@@ -513,7 +539,7 @@ async fn lookup(
         return Ok(Redirect::to(&format!("/runs/{}", run.as_str())).into_response());
     }
     html(&Inspector {
-        page: page("Run inspector", "runs", &session),
+        page: page("Inspecteur d’exécution", "runs", &session),
         stream: None,
         id: String::new(),
         state: String::new(),
@@ -522,6 +548,8 @@ async fn lookup(
         reviews: Default::default(),
         has_report: false,
         workflow_revision: String::new(),
+        filters: FILTERS,
+        kind: String::new(),
         events: vec![],
         next: String::new(),
     })
@@ -530,9 +558,14 @@ async fn inspect(
     State(api): State<Api>,
     Extension(session): Extension<Session>,
     Path(id): Path<String>,
-    Query(query): Query<After>,
+    Query(query): Query<JournalQuery>,
 ) -> Result<Response> {
     let run: RunId = id.parse().map_err(|_| invalid())?;
+    let kind = FILTERS
+        .iter()
+        .map(|(k, _)| *k)
+        .find(|k| *k == query.kind)
+        .ok_or_else(invalid)?;
     let cursor =
         Counter::try_from(query.after.unwrap_or_else(|| "0".into())).map_err(|_| invalid())?;
     let (projection, state, events, next, stream, reviews, has_report, workflow_revision) = api
@@ -550,6 +583,10 @@ async fn inspect(
                 else {
                     break;
                 };
+                if !kind.is_empty() && event.kind != kind {
+                    cursor = event.seq;
+                    continue;
+                }
                 let data = serde_json::to_string_pretty(&event.data).map_err(|_| unavailable())?;
                 used += data.len();
                 if !rows.is_empty() && used > super::BODY_LIMIT {
@@ -565,7 +602,12 @@ async fn inspect(
                 });
             }
             let next = if cursor.get() < projection.last_seq.get() {
-                format!("/runs/{}?after={}", run.as_str(), cursor.get())
+                let mut path = format!("/runs/{}?after={}", run.as_str(), cursor.get());
+                if !kind.is_empty() {
+                    path.push_str("&kind=");
+                    path.push_str(kind);
+                }
+                path
             } else {
                 String::new()
             };
@@ -620,7 +662,7 @@ async fn inspect(
         })
         .await?;
     html(&Inspector {
-        page: page("Run inspector", "runs", &session),
+        page: page("Inspecteur d’exécution", "runs", &session),
         stream,
         id,
         state,
@@ -629,6 +671,8 @@ async fn inspect(
         reviews,
         has_report,
         workflow_revision,
+        filters: FILTERS,
+        kind: kind.into(),
         events,
         next,
     })

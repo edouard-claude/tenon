@@ -18,6 +18,8 @@ use tenon_runtime::{
 pub(super) struct LiveRun {
     pub model: String,
     pub agent: String,
+    pub verification: Option<tenon_runtime::workflow::verify::PendingVerification>,
+    pub report: Option<String>,
     pub activity: Vec<Activity>,
     pub attachments: Vec<tenon_store::uploads::FileInfo>,
     pub id: String,
@@ -34,6 +36,37 @@ pub(super) struct LiveRun {
     pub answer: String,
 }
 impl LiveRun {
+    pub(super) fn load_verification(
+        &mut self,
+        store: &tenon_store::Store,
+        run: &RunId,
+    ) -> Result<()> {
+        if matches!(self.state.as_str(), "running" | "awaiting_approval") {
+            self.verification = tenon_runtime::workflow::pending_reviews(store, run)
+                .map_err(|_| unavailable())?
+                .verification;
+        }
+        if let Some(report) = store
+            .latest_verification_report(run)
+            .map_err(|_| unavailable())?
+        {
+            use tenon_protocol::record::{Verdict, VerificationResult};
+            let report: VerificationResult =
+                serde_json::from_value(report).map_err(|_| unavailable())?;
+            let (mut pass, mut fail, mut inconclusive) = (0, 0, 0);
+            for criterion in report.criteria {
+                match criterion.status {
+                    Verdict::Pass => pass += 1,
+                    Verdict::Fail => fail += 1,
+                    Verdict::Inconclusive => inconclusive += 1,
+                }
+            }
+            self.report = Some(format!(
+                "Critères réussis : {pass}, échoués : {fail}, indéterminés : {inconclusive}"
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn label(&self) -> &str {
         match self.state.as_str() {
             "queued" => "En file",
@@ -58,6 +91,8 @@ impl LiveRun {
         Ok(Self {
             model: String::new(),
             agent: String::new(),
+            verification: None,
+            report: None,
             activity: Vec::new(),
             attachments: vec![],
             id: view.id.as_str().into(),
@@ -154,9 +189,13 @@ pub(super) async fn activity_view(
             .run_view(&auth, &id)
             .map_err(super::super::runs::failure)?;
         let rows = activity(db, &id, view.last_seq)?;
-        let live = LiveRun::new(view)?;
+        let mut live = LiveRun::new(view)?;
+        live.load_verification(db, &id)?;
+        let check = live.verification.as_ref().map(|v| serde_json::json!({
+            "checkpoint":v.checkpoint,"correction":v.correction,"sequence":live.seq.to_string()
+        }));
         Ok(axum::Json(
-            serde_json::json!({"items":rows,"label":live.label(),"state":live.state}),
+            serde_json::json!({"items":rows,"label":live.label(),"state":live.state,"verification":check,"report":live.report}),
         ))
     })
     .await

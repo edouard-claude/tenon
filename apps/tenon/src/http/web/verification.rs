@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use tenon_core::{Counter, RunId};
+use tenon_core::{Counter, RunId, SessionId};
 use tenon_runtime::workflow::{
     Error,
     verify::{Check, decide, evidence},
@@ -38,6 +38,7 @@ struct Decision {
     checkpoint: String,
     action: Action,
     candidate: Option<String>,
+    session_id: Option<SessionId>,
 }
 fn stale() -> ApiError {
     ApiError(
@@ -79,9 +80,24 @@ async fn submit(
         (Action::Correct, Some(_)) => return Err(super::super::workflows::too_large()),
         _ => return Err(invalid()),
     };
-    let back = format!("/runs/{}", id.as_str());
+    let back = match &d.session_id {
+        Some(sid) => format!("/sessions/{}?run={}", sid.as_str(), id.as_str()),
+        None => format!("/runs/{}", id.as_str()),
+    };
     let result = api
         .operator(Some(Extension(session.clone())), move |db| {
+            if let Some(sid) = d.session_id {
+                let auth = tenon_runtime::runs::Authority::local(db)
+                    .map_err(super::super::runs::failure)?;
+                if db
+                    .run_view(&auth, &id)
+                    .map_err(super::super::runs::failure)?
+                    .session_id
+                    != sid
+                {
+                    return Err(not_found());
+                }
+            }
             let p = db.run_projection(&id).map_err(|_| unavailable())?;
             if p.state.is_none() {
                 return Err(not_found());
@@ -132,7 +148,7 @@ async fn report(
         })
         .await?;
     html(&Evidence {
-        page: page("Verification evidence", "runs", &session),
+        page: page("Preuves de vérification", "runs", &session),
         run,
         report: serde_json::to_string_pretty(&data["report"]).map_err(|_| unavailable())?,
         proofs: serde_json::to_string_pretty(&data["evidence"]).map_err(|_| unavailable())?,

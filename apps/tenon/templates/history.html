@@ -36,7 +36,11 @@
       <li id="activity-{{ item.seq }}"><details><summary><span aria-hidden="true" class="dot {{ item.tone }}"><i>{% if item.tone == "done" %}✓{% endif %}</i></span>{{ item.label }}</summary>
         <p><time>{{ item.at }}</time> · #{{ item.seq }}</p><code>{{ item.reason }}</code></details></li>
     {% endfor %}</ol>
-    <div class="journal"><a class="btn" href="/runs/{{ live.id }}">Voir le journal</a></div>
+    <div id="verification-review"{% if let Some(check) = live.verification %} data-checkpoint="{{ check.checkpoint }}" data-seq="{{ live.seq }}"{% endif %}>
+      {% if let Some(check) = live.verification %}{% let return_session = live.session %}{% let id = live.id %}{% let sequence = live.seq %}{% let generation = live.generation %}{% include "verification-form.html" %}{% endif %}
+    </div>
+    <div id="verification-result">{% if let Some(result) = live.report %}<p>{{ result }}</p><a href="/runs/{{ live.id }}/verification/evidence">Consulter les preuves</a>{% endif %}</div>
+    <div class="journal"><a class="btn" href="/runs/{{ live.id }}#journal">Voir le journal</a></div>
   {% else %}<span class="pill idle">Prêt</span><p class="hint">Les tâches apparaîtront après l’envoi du premier message.</p>{% endif %}
 </aside>
 {% endblock %}

@@ -734,7 +734,7 @@ fn browser_transcript_and_run_inspection_show_durable_text() {
         .split("href=\"")
         .filter_map(|rest| rest.split_once('"'))
         .find(|(path, label)| {
-            path.contains("/artifacts/") && label.starts_with(">Download content_ref")
+            path.contains("/artifacts/") && label.starts_with(">Télécharger content_ref")
         })
         .unwrap()
         .0;
@@ -2891,6 +2891,11 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     };
     let session = post("/v1/sessions", KEY_A, json!({"workspace_id":ws.id}));
     assert_eq!(session.status, 201);
+    let sid = session.body["id"].as_str().unwrap();
+    let session_path = format!("/sessions/{sid}");
+    let empty = server.browse("GET", &session_path, &cookie, &[]);
+    assert_eq!(empty.status, 200);
+    assert!(!empty.body.as_str().unwrap().contains("Lancer les tests"));
     let start = post(
         "/v1/workflows/check/run",
         KEY_B,
@@ -2913,9 +2918,10 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
+    let conversation = format!("{session_path}?run={id}");
     let form = || {
         wait("awaiting_approval");
-        let mut p = server.browse("GET", &path, &cookie, &[]);
+        let mut p = server.browse("GET", &conversation, &cookie, &[]);
         assert_eq!(p.status, 200, "{}", p.body);
         let html = p
             .body
@@ -2935,6 +2941,7 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
         |page: &Reply, action: &str, change: Option<(&str, &str)>, candidate: Option<&str>| {
             let mut values = [
                 "csrf",
+                "session_id",
                 "generation",
                 "expected_seq",
                 "node",
@@ -2953,13 +2960,32 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
             server.browse("POST", &url, &cookie, &values)
         };
     let original = form();
+    assert_eq!(hidden(&original, "session_id"), sid);
+    let recent = || {
+        server
+            .browse("GET", &format!("{path}/recent-activity"), &cookie, &[])
+            .body
+    };
+    assert_eq!(
+        recent()["verification"]["checkpoint"],
+        hidden(&original, "checkpoint")
+    );
+    assert!(recent()["report"].is_null());
+    let inspector = server.browse("GET", &path, &cookie, &[]);
     assert!(
-        original
+        inspector
             .body
             .as_str()
             .unwrap()
-            .contains("Run pinned verifier")
+            .contains("Lancer les tests")
     );
+    assert_eq!(
+        server
+            .browse("GET", &format!("{path}?kind=invalid"), &cookie, &[])
+            .status,
+        400
+    );
+    assert!(original.body.as_str().unwrap().contains("Lancer les tests"));
     assert_eq!(server.browse("GET", &proofs, &cookie, &[]).status, 404);
     assert_eq!(
         submit(&original, "verify", Some(("csrf", "wrong")), None).status,
@@ -2977,14 +3003,26 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
         assert_eq!(submit(&original, "verify", Some((k, v)), None).status, 409);
     }
     assert_eq!(submit(&original, "correct", None, Some("{}")).status, 409);
-    assert_eq!(submit(&original, "verify", None, None).status, 303);
+    assert_eq!(
+        submit(
+            &original,
+            "verify",
+            Some(("session_id", "ses_01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+            None
+        )
+        .status,
+        404
+    );
+    let verified = submit(&original, "verify", None, None);
+    assert_eq!(verified.status, 303);
+    assert_eq!(verified.headers["location"], conversation);
     let correction = form();
     assert!(
         correction
             .body
             .as_str()
             .unwrap()
-            .contains("Prepare corrected candidate")
+            .contains("Préparer le candidat corrigé")
     );
     assert!(
         correction
@@ -2993,6 +3031,10 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
             .unwrap()
             .contains("expected_output")
     );
+    let stage = server.browse("GET", &conversation, &cookie, &[]);
+    let stage = stage.body.as_str().unwrap();
+    assert!(stage.contains("échoués : 1") && stage.contains(&proofs));
+    assert!(!stage.contains("Lancer les tests"));
     let failed = server.browse("GET", &proofs, &cookie, &[]);
     assert_eq!(failed.status, 200);
     assert!(
@@ -3040,6 +3082,22 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     assert_eq!(submit(&correction, "verify", None, None).status, 409);
     assert_eq!(submit(&review, "verify", None, None).status, 303);
     wait("succeeded");
+    assert!(recent()["verification"].is_null());
+    assert!(recent()["report"].as_str().unwrap().contains("réussis : 1"));
+    let completed = server.browse("GET", &conversation, &cookie, &[]);
+    let completed = completed.body.as_str().unwrap();
+    assert!(completed.contains("échoués : 0") && completed.contains("Consulter les preuves"));
+    assert!(!completed.contains("Lancer les tests"));
+    let journal = server.browse(
+        "GET",
+        &format!("{path}?kind=verification.result"),
+        &cookie,
+        &[],
+    );
+    let journal = journal.body.as_str().unwrap();
+    assert!(journal.contains("</code> verification.result <time>"));
+    assert!(!journal.contains("</code> run.transition <time>"));
+    assert!(journal.contains("Type d’événement"));
     let final_report = server.browse("GET", &proofs, &cookie, &[]);
     assert_eq!(final_report.status, 200);
     assert!(final_report.body.as_str().unwrap().contains("pass"));

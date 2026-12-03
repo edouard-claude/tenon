@@ -48,16 +48,44 @@ pub struct PendingVerification {
 }
 pub(super) fn pending(
     store: &Store,
-    node: &str,
-    ordinal: u8,
-    checkpoint: &str,
+    check: Check<'_>,
+    scope: &Scope,
     contract: &str,
-) -> Result<PendingVerification, Error> {
+) -> Result<Option<PendingVerification>, Error> {
+    let Check {
+        run,
+        node,
+        ordinal,
+        checkpoint,
+        generation,
+    } = check;
     let req = read(store, checkpoint)?;
     let pinned = contracts::load(store, contract)?.contract;
     let seal = SealedEffect::verify_json(&store.read_artifact(&req.seal)?, &req.seal, MAX_SEAL)?;
+    let effect = seal.effect();
+    let verifier_matches = matches!(&effect.operation,
+        Operation::Verifier { contract_revision, verifier_revision, candidate_ref, evidence_refs }
+        if contract_revision == contract && verifier_revision == &pinned.verifier_revision
+            && candidate_ref == &req.candidate_ref && (req.stage == Stage::Correction || evidence_refs == &req.evidence_refs));
+    if !verifier_matches
+        || effect.run_id != *run
+        || effect.generation != generation
+        || effect.principal != scope.principal
+        || effect.workspace_id != scope.workspace
+        || effect.workspace_revision != scope.workspace_revision
+        || !store
+            .open_workspace_root(&scope.workspace)
+            .is_ok_and(|(w, _)| w.revision == scope.workspace_revision)
+        || effect
+            .expires_at
+            .parse::<DateTime<Utc>>()
+            .map_err(|_| Error::Stale)?
+            <= timestamp()
+    {
+        return Ok(None);
+    }
     let candidate = get(store, &req.candidate_ref)?;
-    Ok(PendingVerification {
+    Ok(Some(PendingVerification {
         verifier_name: pinned.verifier,
         criteria: pinned.criteria,
         max_corrections: pinned.max_corrections,
@@ -73,7 +101,7 @@ pub(super) fn pending(
         candidate_ref: req.candidate_ref,
         candidate,
         outstanding: req.outstanding,
-    })
+    }))
 }
 fn read(store: &Store, digest: &str) -> Result<Request, Error> {
     Ok(serde_json::from_value(get(store, digest)?)?)
@@ -526,24 +554,7 @@ pub fn evidence(store: &Store, run: &RunId) -> Result<Value, Error> {
     if scope(store, run, &admission)?.principal != store.owner_id()? {
         return Err(Error::Denied);
     }
-    let mut cursor = Counter::default();
-    let mut latest = None;
-    loop {
-        let batch = store.events_after(run, cursor, 128)?;
-        if batch.is_empty() {
-            break;
-        }
-        for event in batch {
-            cursor = event.seq;
-            if cursor.get() > 16384 {
-                return Err(Error::Limit);
-            }
-            if event.kind == "verification.result" {
-                latest = Some(Value::Object(event.data))
-            }
-        }
-    }
-    let report = latest.ok_or(Error::Stale)?;
+    let report = store.latest_verification_report(run)?.ok_or(Error::Stale)?;
     let typed: tenon_protocol::record::VerificationResult = serde_json::from_value(report.clone())?;
     let mut evidence = BTreeMap::new();
     for result in typed.criteria {
