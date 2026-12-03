@@ -180,3 +180,122 @@ fn externally_bound_attempt_requires_reconciliation() {
         Some(RunState::BlockedUnknown)
     );
 }
+
+// The external ledger lives outside SQLite. Its bytes model acceptance by an
+// opaque adapter and remain observable even when Tenon never saw a receipt.
+#[test]
+fn opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches() {
+    const POINT: &str = "TENON_TEST_OPAQUE_LOSS";
+    const DOMAIN: &str = "TENON_TEST_OPAQUE_DIRECTORY";
+    const FX: &str = "fx_00000000000000000000000001";
+    if let Ok(point) = std::env::var(POINT) {
+        let root = std::path::PathBuf::from(std::env::var_os(DOMAIN).unwrap());
+        let mut store = Store::open(&root.join("home")).unwrap();
+        let stop = |boundary| {
+            if point == boundary {
+                std::process::exit(84)
+            }
+        };
+        seed_running(&mut store);
+        effect(&mut store, 1, None, "prepared");
+        effect(&mut store, 1, Some("prepared"), "authorized");
+        stop("before_intent");
+        effect(&mut store, 1, Some("authorized"), "intent_recorded");
+        stop("before_claim");
+        effect(&mut store, 1, Some("intent_recorded"), "dispatching");
+        stop("before_bytes");
+        let mut peer = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(root.join("ledger"))
+            .unwrap();
+        peer.write_all(FX.as_bytes()).unwrap();
+        peer.sync_all().unwrap();
+        stop("accepted");
+        let receipt = store
+            .put_artifact(
+                "application/json",
+                &serde_json::to_vec(&json!({"effect_id":FX,"result":"accepted"})).unwrap(),
+            )
+            .unwrap();
+        stop("receipt_blob");
+        append(
+            &mut store,
+            "effect.transition",
+            json!({"from":"dispatching","to":"succeeded","reason":"fixture_receipt","seal":"0".repeat(64),"effect_id":FX,"receipt_ref":receipt.digest}),
+            false,
+        );
+        stop("committed");
+        panic!("unknown loss boundary");
+    }
+    for (point, accepted, disposition) in [
+        ("before_intent", false, "unsent"),
+        ("before_claim", false, "unsent"),
+        ("before_bytes", false, "unknown"),
+        ("accepted", true, "unknown"),
+        ("receipt_blob", true, "unknown"),
+        ("committed", true, "succeeded"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches",
+            ])
+            .env(POINT, point)
+            .env(DOMAIN, dir.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(84), "{point}");
+        let id = RUN.parse().unwrap();
+        let mut last = None;
+        for _ in 0..2 {
+            let mut db = Store::open(&dir.path().join("home")).unwrap();
+            db.recover(AT).unwrap();
+            db.verify_projections().unwrap();
+            let history = db.events_after(&id, Counter::default(), 32).unwrap();
+            let events = history
+                .iter()
+                .filter(|e| e.kind == "effect.transition")
+                .collect::<Vec<_>>();
+            let final_effect = events.last().unwrap();
+            assert_eq!(final_effect.data["to"], disposition, "{point}");
+            assert_eq!(final_effect.data["effect_id"], FX);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.data["to"] == "dispatching")
+                    .count(),
+                usize::from(disposition != "unsent")
+            );
+            if disposition == "succeeded" {
+                let bytes = db
+                    .read_artifact(final_effect.data["receipt_ref"].as_str().unwrap())
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["effect_id"],
+                    FX
+                );
+            }
+            let view = db.run_projection(&id).unwrap();
+            assert_eq!(
+                view.state,
+                Some(if disposition == "unknown" {
+                    RunState::BlockedUnknown
+                } else {
+                    RunState::Interrupted
+                }),
+                "{point}"
+            );
+            if let Some(previous) = last {
+                assert_eq!(previous, view.last_seq);
+            }
+            last = Some(view.last_seq);
+            let ledger = dir.path().join("ledger");
+            assert_eq!(ledger.exists(), accepted, "{point}");
+            if accepted {
+                assert_eq!(std::fs::read_to_string(ledger).unwrap(), FX);
+            }
+        }
+    }
+}

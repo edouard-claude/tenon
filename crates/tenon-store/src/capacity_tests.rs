@@ -179,3 +179,62 @@ fn measure_durable_event_append() {
         "journal append exceeded the CI limit"
     );
 }
+
+#[test]
+fn journal_commit_survives_process_loss_at_transaction_boundaries() {
+    const CHILD: &str = "TENON_TEST_JOURNAL_BOUNDARY";
+    const HOME: &str = "TENON_TEST_JOURNAL_HOME";
+    const ID: &str = "run_00000000000000000000000001";
+    if let Ok(point) = std::env::var(CHILD) {
+        let mut db = Store::open(std::path::Path::new(&std::env::var_os(HOME).unwrap())).unwrap();
+        let mut event = admission();
+        event.run_id = ID.parse().unwrap();
+        match point.as_str() {
+            "insert" => db.connection.update_hook(Some(
+                |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                    if table == "events" {
+                        std::process::exit(71);
+                    }
+                },
+            )),
+            "commit" => db
+                .connection
+                .commit_hook(Some(|| -> bool { std::process::exit(72) })),
+            "published" => Ok(()),
+            _ => panic!("unknown boundary"),
+        }
+        .unwrap();
+        db.append(&event, Counter::default()).unwrap();
+        std::process::exit(73);
+    }
+    let id = ID.parse().unwrap();
+    for (point, code, committed) in [
+        ("insert", 71, false),
+        ("commit", 72, false),
+        ("published", 73, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries",
+            ])
+            .env(CHILD, point)
+            .env(HOME, home.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{point}");
+        for _ in 0..2 {
+            let db = Store::open(home.path()).unwrap();
+            db.verify_projections().unwrap();
+            let events = db.events_after(&id, Counter::default(), 2).unwrap();
+            assert_eq!(events.len(), usize::from(committed), "{point}");
+            let view = db.run_projection(&id).unwrap();
+            assert_eq!(view.last_seq.get(), u64::from(committed), "{point}");
+            assert_eq!(
+                view.state,
+                committed.then_some(tenon_protocol::RunState::Queued)
+            );
+        }
+    }
+}
