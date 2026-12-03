@@ -5,6 +5,7 @@ import errno
 import shutil
 import importlib.util
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
@@ -48,6 +49,14 @@ class DistributionTests(unittest.TestCase):
         for expected in ({"expected_target": "other"}, {"expected_commit": "other"}):
             with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "mismatch"):
                 verify.verify(self.package, **expected)
+
+    def test_signing_requires_release_profile(self):
+        metadata = json.loads((self.package / verify.EVIDENCE).read_bytes())
+        if metadata["profile"] == "release":
+            verify.verify(self.package, release=True)
+        else:
+            with self.assertRaisesRegex(ValueError, "Release profile required"):
+                verify.verify(self.package, release=True)
 
     def test_rejects_unpaired_signing_inputs(self):
         with self.assertRaisesRegex(ValueError, "Supply both"):

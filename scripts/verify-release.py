@@ -74,7 +74,7 @@ def raw_metadata(path):
     return path.read_bytes()
 
 
-def verify(directory, keyring=None, sig=None, expected_target=None, expected_commit=None):
+def verify(directory, keyring=None, sig=None, expected_target=None, expected_commit=None, release=False):
     manifest = local(directory, "SHA256SUMS")
     if bool(keyring) != bool(sig):
         fail("Supply both --keyring and --signature for signature verification")
@@ -94,6 +94,8 @@ def verify(directory, keyring=None, sig=None, expected_target=None, expected_com
     expected_name = f"tenon-{evidence['version']}-{evidence['native_target']}-{evidence['profile']}.tar.gz"
     if archive != expected_name or evidence.get("package") != "tenon" or evidence.get("schema_version") != 1:
         fail("Evidence does not describe this distribution")
+    if release and evidence.get("profile") != "release":
+        fail("Release profile required")
     if expected_target and expected_target != evidence["native_target"]:
         fail("Target mismatch")
     source = evidence["source"]
@@ -142,13 +144,14 @@ def verify(directory, keyring=None, sig=None, expected_target=None, expected_com
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--release", action="store_true", help="Require a release build profile")
     parser.add_argument("--target")
     parser.add_argument("--commit")
     parser.add_argument("--keyring", type=Path)
     parser.add_argument("--signature", type=Path)
     args = parser.parse_args()
     try:
-        name, signers = verify(args.directory, args.keyring, args.signature, args.target, args.commit)
+        name, signers = verify(args.directory, args.keyring, args.signature, args.target, args.commit, args.release)
     except (ValueError, KeyError, TypeError, OSError, EOFError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"Verification failed: {error}", file=sys.stderr)
         return 1

@@ -86,3 +86,34 @@ chrono 0.4.45 (RUSTSEC-2026-0543) and chrono-tz 0.10.4 (RUSTSEC-2026-0555).
 Both are used by the scheduler; neither advisory lists a patched version.
 The release operator must review these findings and record a disposition
 for the exact release candidate. CI retains the per-target JSON reports.
+
+### GitHub Actions signing
+
+A maintainer can manually dispatch **Sign checked packages** on main with the
+ID of a successful push run of **Check** for that same commit. Both native
+packages must still be available. The signing jobs independently recheck each
+candidate's release profile, target, recorded commit and contents. Cosign
+then signs the exact bytes of each SHA256SUMS manifest with the workflow's
+short-lived GitHub OIDC identity. Sigstore records the signing event in its
+public transparency log.
+
+Separate read-only jobs download the original packages and signature bundles
+to fresh runners. They check the package and verify the GitHub issuer, exact
+workflow identity and signing commit. Their job summaries identify the source
+run, commit, package and manifest hashes. Retain those summaries, the original
+Check artifacts, the RustSec reports and the two Sigstore bundles for the
+candidate. Both workflows expire artifacts after seven days. The signing
+workflow creates no tag or GitHub Release. A completed signing and verification
+run is required for signed-candidate evidence.
+
+To verify a downloaded candidate independently, install Cosign 3.1.6 from a
+trusted source and obtain the expected commit and target independently.
+Cosign obtains Sigstore's public trust material. Then run:
+
+```sh
+cosign verify-blob --bundle "$bundle" \
+  --certificate-identity 'https://github.com/edouard-claude/tenon/.github/workflows/sign-packages.yml@refs/heads/main' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-sha "$expected_commit" "$package_dir/SHA256SUMS"
+python3 scripts/verify-release.py "$package_dir" --release --target "$target" --commit "$expected_commit"
+```
