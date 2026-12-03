@@ -366,7 +366,7 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     assert not browser.evaluate("!!document.querySelector('#live-answer output')")
     browser.wait_for("document.querySelector('#execution-state')?.dataset.state === 'succeeded'")
     assert browser.evaluate("document.querySelector('#live-timeline').children.length") > 0
-    assert browser.evaluate("document.querySelector('#execution .journal a').getAttribute('href')") == "/runs/" + run
+    assert browser.evaluate("document.querySelector('#execution .journal a').getAttribute('href')") == "/runs/" + run + "#journal"
     with open_events(run, cursor) as stream:
         replay = []
         while packet := frame(stream):
