@@ -119,15 +119,24 @@ impl<'a> DelegationJournal<'a> {
         };
         action().map_err(|_| tenon_codex::Error::Journal)
     }
-    fn check_thread(&self,db:&rusqlite::Connection,thread:&str,resuming:bool)->Result<(),Error>{
-        let e=self.seal.effect();
+    fn check_thread(
+        &self,
+        db: &rusqlite::Connection,
+        thread: &str,
+        resuming: bool,
+    ) -> Result<(), Error> {
+        let e = self.seal.effect();
         let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND backend_revision=?2 AND (NOT ?3 OR phase IN ('bound','claimed','acknowledged','unknown')))",params![thread,e.adapter_revision,resuming],|r|r.get(0))?;
-        if exists{return Err(Error::Stale);}
+        if exists {
+            return Err(Error::Stale);
+        }
         if resuming {
-            let account=self.account.as_ref().ok_or(Error::Stale)?;
+            let account = self.account.as_ref().ok_or(Error::Stale)?;
             let matched:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND owner=?2 AND workspace=?3 AND workspace_revision=?4 AND backend_revision=?5 AND policy_revision=?6 AND account=?7 AND phase='completed')",
                 params![thread,e.principal.as_str(),e.workspace_id.as_str(),e.workspace_revision,e.adapter_revision,e.policy_revision,account],|r|r.get(0))?;
-            if !matched{return Err(Error::Stale);}
+            if !matched {
+                return Err(Error::Stale);
+            }
         }
         Ok(())
     }
@@ -190,10 +199,11 @@ impl Journal for DelegationJournal<'_> {
         {
             return Err(tenon_codex::Error::Journal);
         }
-        let db = self.db.lock().map_err(|_|tenon_codex::Error::Journal)?;
-        self.check_thread(&db.connection,thread,true).map_err(|_|tenon_codex::Error::Journal)
+        let db = self.db.lock().map_err(|_| tenon_codex::Error::Journal)?;
+        self.check_thread(&db.connection, thread, true)
+            .map_err(|_| tenon_codex::Error::Journal)
     }
-    fn record_thread(&mut self,key:&ThreadKey)->Result<(),tenon_codex::Error>{
+    fn record_thread(&mut self, key: &ThreadKey) -> Result<(), tenon_codex::Error> {
         self.mutate(key,true,|tx,_|{
             let Operation::DelegatedTurn{thread_id,..}=&self.seal.effect().operation else{return Err(Error::Invalid)};
             if thread_id.as_ref().is_some_and(|id|id!=&key.thread){return Err(Error::Stale);}
