@@ -19,6 +19,8 @@ For OpenRouter, explicitly select an agent whose model profile has
 `kind = "openrouter"`. Supply its bearer through the environment variable
 formed from `TENON_SECRET_` plus the uppercased secret reference. The example
 reference `openrouter_key` resolves to `TENON_SECRET_OPENROUTER_KEY`.
+The [tested inference profiles](inference-profiles.md) include the standard
+OpenRouter environment variable and a pinned MLX server and model.
 
 Text turns reserve a single inference effect and send an empty tool set.
 The local owner holds the runtime home lock throughout the turn. Session
