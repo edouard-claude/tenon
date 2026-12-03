@@ -1,14 +1,17 @@
 {% extends "base.html" %}{% block content %}<p class="identifier"><code>{{ id }}</code></p>
 {% for turn in turns %}<article class="card"><h2>Turn {{ loop.index }}</h2><div class="meta"><span>{{ turn.agent }}</span><a href="/runs/{{ turn.run }}">Inspect run</a></div>
 <h3>You</h3><pre class="message">{{ turn.user }}</pre>
+{% if !turn.attachments.is_empty() %}<ul aria-label="Text attachments">{% for file in turn.attachments %}<li>{{ file.name }} ({{ file.bytes }} bytes)</li>{% endfor %}</ul>{% endif %}
 {% match turn.assistant %}{% when Some with (reply) %}<h3>Assistant</h3><pre class="message">{{ reply }}</pre>{% when None %}<p>No assistant message recorded.</p>{% endmatch %}
 </article>{% endfor %}
 {% match stream %}{% when Some with (live) %}{% include "live.html" %}{% when None %}{% endmatch %}
 {% if managed %}
 {% if agents.is_empty() %}<p>Configure a text agent in the server configuration to send messages.</p>{% else %}
-<form action="/sessions/{{ id }}/messages" method="post" class="card" id="composer">
+<form action="/sessions/{{ id }}/messages" method="post" enctype="multipart/form-data" class="card" id="composer">
   <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ key }}">
   <label for="agent">Agent</label><select id="agent" name="agent">{% for name in agents %}<option>{{ name }}</option>{% endfor %}</select>
   <label for="input">Message</label><textarea id="input" name="input" rows="4" required></textarea>
+  <label for="attachments">Text attachments</label><input id="attachments" name="attachments" type="file" accept="text/*,application/json,.txt,.md,.rs,.json,.csv" multiple aria-describedby="attachment-limits">
+  <p id="attachment-limits">The selected model receives these files. Up to four UTF-8 files, 16 KiB each and 32 KiB total, within the input limit.</p>
   <button>Send message</button>
 </form>{% endif %}{% endif %}{% endblock %}

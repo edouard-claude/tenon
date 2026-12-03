@@ -11,6 +11,8 @@ pub struct HistoryTurn {
     pub through_seq: Counter,
     pub agent: String,
     pub user: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<tenon_store::uploads::FileInfo>,
     pub assistant: Option<String>,
     pub state: RunState,
 }
@@ -18,6 +20,8 @@ pub struct HistoryTurn {
 // Only transcript references are captured. Future branch execution starts a fresh run.
 #[derive(Serialize, Deserialize)]
 pub(super) struct TurnSnapshot {
+    #[serde(default)]
+    pub(super) has_uploads: bool,
     pub(super) source_session: SessionId,
     pub(super) run: RunId,
     pub(super) through_seq: Counter,
@@ -89,6 +93,7 @@ pub(super) fn transcript_refs(
         let projection = store.run_projection(&run)?;
         let checkpoint = store.last_run_checkpoint(&run, projection.last_seq)?;
         turns.push(TurnSnapshot {
+            has_uploads: meta.has_uploads,
             source_session: session.clone(),
             run,
             agent: meta.agent,
@@ -120,7 +125,13 @@ fn transcript(store: &Store, session: &SessionId, limit: usize) -> Result<Vec<Hi
     };
     refs.into_iter()
         .map(|r| {
+            let attachments = if r.has_uploads {
+                store.chat_uploads(&r.source_session, &r.run)?
+            } else {
+                Vec::new()
+            };
             Ok(HistoryTurn {
+                attachments,
                 source_session: r.source_session,
                 run: r.run,
                 through_seq: r.through_seq,

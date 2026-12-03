@@ -64,7 +64,10 @@ pub(super) fn routes() -> Router<Api> {
         .route("/logout", post(sign_out))
         .route("/sessions", get(sessions))
         .route("/sessions/-/new", get(live::new_session).post(live::create))
-        .route("/sessions/{id}/messages", post(live::send))
+        .route(
+            "/sessions/{id}/messages",
+            post(live::send).layer(DefaultBodyLimit::max(super::BODY_LIMIT + 65536)),
+        )
         .route("/runs/{id}/cancel", post(live::cancel))
         .route(
             "/runs/{id}/workflow-decision",
@@ -242,6 +245,7 @@ struct History<'a> {
     turns: Vec<Turn>,
 }
 struct Turn {
+    attachments: Vec<tenon_store::uploads::FileInfo>,
     agent: String,
     run: String,
     user: String,
@@ -300,13 +304,17 @@ async fn history(
                     if view.session_id != sid {
                         return Err(not_found());
                     }
-                    LiveRun::new(view)
+                    let mut stream = LiveRun::new(view)?;
+                    stream.attachments =
+                        store.chat_uploads(&sid, &run).map_err(|_| unavailable())?;
+                    Ok(stream)
                 })
                 .transpose()?;
             let turns = exported
                 .turns
                 .into_iter()
                 .map(|turn| Turn {
+                    attachments: turn.attachments,
                     agent: turn.agent,
                     run: turn.run.as_str().into(),
                     user: turn.user,
@@ -320,6 +328,7 @@ async fn history(
         && let Some(i) = turns.iter().position(|t| t.run == stream.id)
     {
         let row = turns.remove(i);
+        stream.attachments = row.attachments;
         stream.user = row.user;
         stream.answer = row.assistant.unwrap_or_default();
     }

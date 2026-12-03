@@ -56,6 +56,23 @@ impl<'a> RunService<'a> {
         key: &str,
         parent: Option<&tenon_store::runs::ParentNode<'_>>,
     ) -> Result<RunView, RunError> {
+        self.start_with_uploads(request, key, parent, &[])
+    }
+    pub fn start_uploaded_run(
+        &mut self,
+        request: StartRun,
+        key: &str,
+        uploads: &[tenon_store::uploads::TextUpload],
+    ) -> Result<RunView, RunError> {
+        self.start_with_uploads(request, key, None, uploads)
+    }
+    fn start_with_uploads(
+        &mut self,
+        request: StartRun,
+        key: &str,
+        parent: Option<&tenon_store::runs::ParentNode<'_>>,
+        uploads: &[tenon_store::uploads::TextUpload],
+    ) -> Result<RunView, RunError> {
         self.authority.authorize_write(self.store)?;
         let revision = self.config.ok_or(RunError::Unavailable)?;
         let config = revision.config();
@@ -67,7 +84,17 @@ impl<'a> RunService<'a> {
             .models
             .get(&agent.model)
             .ok_or(RunError::Invalid("unknown model profile"))?;
-        self.store.admit_bound_run(
+        if !uploads.is_empty()
+            && !matches!(
+                model.kind,
+                crate::config::Provider::Mlx | crate::config::Provider::Openrouter
+            )
+        {
+            return Err(RunError::Invalid(
+                "text attachments require an inference agent",
+            ));
+        }
+        self.store.admit_with_uploads(
             self.authority,
             request,
             key,
@@ -79,6 +106,7 @@ impl<'a> RunService<'a> {
                 max_input_bytes: config.limits.max_input_bytes.unwrap_or(1 << 20),
             },
             parent,
+            uploads,
         )
     }
     pub fn status(&self, id: &RunId) -> Result<RunView, RunError> {

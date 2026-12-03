@@ -156,3 +156,11 @@ runtime after dispatch and before its receipt requires reconciliation.
 Attach to an existing run with `tenon tui --run RUN_ID` or use `/inspect RUN_ID` inside the terminal. `/inspect` refreshes the selected run and displays its admission timestamp and pinned revisions. `/history` shows each visible chat turn’s run ID and the last journal sequence included in its transcript. Use `/fork SEQ` to branch the selected run at that sequence.
 
 Before granting or denying an effect, run `/approval` to display its input, limits and exact seal. Supply that seal to `/grant` or `/deny`. The service checks the displayed approval and sequence again before accepting the decision.
+The browser composer accepts up to four explicitly selected UTF-8 text
+attachments, 16 KiB per file and 32 KiB combined. The message and all file
+contents share the configured input limit. The selected model receives
+the message and file texts in a user-role JSON envelope. Each attachment
+has a display name, SHA-256 digest and upload provenance. Files carry no
+tool or filesystem permissions. Their immutable manifest is bound to the
+owner, session, run and workspace revision at admission. Session history
+lists the files and preserves the operator's original message.

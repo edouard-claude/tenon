@@ -21,10 +21,37 @@ fn text(store: &Store, digest: &str) -> Result<String> {
     Ok(serde_json::from_slice(&store.read_artifact(digest)?)?)
 }
 
+/// Preserve the user role. File bytes are serialized as data fields, so no
+/// filename or content can create a provider message, tool descriptor or grant.
+pub(super) fn user_input(
+    store: &Store,
+    session: &SessionId,
+    run: &tenon_core::RunId,
+    input: &str,
+) -> Result<Option<String>> {
+    let refs = store.chat_uploads(session, run)?;
+    if refs.is_empty() {
+        return Ok(None);
+    }
+    let mut files = Vec::with_capacity(refs.len());
+    for file in refs {
+        let content = store.uploaded_text(&file)?;
+        files.push(json!({"name":file.name,"sha256":file.sha256,"provenance":"operator_text_upload","text":content}));
+    }
+    Ok(Some(serde_json::to_string(
+        &json!({"message":input,"untrusted_text_attachments":files}),
+    )?))
+}
+
 fn pair(store: &Store, turn: &TurnSnapshot) -> Result<Vec<Message>> {
-    let mut pair = vec![Message::User {
-        content: text(store, &turn.user)?,
-    }];
+    let plain = text(store, &turn.user)?;
+    let content = if turn.has_uploads {
+        user_input(store, &turn.source_session, &turn.run, &plain)?
+            .ok_or(tenon_store::Error::InvalidArtifact)?
+    } else {
+        plain
+    };
+    let mut pair = vec![Message::User { content }];
     if let Some(answer) = &turn.assistant {
         pair.push(Message::Assistant {
             content: text(store, answer)?,

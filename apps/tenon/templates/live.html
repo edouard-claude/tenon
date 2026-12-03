@@ -1,4 +1,5 @@
 <section class="card" id="live-run" data-run="{{ live.id }}" data-session="{{ live.session }}" data-seq="{{ live.seq }}" data-generation="{{ live.generation }}" data-state="{{ live.state }}" data-observe="{{ live.observe }}">
+{% if !live.attachments.is_empty() %}<ul aria-label="Text attachments">{% for file in live.attachments %}<li>{{ file.name }} ({{ file.bytes }} bytes)</li>{% endfor %}</ul>{% endif %}
   <h2>{% if page.area == "sessions" %}Current turn{% else %}Live run{% endif %}</h2>
   <p class="meta"><span id="live-state">{{ live.state }}</span> <a href="/runs/{{ live.id }}">{{ live.id }}</a></p>
   {% if page.area == "sessions" %}<h3>You</h3><pre class="message" id="live-user">{{ live.user }}</pre>

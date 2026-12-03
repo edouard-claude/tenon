@@ -16,6 +16,7 @@ use tenon_runtime::{
 };
 
 pub(super) struct LiveRun {
+    pub attachments: Vec<tenon_store::uploads::FileInfo>,
     pub id: String,
     pub session: String,
     pub state: String,
@@ -37,6 +38,7 @@ impl LiveRun {
             RunState::Queued | RunState::Running | RunState::AwaitingApproval | RunState::Verifying
         );
         Ok(Self {
+            attachments: vec![],
             id: view.id.as_str().into(),
             session: view.session_id.as_str().into(),
             state: state.as_str().ok_or_else(unavailable)?.into(),
@@ -147,13 +149,124 @@ struct Message {
     agent: String,
     input: String,
 }
+async fn composer(
+    api: &Api,
+    session: &Session,
+    request: Request,
+) -> Result<(Message, Vec<tenon_store::uploads::TextUpload>)> {
+    use axum::{
+        body::{Body, to_bytes},
+        extract::{FromRequest, Multipart},
+        http::header,
+    };
+    use tenon_store::uploads::{FILE_BYTES, FILES, TOTAL_BYTES, TextUpload};
+    let mime = super::single(request.headers(), &header::CONTENT_TYPE)?
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !mime.eq_ignore_ascii_case("multipart/form-data") {
+        return Ok((
+            form(request, api.0.body_limit * 3 + 2048).await?,
+            Vec::new(),
+        ));
+    }
+    let (parts, body) = request.into_parts();
+    let wire = to_bytes(body, api.0.body_limit.min(4 * 65536 + TOTAL_BYTES) + 8192)
+        .await
+        .map_err(|_| super::workflows::too_large())?;
+    let mut multipart = Multipart::from_request(Request::from_parts(parts, Body::from(wire)), api)
+        .await
+        .map_err(|_| super::invalid())?;
+    let mut values = std::collections::BTreeMap::new();
+    let mut uploads = Vec::new();
+    let mut total = 0;
+    while let Some(field) = multipart.next_field().await.map_err(|_| super::invalid())? {
+        let name = field.name().ok_or_else(super::invalid)?.to_owned();
+        if name == "attachments" {
+            let filename = field.file_name().ok_or_else(super::invalid)?.to_owned();
+            let mime = field
+                .content_type()
+                .unwrap_or("application/octet-stream")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !mime.starts_with("text/")
+                && !matches!(
+                    mime.as_str(),
+                    "application/json" | "application/octet-stream"
+                )
+            {
+                return Err(ApiError(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "attachment_type",
+                    "Choose UTF-8 text files",
+                ));
+            }
+            let bytes = field.bytes().await.map_err(|_| super::invalid())?;
+            if filename.is_empty() && bytes.is_empty() {
+                continue;
+            }
+            total += bytes.len();
+            if uploads.len() >= FILES || bytes.len() > FILE_BYTES || total > TOTAL_BYTES {
+                return Err(super::workflows::too_large());
+            }
+            let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
+                ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "attachment_encoding",
+                    "Choose UTF-8 text files",
+                )
+            })?;
+            uploads.push(TextUpload {
+                name: filename,
+                text,
+            });
+        } else {
+            if !matches!(name.as_str(), "csrf" | "key" | "agent" | "input")
+                || field.file_name().is_some()
+                || values.contains_key(&name)
+            {
+                return Err(super::invalid());
+            }
+            let bytes = field.bytes().await.map_err(|_| super::invalid())?;
+            if bytes.len()
+                > if name == "input" {
+                    api.0.body_limit
+                } else {
+                    512
+                }
+            {
+                return Err(super::workflows::too_large());
+            }
+            let value = String::from_utf8(bytes.to_vec()).map_err(|_| super::invalid())?;
+            if name == "csrf" {
+                api.require_current(session, &value)?;
+            }
+            values.insert(name, value);
+        }
+    }
+    let mut take = |k| values.remove(k).ok_or_else(super::invalid);
+    Ok((
+        Message {
+            csrf: take("csrf")?,
+            key: take("key")?,
+            agent: take("agent")?,
+            input: take("input")?,
+        },
+        uploads,
+    ))
+}
+
 pub(super) async fn send(
     State(api): State<Api>,
     Extension(session): Extension<Session>,
     Path(id): Path<SessionId>,
     request: Request,
 ) -> Result<Response> {
-    let data: Message = form(request, api.0.body_limit * 3 + 2048).await?;
+    let (data, uploads) = composer(&api, &session, request).await?;
     api.require_current(&session, &data.csrf)?;
     let back = format!("/sessions/{}", id.as_str());
     if !agents(&api).contains(&data.agent) {
@@ -175,7 +288,7 @@ pub(super) async fn send(
     };
     match api
         .run_service(Caller::browser(session.clone()), move |s| {
-            s.start_run(req, &data.key)
+            s.start_uploaded_run(req, &data.key, &uploads)
         })
         .await
     {

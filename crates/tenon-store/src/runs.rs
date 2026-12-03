@@ -376,11 +376,24 @@ impl Store {
         profile: Admission<'_>,
         parent: Option<&ParentNode<'_>>,
     ) -> Result<RunView, RunError> {
+        self.admit_with_uploads(auth, body, key, profile, parent, &[])
+    }
+    pub fn admit_with_uploads(
+        &mut self,
+        auth: &Authority,
+        body: StartRun,
+        key: &str,
+        profile: Admission<'_>,
+        parent: Option<&ParentNode<'_>>,
+        uploads: &[crate::uploads::TextUpload],
+    ) -> Result<RunView, RunError> {
         auth.check(self, true)?;
         if body.input.is_empty() || body.agent.is_empty() {
             return Err(RunError::Invalid("agent and input are required"));
         }
-        if body.input.len() > profile.max_input_bytes as usize || body.input.chars().count() > 65536
+        let bytes = crate::uploads::validate(uploads)?;
+        if body.input.len().saturating_add(bytes) > profile.max_input_bytes as usize
+            || body.input.chars().count() > 65536
         {
             return Err(RunError::TooLarge);
         }
@@ -399,13 +412,17 @@ impl Store {
             .optional()?
             .ok_or(RunError::NotFound)?;
         auth.in_scope(Some(&workspace))?;
-        let workspace_revision = checkpoint_workspace(self, &parse_id(workspace)?)?;
+        let workspace_revision = checkpoint_workspace(self, &parse_id(workspace.clone())?)?;
         let op = if parent.is_some() {
             "/internal/workflow/children"
         } else {
             "/v1/runs"
         };
-        let hash = fingerprint(&body)?;
+        let hash = if uploads.is_empty() {
+            fingerprint(&body)?
+        } else {
+            fingerprint(&(&body, uploads))?
+        };
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -433,15 +450,18 @@ impl Store {
                 profile.config_revision
             ],
         )?;
-        transition(
-            &tx,
-            &run,
-            RunState::Queued,
-            "request_admitted",
-            Some(
-                json!({"config":profile.config_revision,"agent":agent.digest,"adapter":model.digest,"workspace":workspace_revision,"input":input.digest}),
-            ),
-        )?;
+        let mut pins = json!({"config":profile.config_revision,"agent":agent.digest,"adapter":model.digest,"workspace":workspace_revision,"input":input.digest});
+        if !uploads.is_empty() {
+            let scope = crate::uploads::UploadScope {
+                principal: &auth.principal,
+                session: &body.session_id,
+                run: &run,
+                workspace: &workspace,
+                revision: &workspace_revision,
+            };
+            pins["attachments"] = json!(crate::uploads::pin(&tx, &self.blobs, scope, uploads)?);
+        }
+        transition(&tx, &run, RunState::Queued, "request_admitted", Some(pins))?;
         if let Some(parent) = parent {
             children::attach(
                 &tx,

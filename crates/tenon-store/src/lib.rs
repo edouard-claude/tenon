@@ -73,6 +73,7 @@ pub mod resources;
 pub mod runs;
 pub const STORE_VERSION: i64 = 11;
 pub mod workspaces;
+pub mod uploads;
 
 pub struct Store {
     blobs: artifact::Blobs,
