@@ -350,12 +350,12 @@
         ]
       },
       {
-        "assertion": "Clean install, local assets and no Node/npm/CDN dependency",
+        "assertion": "Clean Linux installation serves all local CSS, JS and WASM from the verified package in a scratch filesystem with loopback only and no Node/npm",
         "checks": [
           "step:rust|Verify packaged files and project license",
-          "step:rust|Exercise the packed binary in pinned offline Chromium"
-        ],
-        "gap": "Hosted build runners include developer tooling. A clean install with Node/npm absent needs separate evidence."
+          "step:rust|Exercise the packed binary in pinned offline Chromium",
+          "step:clean-install-restore|Exercise the Linux clean install and restore"
+        ]
       }
     ],
     "T17": [
@@ -376,12 +376,12 @@
         ]
       },
       {
-        "assertion": "Operator restoration, audit and readiness observations agree",
+        "assertion": "The restored release reproduces the event and artifact bytes, audit and journal verification after SIGTERM, and rejects a corrupted snapshot",
         "checks": [
           "rust:cli/backs_up_and_restores_history_without_overwriting_an_existing_home",
-          "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog"
-        ],
-        "gap": "Correlate post-restore doctor/audit evidence in one recorded release drill."
+          "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog",
+          "step:clean-install-restore|Exercise the Linux clean install and restore"
+        ]
       }
     ],
     "T18": [

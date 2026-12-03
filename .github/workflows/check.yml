@@ -216,7 +216,7 @@ jobs:
 
   conformance:
     if: ${{ always() && !cancelled() && github.event_name == 'push' }}
-    needs: [rust, schemas, isolated-codex, verify-distribution]
+    needs: [rust, schemas, isolated-codex, clean-install-restore, verify-distribution]
     runs-on: ubuntu-24.04
     permissions:
       actions: read

@@ -122,7 +122,7 @@ def collect(repository, run_id, attempt, expected_commit=None):
     jobs, sources, cases = {}, {}, {}
     for job in page["jobs"]:
         name = job["name"]
-        if name not in (*RUST, "schemas", "isolated-codex"):
+        if name not in (*RUST, "schemas", "isolated-codex", "clean-install-restore"):
             continue
         if name in jobs:
             raise ValueError(f"duplicate job {name}")
