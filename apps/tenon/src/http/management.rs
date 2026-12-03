@@ -189,12 +189,9 @@ async fn launch(
 async fn inspect(
     State(api): State<Api>,
     Path(id): Path<tenon_core::RunId>,
-    lease: Option<Extension<Session>>,
+    caller: super::runs::Caller,
 ) -> Result<Json<tenon_runtime::runs::Inspection>> {
-    api.operator(lease, move |db| {
-        let scope = tenon_runtime::runs::Authority::local(db).map_err(super::runs::failure)?;
-        let service = tenon_runtime::runs::RunService::new(db, &scope, None);
-        service.inspect(&id).map(Json).map_err(super::runs::failure)
-    })
-    .await
+    api.run_service(caller, move |service| service.inspect(&id))
+        .await
+        .map(Json)
 }

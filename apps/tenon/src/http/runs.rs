@@ -32,7 +32,9 @@ pub(super) fn router() -> Router<Api> {
 pub(super) fn scope_allows(method: &Method, path: &str, role: Role) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
-        ["", "v1", "runs", id] | ["", "v1", "runs", id, "events"] if *method == Method::GET => {
+        ["", "v1", "runs", id] | ["", "v1", "runs", id, "events" | "inspect"]
+            if *method == Method::GET =>
+        {
             id.parse::<RunId>().is_ok()
         }
         ["", "v1", "sessions" | "runs"] if *method == Method::POST => role == Role::Operator,

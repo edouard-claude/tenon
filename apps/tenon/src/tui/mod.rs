@@ -190,15 +190,7 @@ impl Console {
     }
     async fn inspect(&mut self, id: RunId) -> Result<()> {
         let handle = self.api.runs.run(id);
-        let info = match handle.inspect().await {
-            Ok(v) => v,
-            Err(tenon_sdk::Error::Service { status: 403, .. }) => {
-                self.set_run(handle.status().await.map_err(net)?);
-                self.log("Detailed inspection requires the home owner credential.");
-                return Ok(());
-            }
-            Err(e) => return Err(net(e)),
-        };
+        let info = handle.inspect().await.map_err(net)?;
         self.set_run(info.run);
         self.log(format!("Admitted {}", info.admitted_at));
         if let Some(pins) = info.pinned_revisions {

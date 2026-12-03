@@ -271,6 +271,11 @@ async fn scoped_access(
         .unwrap();
     let handle = viewer.run(run.id.clone());
     let view = handle.status().await.unwrap();
+    let inspected = handle.inspect().await.unwrap();
+    assert_eq!(inspected.run.id, run.id);
+    let pins = inspected.pinned_revisions.unwrap();
+    assert!(pins["config"].is_string());
+    assert!(pins.get("chat_turn").is_none());
     assert!(matches!(
         handle.cancel(view.last_seq, &request_key()).await,
         Err(Error::Service { status: 403, .. })
@@ -282,6 +287,10 @@ async fn scoped_access(
         .run(run.id.clone());
     assert!(matches!(
         foreign.status().await,
+        Err(Error::Service { status: 404, .. })
+    ));
+    assert!(matches!(
+        foreign.inspect().await,
         Err(Error::Service { status: 404, .. })
     ));
     let mut stream = handle.stream(Counter::default());

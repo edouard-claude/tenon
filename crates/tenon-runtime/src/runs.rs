@@ -89,9 +89,22 @@ impl<'a> RunService<'a> {
             .events_after(id, Counter::default(), 1)?
             .pop()
             .ok_or(RunError::Unavailable)?;
+        let mut pins = admission.data.get("pinned_revisions").cloned();
+        if self.authority.workspace.is_some()
+            && let Some(Value::Object(fields)) = &mut pins
+        {
+            fields.retain(|key, value| {
+                matches!(
+                    key.as_str(),
+                    "config" | "agent" | "adapter" | "workflow" | "contract" | "workspace"
+                ) && value
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            });
+        }
         Ok(Inspection {
             run,
-            pinned_revisions: admission.data.get("pinned_revisions").cloned(),
+            pinned_revisions: pins,
             admitted_at: admission.at,
         })
     }
