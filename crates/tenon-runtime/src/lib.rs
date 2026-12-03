@@ -11,3 +11,5 @@ pub mod worker;
 pub mod workflow;
 
 pub mod checkpoints;
+
+pub mod diagnostics;

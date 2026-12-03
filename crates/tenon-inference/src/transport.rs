@@ -66,6 +66,105 @@ impl InferenceClient {
         })
     }
 
+    fn credential(&self, bearer: Option<&str>) -> Result<Option<HeaderValue>, Failure> {
+        Ok(match (self.kind, bearer) {
+            (Endpoint::Mlx, None) => None,
+            (Endpoint::OpenRouter, Some(token)) if !token.trim().is_empty() => {
+                let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| Failure::new(FailureClass::Denied, "invalid bearer credential"))?;
+                value.set_sensitive(true);
+                Some(value)
+            }
+            _ => {
+                return Err(Failure::new(
+                    FailureClass::Denied,
+                    "credential does not match profile",
+                ));
+            }
+        })
+    }
+
+    /// Read the model catalog without generating tokens. Provider-declared tool support is
+    /// metadata; this probe never executes a tool or claims model behavior was verified.
+    pub async fn probe_model(&self, bearer: Option<&str>) -> Result<crate::ModelProbe, Failure> {
+        let token = self.credential(bearer)?;
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .map_err(|_| {
+                Failure::new(
+                    FailureClass::InvalidRequest,
+                    "invalid model catalog endpoint",
+                )
+            })?
+            .pop()
+            .pop()
+            .push("models");
+        let client = self.client().await?;
+        let mut req = client.get(url).header(header::ACCEPT, "application/json");
+        if let Some(credential) = token {
+            req = req.header(header::AUTHORIZATION, credential);
+        }
+        let read_failure = |e: reqwest::Error| {
+            Failure::new(
+                if e.is_timeout() {
+                    FailureClass::Timeout
+                } else {
+                    FailureClass::Unavailable
+                },
+                "model catalog unavailable",
+            )
+        };
+        let mut response = req.send().await.map_err(read_failure)?;
+        if !response.status().is_success() {
+            let mut err = status_failure(response.status().as_u16());
+            err.usage_unknown = false;
+            return Err(err);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(read_failure)? {
+            if chunk.len() > self.limits.response_bytes - bytes.len() {
+                return Err(Failure::new(
+                    FailureClass::ProtocolError,
+                    "model catalog exceeds byte limit",
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            data: Vec<Entry>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            id: String,
+            supported_parameters: Option<Vec<String>>,
+        }
+        let catalog: Catalog = serde_json::from_slice(&bytes)
+            .map_err(|_| Failure::new(FailureClass::ProtocolError, "invalid model catalog"))?;
+        let mut matching = catalog
+            .data
+            .into_iter()
+            .filter(|record| record.id == self.model);
+        let entry = matching.next().ok_or_else(|| {
+            Failure::new(
+                FailureClass::Unavailable,
+                "configured model is absent from the provider catalog",
+            )
+        })?;
+        if matching.next().is_some() {
+            return Err(Failure::new(
+                FailureClass::ProtocolError,
+                "ambiguous model catalog entry",
+            ));
+        }
+        Ok(crate::ModelProbe {
+            model: entry.id,
+            catalog_tools: entry
+                .supported_parameters
+                .map(|set| set.iter().any(|item| item == "tools")),
+        })
+    }
+
     pub async fn complete<F: FnMut(&str)>(
         &self,
         request: &Request,
@@ -83,21 +182,7 @@ impl InferenceClient {
         }
         let body = crate::request::encode(&self.model, request, self.limits.request_bytes)?;
         let validators = validate_tools(&request.tools)?;
-        let token = match (self.kind, bearer) {
-            (Endpoint::Mlx, None) => None,
-            (Endpoint::OpenRouter, Some(token)) if !token.trim().is_empty() => {
-                let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
-                    .map_err(|_| Failure::new(FailureClass::Denied, "invalid bearer credential"))?;
-                value.set_sensitive(true);
-                Some(value)
-            }
-            _ => {
-                return Err(Failure::new(
-                    FailureClass::Denied,
-                    "credential does not match profile",
-                ));
-            }
-        };
+        let token = self.credential(bearer)?;
         let started = std::time::Instant::now();
         let client = self.client().await?;
         let remaining = self

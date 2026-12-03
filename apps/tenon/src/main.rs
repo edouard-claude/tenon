@@ -89,7 +89,7 @@ enum Command {
     /// Inspect configured model profiles.
     Models {
         #[command(subcommand)]
-        command: ProfileCommand,
+        command: ModelCommand,
     },
     /// Inspect configured agent profiles.
     Agents {
@@ -211,6 +211,18 @@ enum SessionCommand {
     },
     Show {
         id: tenon_core::SessionId,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelCommand {
+    List,
+    Show {
+        id: String,
+    },
+    /// Query the configured model catalog without requesting a completion.
+    Probe {
+        id: String,
     },
 }
 
@@ -433,8 +445,18 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         Command::Models { command } => {
             let models = &selected()?.models;
             match command {
-                ProfileCommand::List => print_json(&models.keys().collect::<Vec<_>>())?,
-                ProfileCommand::Show { id } => {
+                ModelCommand::Probe { id } => {
+                    let model = models
+                        .get(&id)
+                        .ok_or_else(|| (2, "unknown model profile".to_owned()))?;
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| (4, e.to_string()))?;
+                    print_json(&runtime.block_on(tenon_runtime::diagnostics::probe(model))?)?;
+                }
+                ModelCommand::List => print_json(&models.keys().collect::<Vec<_>>())?,
+                ModelCommand::Show { id } => {
                     let model = models
                         .get(&id)
                         .ok_or_else(|| (2, "unknown model profile".into()))?;
@@ -503,9 +525,12 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 "generation":state.generation, "cancel_requested":state.cancel_requested, "attempt_active":state.attempt_active})
             );
         }
-        Command::Doctor => open()?
-            .verify_projections()
-            .map_err(|error| (4, error.to_string()))?,
+        Command::Doctor => {
+            open()?
+                .verify_projections()
+                .map_err(|error| (4, error.to_string()))?;
+            print_json(&tenon_runtime::diagnostics::report(revision.as_ref()))?;
+        }
         Command::Contract {
             command: ContractCommand::Validate { path },
         } => {
