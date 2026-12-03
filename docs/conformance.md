@@ -14,15 +14,17 @@ Each check identifies the GitHub job, step number and outcome. Rust cases also c
 
 For example, the T04 opaque fixture records zero or one external acceptance, preserves the original identity and reopens the store twice at each of six boundaries. A missing keyed-adapter result leaves the keyed assertion open. The T05 race fixture forces both orderings of claim against revoke and cancel, then verifies `unsent` or `unknown` after recovery. Both rows still require observed test results for the reviewed commit. Live OpenRouter/MLX and isolated Codex profile records carry their own tested revisions. [T10 record](evidence/T10-2026-12-03.json) · [T11 record](evidence/T11-2026-12-03.json)
 
-Run the collector from the same checkout used for the report while GitHub retains the logs. It uses Python’s standard library and authenticated GitHub CLI read access. The example captures both native jobs from a run preceding the catalog baseline. Its test names alone cannot establish later assertions. [Recorded JSON](evidence/acceptance-47090110596.json) · [GitHub execution](https://github.com/edouard-claude/tenon/actions/runs/47090110596)
+Run the collector from the same checkout used for the report while GitHub retains the logs. It uses Python’s standard library and authenticated GitHub CLI read access. Run 47094927875 observed the T05 claim/revoke/cancel ordering test on both platforms. Both native jobs then stopped at the T15 terminal-approval test before reaching the T04 opaque fixture. The report retains the successful and failing cases and their full-log line numbers. [Recorded JSON](evidence/acceptance-47094927875.json) · [GitHub execution](https://github.com/edouard-claude/tenon/actions/runs/47094927875)
 
 ```sh
 python3 -B scripts/test-conformance.py
 python3 -B scripts/conformance.py --repository edouard-claude/tenon \
-  --run-id 47090110596 --attempt 1 \
-  --expected-commit 0224a0b2d33e7c066d702557e5a5dd24ca94c5d2ca485a8961320b5d02ec6914 \
+  --run-id 47094927875 --attempt 1 \
+  --expected-commit a1e86e6ec64d371a8cef6d3aca2c413580ea13014fe4c5e4c2047c0a00ba1213 \
   --output acceptance.json
-cmp acceptance.json docs/evidence/acceptance-47090110596.json
+cmp acceptance.json docs/evidence/acceptance-47094927875.json
 ```
+
+The earlier run predates the reviewed source baseline. Its test names cannot establish assertions introduced later. Use catalog revision `9a8cffb` to reproduce its archived file. [Historical record](evidence/acceptance-47090110596.json)
 
 For release evaluation, pass `--strict` with the candidate's run ID, attempt and commit. It exits unsuccessfully after writing the report if any T row remains open. Normal CI retains partial reports so failures can be inspected. G1–G8 also require their own release evidence. [Release contract](../specification/RELEASE-CONTRACT.md)

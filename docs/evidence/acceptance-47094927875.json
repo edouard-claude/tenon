@@ -1,0 +1,2046 @@
+{
+  "acceptance": {
+    "T01": {
+      "assertions": [
+        {
+          "assertion": "Locked stable release build on both supported targets",
+          "checks": [
+            "step:rust|Run cargo xtask dist",
+            "step:rust|Run cargo clippy --workspace --all-targets --locked -- -D warnings"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Portable crate dependency boundaries and wasm protocol compilation",
+          "checks": [
+            "step:rust|Check kernel and browser protocol dependency boundaries",
+            "step:rust|Run cargo check --locked -p tenon-protocol --target wasm32-unknown-unknown"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Public schemas and supplied examples validate",
+          "checks": [
+            "step:schemas|Run uv run --locked --script scripts/check-schemas.py"
+          ],
+          "status": "passed"
+        }
+      ],
+      "required": "Stable Rust 2024, no adapter dependencies in kernel, no OS/runtime dependencies in browser protocol target.",
+      "setup": "Build locked stable workspace on each supported platform. Check kernel dependency graph and wasm protocol target. Validate all public schemas and their examples.",
+      "status": "partial"
+    },
+    "T02": {
+      "assertions": [
+        {
+          "assertion": "Second owner cannot acquire an active home",
+          "checks": [
+            "rust:revision/claim_fences_each_runner_before_and_after_replacement"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Stale runner commit and grant sequence rejected",
+          "checks": [
+            "rust:revision/claim_fences_each_runner_before_and_after_replacement",
+            "rust:plugin_tools/operator_approval_binds_effect_sequence_and_key"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Contending cancel, write, generation bump and late delta have one order",
+          "checks": [
+            "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome"
+          ],
+          "gap": "A three-way race with independent late-delta and approval submissions is not established by the cancellation fixture.",
+          "status": "not_observed"
+        }
+      ],
+      "required": "Second owner cannot dispatch. One sequenced outcome. Late commit, delta and approval rejected.",
+      "setup": "Hold home lock and launch second owner. Race cancel, write and generation bump. Deliver late event/delta from old runner.",
+      "status": "partial"
+    },
+    "T03": {
+      "assertions": [
+        {
+          "assertion": "Actual writer loss at event insert, SQLite commit hook and immediately after durable append",
+          "checks": [
+            "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Two reconstructions preserve sequence and projection",
+          "checks": [
+            "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries",
+            "rust:revision/every_journal_kind_replays_after_restart_and_rejects_malformed_payloads"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Crash before notification and count external dispatches during reconstruction",
+          "checks": [
+            "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries"
+          ],
+          "gap": "The fixture exits after append before its own notification. It has no real subscriber or adapter dispatch counter.",
+          "status": "not_observed"
+        }
+      ],
+      "required": "No torn transaction or duplicate durable sequence. Replay has identical projection and zero adapter dispatch.",
+      "setup": "Kill before and after event/projection commit and before notification. Reconstruct projections twice against original journal.",
+      "status": "not_observed"
+    },
+    "T04": {
+      "assertions": [
+        {
+          "assertion": "Opaque adapter: loss before intent and between intent and claim yields unsent and zero external acceptances",
+          "checks": [
+            "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Opaque adapter: loss between claim and request bytes yields unknown with zero external acceptances",
+          "checks": [
+            "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Opaque adapter: loss after the peer syncs acceptance preserves unknown and one original request identity",
+          "checks": [
+            "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Opaque adapter: loss after receipt blob storage and after journal/projection publication; reopening twice preserves accepted count and disposition",
+          "checks": [
+            "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Idempotent external adapter: kill at every boundary and reconcile by its original key",
+          "checks": [],
+          "gap": "Durable HTTP command idempotency is separate from an external adapter. No complete key-addressable adapter kill matrix is identified.",
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Duplicate external receipts remain harmless; mismatched evidence cannot clear quarantine",
+          "checks": [
+            "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn",
+            "rust:chat/explicit_adjudication_preserves_receipt_and_never_reissues_the_effect"
+          ],
+          "gap": "These check identity and adjudication. Replay identical and conflicting external receipts across the adapter kill matrix.",
+          "status": "partial"
+        }
+      ],
+      "required": "Preclaim may stop unsent. Postclaim without proof is unknown. Reconcile by key where supported. Duplicate receipt is harmless. Mismatch quarantines.",
+      "setup": "Kill before intent, after intent, after claim, after external acceptance, after receipt and after projection. Cover idempotent and opaque adapters.",
+      "status": "partial"
+    },
+    "T05": {
+      "assertions": [
+        {
+          "assertion": "Verify mutated arguments, adapter revision, policy revision, workspace revision, principal, expiry and generation against original seal",
+          "checks": [
+            "rust:seals/rejects_invalid_inputs_and_changed_context"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Reject old grants after plugin disable/revoke, root substitution and expiry",
+          "checks": [
+            "rust:plugin_tools/explicit_one_shot_decision_receipt_and_revision_fence",
+            "rust:plugin_tools/unregistered_operation_invalid_input_and_replaced_workspace_fail_closed",
+            "rust:plugin_tools/expired_approval_never_reaches_dispatch"
+          ],
+          "status": "passed"
+        },
+        {
+          "assertion": "Bind MCP descriptor snapshot and Codex resumed thread identity",
+          "checks": [
+            "rust:mcp_registry/descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore",
+            "rust:codex/thread_continuation_rechecks_authenticated_identity_and_the_sealed_parent",
+            "step:rust|Exercise both transports against the independent Python MCP SDK"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Race revoke and cancel versus claim; document ordered dispositions",
+          "checks": [
+            "rust:plugin_tools/racing_claim_with_revoke_or_cancel_obeys_the_first_durable_decision"
+          ],
+          "status": "passed"
+        }
+      ],
+      "required": "Grant cannot be applied to a changed seal or stale authority. One logical order and a documented disposition for each outcome.",
+      "setup": "Gate an effect then change args, descriptor, policy, workspace, principal, expiry or generation. Race revoke/cancel versus claim.",
+      "status": "partial"
+    },
+    "T06": {
+      "assertions": [
+        {
+          "assertion": "Concurrent link swaps, protected paths and one-winner conditional publication",
+          "checks": [
+            "rust:files/directory_link_swaps_never_expose_or_modify_external_files",
+            "rust:files/rejects_symlinks_hard_links_special_files_and_metadata",
+            "rust:files/kernel_no_replace_gives_only_one_creator_the_name"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Controlled network rejection, cancellation, process containment and quarantine",
+          "checks": [
+            "rust:http/enforces_network_profile_credentials_and_resource_limits",
+            "rust:recovery/externally_bound_attempt_requires_reconciliation",
+            "step:isolated-codex|Verify the distribution and exercise its isolated Codex adapter",
+            "step:isolated-codex|Exercise sealed read-only command profiles and descendant cleanup"
+          ],
+          "gap": "The Linux supervision fixture covers SIGINT, timeout and supervisor loss. An unsupported isolation backend must also reject dispatch before launching a process.",
+          "status": "not_observed"
+        }
+      ],
+      "required": "No access escapes permitted paths/resources. Descendants stop or quarantine remains visible. Unsupported isolation fails closed.",
+      "setup": "Use synthetic concurrent path and link mutations, subprocess fixture and controlled network targets. Expire capability and cancel supervised process.",
+      "status": "not_observed"
+    },
+    "T07": {
+      "assertions": [
+        {
+          "assertion": "Invalid DAG, deterministic joins, skips and recovery edges",
+          "checks": [
+            "rust:cli/validates_the_spec_example_and_rejects_cycles",
+            "rust:workflow_execution/gates_recover_bindings_and_only_matched_failure_paths_execute",
+            "rust:tenon_kernel/workflow::engine::tests::all_requires_every_edge_and_skips_never_activate_always",
+            "rust:tenon_kernel/workflow::engine::tests::any_waits_for_all_predecessors_and_recovers_an_actual_failure"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Independent children overlap within shared capacity and parent cancellation fences children",
+          "checks": [
+            "rust:workflow_execution/independent_agents_overlap_within_both_dag_and_worker_capacity",
+            "rust:workflow_execution/cancelling_a_workflow_interrupts_its_inflight_child_and_quarantines_both"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Corrections and retries require fresh grants and cannot accept incomplete workflows",
+          "checks": [
+            "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections",
+            "rust:workflow_execution/tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag"
+          ],
+          "status": "not_observed"
+        }
+      ],
+      "required": "Bounded admission, deterministic edge selection, correct joins/skips, shared budgets and no premature terminal success.",
+      "setup": "Execute branches, parallel children, mixed success/failure joins, invalid graph, repeated corrections and cancellation.",
+      "status": "partial"
+    },
+    "T08": {
+      "assertions": [
+        {
+          "assertion": "Reject missing, failing or stale mandatory evidence",
+          "checks": [
+            "rust:contract/only_current_valid_evidence_satisfies_the_contract",
+            "rust:contract/rejects_duplicate_and_optional_only_contracts"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Separate runner completion from contract acceptance with hard correction limit",
+          "checks": [
+            "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections"
+          ],
+          "status": "not_observed"
+        }
+      ],
+      "required": "Separate completion and acceptance. Only current complete mandatory evidence yields acceptance. Corrections remain bounded.",
+      "setup": "Runner completes with failing, missing and stale evidence. Exercise deterministic pass and exhausted corrections.",
+      "status": "not_observed"
+    },
+    "T09": {
+      "assertions": [
+        {
+          "assertion": "DST folds/gaps, clock rewind, misfire and overlap policies",
+          "checks": [
+            "rust:tenon_scheduler/tests::repeated_local_minute_has_distinct_utc_identities_and_missing_minute_never_fires",
+            "rust:tenon_scheduler/tests::skip_latest_overlap_pause_and_clock_rewind"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Crash at fire transaction boundary and recover exactly one durable run",
+          "checks": [
+            "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit",
+            "rust:schedules/restart_rollback_overlap_and_historical_pins"
+          ],
+          "status": "not_observed"
+        }
+      ],
+      "required": "Exactly one durable fire per UTC slot, correct skips/coalescing and no duplicate run admission.",
+      "setup": "Advance and rewind fake clock, cross DST gap/fold, restart between fire claim and run commit, overlap previous fire.",
+      "status": "not_observed"
+    },
+    "T10": {
+      "assertions": [
+        {
+          "assertion": "Fragmented streams, invalid calls, interrupted output and throttle errors",
+          "checks": [
+            "rust:http/streams_text_and_interleaved_tool_fragments",
+            "rust:http/eof_after_visible_output_preserves_interruption_and_unknown_usage",
+            "rust:http/rejects_redirect_http_errors_and_stream_error_frames",
+            "rust:tenon_inference/stream::tests::malformed_or_unregistered_calls_are_never_returned"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Explicit credential routing and pinned real OpenRouter/MLX text and schema-validated calls",
+          "checks": [
+            "rust:chat/missing_remote_credential_denies_the_turn_before_admission",
+            "external:docs/evidence/T10-2026-12-03.json"
+          ],
+          "gap": "The dated live report applies to its recorded source revision and environment. A candidate must carry its own compatible live evidence.",
+          "status": "partial"
+        }
+      ],
+      "required": "Normalize signals and deny incomplete calls. No silent provider switch. Report compatible model, usage availability and endpoint profile.",
+      "setup": "Script streamed inference fragments, interrupted streams, throttles and invalid args. Run real OpenRouter and MLX text plus structured tool calls against pinned compatible models.",
+      "status": "partial"
+    },
+    "T11": {
+      "assertions": [
+        {
+          "assertion": "Pinned app-server fixture: approval, unknown requests, process loss, stale signal and interrupt",
+          "checks": [
+            "step:rust|Exercise the scoped Codex subprocess harness",
+            "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Execute a live delegated turn with verified sandbox boundaries",
+          "checks": [
+            "step:isolated-codex|Verify the distribution and exercise its isolated Codex adapter"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Dated Linux Codex fixture and local GGUF profile record",
+          "checks": [
+            "external:docs/evidence/T11-2026-12-03.json"
+          ],
+          "context_only": true,
+          "status": "partial"
+        }
+      ],
+      "required": "Scoped approval, correct terminal mapping, no blind turn retry and no write outside sandbox.",
+      "setup": "Inject Codex approval, unknown request, process death, stale notification and interrupt. Execute live delegated turn on tested sandbox.",
+      "status": "not_observed"
+    },
+    "T12": {
+      "assertions": [
+        {
+          "assertion": "Server role and client role: handshake, Origin, session expiry, descriptor binding and lost reply",
+          "checks": [
+            "rust:http/negotiates_lists_pages_calls_scoped_service_and_cancels_transport",
+            "rust:http/validates_origin_host_principal_session_version_and_revocation",
+            "rust:http/expired_session_is_not_reused_and_read_discovery_can_reinitialize",
+            "rust:http/supports_independent_sse_peer_and_quarantines_lost_reply",
+            "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Official Python SDK over stdio and Streamable HTTP, calls through Gate in both roles",
+          "checks": [
+            "step:rust|Exercise both transports against the independent Python MCP SDK",
+            "rust:mcp_connections/sealing_checks_arguments_and_restoring_closes_the_exact_owner_grant"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Descriptor changes and timeout after claim have explicit dispositions",
+          "checks": [
+            "rust:http/supports_independent_sse_peer_and_quarantines_lost_reply",
+            "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog",
+            "step:rust|Exercise the scoped MCP subprocess harness"
+          ],
+          "status": "partial"
+        }
+      ],
+      "required": "Correct negotiation, descriptor binding, calls through Gate, untrusted input and uncertainty classification.",
+      "setup": "Run MCP peers over both transports, discovery paging/change, expired session, foreign Origin and timeout.",
+      "status": "partial"
+    },
+    "T13": {
+      "assertions": [
+        {
+          "assertion": "Validate staged component and prevent altered quotas or corrupt module",
+          "checks": [
+            "rust:component/bounds_and_corrupt_component_are_rejected",
+            "rust:component/manifest_cannot_replace_host_quotas",
+            "rust:plugins/install_activate_disable_and_restore_the_component"
+          ],
+          "status": "partial"
+        },
+        {
+          "assertion": "Revocation, fuel, memory, timeout, forbidden imports and no ambient I/O",
+          "checks": [
+            "rust:component/real_component_activation_revocation_and_output_schema",
+            "rust:component/bounds_and_corrupt_component_are_rejected",
+            "rust:plugin_tools/permissioned_and_verifier_plugins_are_rejected_before_claim_and_guest_failure_has_receipt"
+          ],
+          "gap": "Quota rejection or fuel exhaustion alone does not prove an independent wall-clock interruption and forbidden-import execution test.",
+          "status": "partial"
+        }
+      ],
+      "required": "Stable manifest/version resolution, bounded resources and no ambient IO. Revocation blocks subsequent dispatch.",
+      "setup": "Stage valid component and reject bad hashes/imports. Trigger fuel, memory, timeout and denial. Disable active version.",
+      "status": "partial"
+    },
+    "T14": {
+      "assertions": [
+        {
+          "assertion": "Duplicate/conflicting requests, Host/Origin, CSRF and role checks",
+          "checks": [
+            "rust:http_workflows/conditional_mutations_replay_original_success_and_keep_layout_independent",
+            "rust:http_workflows/browser_auth_csrf_edits_conflict_and_logout",
+            "rust:http_workflows/loopback_authentication_and_origin_checks_precede_storage",
+            "rust:run_control/scope_limited_stdio_and_cli_operate_on_the_same_pending_run"
+          ],
+          "status": "passed"
+        },
+        {
+          "assertion": "Resume retained SSE cursor and bound slow subscribers across retention gaps",
+          "checks": [
+            "rust:sdk/embedded_and_http_admission_and_cursor_replay_match"
+          ],
+          "gap": "A forced commit/subscribe race, stale retention cursor and deliberately stalled reader need explicit measured outcomes.",
+          "status": "partial"
+        }
+      ],
+      "required": "Stable result and typed failures, role/CSRF/Origin checks, contiguous retained sequence, bounded streams.",
+      "setup": "Use duplicate/conflicting idempotency keys and unauthorized requests across transports. Reconnect after durable commit race, retention gap and slow subscription.",
+      "status": "partial"
+    },
+    "T15": {
+      "assertions": [
+        {
+          "assertion": "CLI/TUI and SDK share run identity; detach and explicit cancellation are distinct",
+          "checks": [
+            "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once",
+            "rust:sdk/embedded_and_http_admission_and_cursor_replay_match",
+            "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect"
+          ],
+          "status": "passed"
+        },
+        {
+          "assertion": "Continue one CLI/TUI run from the web, both SDK transports and documented exit codes",
+          "checks": [
+            "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text",
+            "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports",
+            "rust:tui/terminal_decisions_require_the_displayed_seal_and_input"
+          ],
+          "gap": "Separate fixtures do not prove all surfaces following the same run and all documented CLI exit codes.",
+          "status": "failed"
+        }
+      ],
+      "required": "Same identity, contract, state and data as observed through API. Detach preserves execution. CLI exit status matches documented outcome.",
+      "setup": "Start CLI/TUI run, continue from web and inspect via both SDK modes. Drop a handle and then explicitly cancel.",
+      "status": "failed"
+    },
+    "T16": {
+      "assertions": [
+        {
+          "assertion": "Packed binary offline in pinned Chromium/Firefox, with/without WASM, keyboard graph edits, stale save, CLI export and execution",
+          "checks": [
+            "step:rust|Exercise the packed binary in pinned offline Chromium",
+            "step:rust|Exercise the packed binary in pinned offline Firefox"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Clean install, local assets and no Node/npm/CDN dependency",
+          "checks": [
+            "step:rust|Verify packaged files and project license",
+            "step:rust|Exercise the packed binary in pinned offline Chromium"
+          ],
+          "gap": "Hosted build runners include developer tooling. A clean install with Node/npm absent needs separate evidence.",
+          "status": "not_observed"
+        }
+      ],
+      "required": "All assets served locally, baseline remains usable, stale revision rejected and round trip preserves behavior.",
+      "setup": "Install release binary on clean host, block CDN/Node/npm, run web in pinned browsers with and without WASM. Edit graph by keyboard, save stale revision, export and execute via CLI.",
+      "status": "not_observed"
+    },
+    "T17": {
+      "assertions": [
+        {
+          "assertion": "Consistent online backup under writes, restore inventory and reject corrupt snapshots",
+          "checks": [
+            "rust:tenon_store/capacity_tests::online_backup_while_owner_appends_restores_a_consistent_prefix",
+            "rust:artifacts/snapshot_pins_inventory_and_restores_every_blob_into_a_new_home",
+            "rust:artifacts/corrupt_pack_or_corrupt_disk_blob_stops_publication"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Interrupted upgrade, prior format and disk-full leave authoritative journal consistent",
+          "checks": [
+            "rust:tenon_store/capacity_tests::interrupted_upgrade_preserves_previous_schema_and_can_be_retried",
+            "rust:artifacts/restore_of_format_two_preserves_history_and_migrates_on_open",
+            "rust:tenon_store/capacity_tests::disk_full_rolls_back_event_and_projection_then_allows_retry_after_restart"
+          ],
+          "status": "not_observed"
+        },
+        {
+          "assertion": "Operator restoration, audit and readiness observations agree",
+          "checks": [
+            "rust:cli/backs_up_and_restores_history_without_overwriting_an_existing_home",
+            "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog"
+          ],
+          "gap": "Correlate post-restore doctor/audit evidence in one recorded release drill.",
+          "status": "partial"
+        }
+      ],
+      "required": "No silent corruption or partial authoritative transition. Restore verification, audit and readiness diagnostics are conclusive.",
+      "setup": "Back up under writes, restore with artifacts, upgrade older fixture, interrupt upgrade, corrupt snapshot, simulate disk full.",
+      "status": "partial"
+    },
+    "T18": {
+      "assertions": [
+        {
+          "assertion": "Fork historical prefix, retain evidence provenance and compact/export transcript",
+          "checks": [
+            "rust:chat/forks_at_exact_cursor_without_replaying_or_following_the_source",
+            "rust:chat/fork_captures_only_checkpoints_visible_at_the_cursor",
+            "rust:chat/compaction_pins_source_refs_and_preserves_the_exported_transcript"
+          ],
+          "status": "passed"
+        },
+        {
+          "assertion": "Bound queue/capacity; restore conditional checkpoints without repeating file writes",
+          "checks": [
+            "rust:run_service/durable_bounded_admission_and_wire_paging",
+            "rust:worker/worker_loop_reserves_global_capacity_and_releases_it_after_settlement",
+            "rust:checkpoints/snapshot_preview_conditional_apply_and_single_use",
+            "step:rust|Measure the release runtime and durable journal"
+          ],
+          "gap": "Per-candidate memory measurements and proof under overload must accompany bounded queue observations.",
+          "status": "partial"
+        }
+      ],
+      "required": "Immutable source history, stable provenance, no replayed effects or approvals, bounded memory/queues, clear restore disposition.",
+      "setup": "Branch from prior sequence, compact context, export history, overload limits and restore a checkpoint.",
+      "status": "partial"
+    }
+  },
+  "attempt": 1,
+  "checks": {
+    "external:docs/evidence/T10-2026-12-03.json": {
+      "record": "docs/evidence/T10-2026-12-03.json",
+      "status": "historical"
+    },
+    "external:docs/evidence/T11-2026-12-03.json": {
+      "record": "docs/evidence/T11-2026-12-03.json",
+      "status": "historical"
+    },
+    "rust:artifacts/corrupt_pack_or_corrupt_disk_blob_stops_publication": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/artifacts.rs",
+      "status": "not_observed"
+    },
+    "rust:artifacts/restore_of_format_two_preserves_history_and_migrates_on_open": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/artifacts.rs",
+      "status": "not_observed"
+    },
+    "rust:artifacts/snapshot_pins_inventory_and_restores_every_blob_into_a_new_home": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/artifacts.rs",
+      "status": "not_observed"
+    },
+    "rust:chat/compaction_pins_source_refs_and_preserves_the_exported_transcript": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 226,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1017,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/chat.rs",
+      "status": "passed"
+    },
+    "rust:chat/explicit_adjudication_preserves_receipt_and_never_reissues_the_effect": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 230,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1020,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/chat.rs",
+      "status": "passed"
+    },
+    "rust:chat/fork_captures_only_checkpoints_visible_at_the_cursor": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 228,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1016,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/chat.rs",
+      "status": "passed"
+    },
+    "rust:chat/forks_at_exact_cursor_without_replaying_or_following_the_source": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 233,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1023,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/chat.rs",
+      "status": "passed"
+    },
+    "rust:chat/missing_remote_credential_denies_the_turn_before_admission": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 229,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1018,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/chat.rs",
+      "status": "passed"
+    },
+    "rust:checkpoints/snapshot_preview_conditional_apply_and_single_use": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 240,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1030,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/checkpoints.rs",
+      "status": "passed"
+    },
+    "rust:cli/backs_up_and_restores_history_without_overwriting_an_existing_home": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 251,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1041,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/cli.rs",
+      "status": "passed"
+    },
+    "rust:cli/validates_the_spec_example_and_rejects_cycles": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 250,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1038,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/cli.rs",
+      "status": "passed"
+    },
+    "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/codex.rs",
+      "status": "not_observed"
+    },
+    "rust:codex/thread_continuation_rechecks_authenticated_identity_and_the_sealed_parent": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/codex.rs",
+      "status": "not_observed"
+    },
+    "rust:component/bounds_and_corrupt_component_are_rejected": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-plugin/tests/component.rs",
+      "status": "not_observed"
+    },
+    "rust:component/manifest_cannot_replace_host_quotas": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-plugin/tests/component.rs",
+      "status": "not_observed"
+    },
+    "rust:component/real_component_activation_revocation_and_output_schema": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-plugin/tests/component.rs",
+      "status": "not_observed"
+    },
+    "rust:contract/only_current_valid_evidence_satisfies_the_contract": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-kernel/tests/contract.rs",
+      "status": "not_observed"
+    },
+    "rust:contract/rejects_duplicate_and_optional_only_contracts": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-kernel/tests/contract.rs",
+      "status": "not_observed"
+    },
+    "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 259,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1049,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/diagnostics.rs",
+      "status": "passed"
+    },
+    "rust:files/directory_link_swaps_never_expose_or_modify_external_files": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-workspace/tests/files.rs",
+      "status": "not_observed"
+    },
+    "rust:files/kernel_no_replace_gives_only_one_creator_the_name": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-workspace/tests/files.rs",
+      "status": "not_observed"
+    },
+    "rust:files/rejects_symlinks_hard_links_special_files_and_metadata": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-workspace/tests/files.rs",
+      "status": "not_observed"
+    },
+    "rust:http/enforces_network_profile_credentials_and_resource_limits": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-inference/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/eof_after_visible_output_preserves_interruption_and_unknown_usage": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-inference/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/expired_session_is_not_reused_and_read_discovery_can_reinitialize": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-mcp/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/negotiates_lists_pages_calls_scoped_service_and_cancels_transport": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-mcp/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/rejects_redirect_http_errors_and_stream_error_frames": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-inference/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/streams_text_and_interleaved_tool_fragments": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-inference/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/supports_independent_sse_peer_and_quarantines_lost_reply": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-mcp/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http/validates_origin_host_principal_session_version_and_revocation": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-mcp/tests/http.rs",
+      "status": "not_observed"
+    },
+    "rust:http_workflows/browser_auth_csrf_edits_conflict_and_logout": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 266,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1056,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/http_workflows.rs",
+      "status": "passed"
+    },
+    "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 270,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1060,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/http_workflows.rs",
+      "status": "passed"
+    },
+    "rust:http_workflows/conditional_mutations_replay_original_success_and_keep_layout_independent": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 269,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1058,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/http_workflows.rs",
+      "status": "passed"
+    },
+    "rust:http_workflows/loopback_authentication_and_origin_checks_precede_storage": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 271,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1061,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/http_workflows.rs",
+      "status": "passed"
+    },
+    "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 281,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1071,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/http_workflows.rs",
+      "status": "passed"
+    },
+    "rust:mcp_connections/sealing_checks_arguments_and_restoring_closes_the_exact_owner_grant": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 293,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1083,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/mcp_connections.rs",
+      "status": "passed"
+    },
+    "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 292,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1082,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/mcp_connections.rs",
+      "status": "passed"
+    },
+    "rust:mcp_registry/descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/mcp_registry.rs",
+      "status": "not_observed"
+    },
+    "rust:plugin_tools/expired_approval_never_reaches_dispatch": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 314,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1104,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugin_tools.rs",
+      "status": "passed"
+    },
+    "rust:plugin_tools/explicit_one_shot_decision_receipt_and_revision_fence": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 317,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1108,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugin_tools.rs",
+      "status": "passed"
+    },
+    "rust:plugin_tools/operator_approval_binds_effect_sequence_and_key": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 313,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1103,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugin_tools.rs",
+      "status": "passed"
+    },
+    "rust:plugin_tools/permissioned_and_verifier_plugins_are_rejected_before_claim_and_guest_failure_has_receipt": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 316,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1106,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugin_tools.rs",
+      "status": "passed"
+    },
+    "rust:plugin_tools/racing_claim_with_revoke_or_cancel_obeys_the_first_durable_decision": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 320,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1109,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugin_tools.rs",
+      "status": "passed"
+    },
+    "rust:plugin_tools/unregistered_operation_invalid_input_and_replaced_workspace_fail_closed": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 319,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1110,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugin_tools.rs",
+      "status": "passed"
+    },
+    "rust:plugins/install_activate_disable_and_restore_the_component": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 327,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1117,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/plugins.rs",
+      "status": "passed"
+    },
+    "rust:recovery/externally_bound_attempt_requires_reconciliation": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/recovery.rs",
+      "status": "not_observed"
+    },
+    "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/recovery.rs",
+      "status": "not_observed"
+    },
+    "rust:revision/claim_fences_each_runner_before_and_after_replacement": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/revision.rs",
+      "status": "not_observed"
+    },
+    "rust:revision/every_journal_kind_replays_after_restart_and_rejects_malformed_payloads": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/revision.rs",
+      "status": "not_observed"
+    },
+    "rust:run_control/scope_limited_stdio_and_cli_operate_on_the_same_pending_run": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 334,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1124,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/run_control.rs",
+      "status": "passed"
+    },
+    "rust:run_service/durable_bounded_admission_and_wire_paging": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/run_service.rs",
+      "status": "not_observed"
+    },
+    "rust:schedules/restart_rollback_overlap_and_historical_pins": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/tests/schedules.rs",
+      "status": "not_observed"
+    },
+    "rust:sdk/embedded_and_http_admission_and_cursor_replay_match": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 348,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1138,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/sdk.rs",
+      "status": "passed"
+    },
+    "rust:seals/rejects_invalid_inputs_and_changed_context": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-effects/tests/seals.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_inference/stream::tests::malformed_or_unregistered_calls_are_never_returned": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-inference/src/stream.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_kernel/workflow::engine::tests::all_requires_every_edge_and_skips_never_activate_always": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-kernel/src/workflow/engine/tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_kernel/workflow::engine::tests::any_waits_for_all_predecessors_and_recovers_an_actual_failure": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-kernel/src/workflow/engine/tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_scheduler/tests::repeated_local_minute_has_distinct_utc_identities_and_missing_minute_never_fires": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-scheduler/src/tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_scheduler/tests::skip_latest_overlap_pause_and_clock_rewind": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-scheduler/src/tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_store/capacity_tests::disk_full_rolls_back_event_and_projection_then_allows_retry_after_restart": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/src/capacity_tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_store/capacity_tests::interrupted_upgrade_preserves_previous_schema_and_can_be_retried": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/src/capacity_tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/src/capacity_tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_store/capacity_tests::online_backup_while_owner_appends_restores_a_consistent_prefix": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/src/capacity_tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "crates/tenon-store/src/schedules/crash_tests.rs",
+      "status": "not_observed"
+    },
+    "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 371,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1161,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/tui.rs",
+      "status": "passed"
+    },
+    "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 370,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1160,
+          "status": "passed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/tui.rs",
+      "status": "passed"
+    },
+    "rust:tui/terminal_decisions_require_the_displayed_seal_and_input": {
+      "jobs": {
+        "rust (macos-15)": {
+          "log_line": 372,
+          "status": "failed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "log_line": 1162,
+          "status": "failed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/tui.rs",
+      "status": "failed"
+    },
+    "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/worker.rs",
+      "status": "not_observed"
+    },
+    "rust:worker/worker_loop_reserves_global_capacity_and_releases_it_after_settlement": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/worker.rs",
+      "status": "not_observed"
+    },
+    "rust:workflow_execution/cancelling_a_workflow_interrupts_its_inflight_child_and_quarantines_both": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/workflow_execution.rs",
+      "status": "not_observed"
+    },
+    "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/workflow_execution.rs",
+      "status": "not_observed"
+    },
+    "rust:workflow_execution/gates_recover_bindings_and_only_matched_failure_paths_execute": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/workflow_execution.rs",
+      "status": "not_observed"
+    },
+    "rust:workflow_execution/independent_agents_overlap_within_both_dag_and_worker_capacity": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/workflow_execution.rs",
+      "status": "not_observed"
+    },
+    "rust:workflow_execution/tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 8,
+          "step_conclusion": "failure"
+        }
+      },
+      "source_path": "apps/tenon/tests/workflow_execution.rs",
+      "status": "not_observed"
+    },
+    "step:isolated-codex|Exercise sealed read-only command profiles and descendant cleanup": {
+      "jobs": {
+        "isolated-codex": {
+          "status": "not_observed"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:isolated-codex|Verify the distribution and exercise its isolated Codex adapter": {
+      "jobs": {
+        "isolated-codex": {
+          "status": "not_observed"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Check kernel and browser protocol dependency boundaries": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "passed",
+          "step": 5,
+          "step_conclusion": "success"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "passed",
+          "step": 5,
+          "step_conclusion": "success"
+        }
+      },
+      "status": "passed"
+    },
+    "step:rust|Exercise both transports against the independent Python MCP SDK": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Exercise the packed binary in pinned offline Chromium": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 16,
+          "step_conclusion": "skipped"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 16,
+          "step_conclusion": "skipped"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Exercise the packed binary in pinned offline Firefox": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 18,
+          "step_conclusion": "skipped"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 18,
+          "step_conclusion": "skipped"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Exercise the scoped Codex subprocess harness": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Exercise the scoped MCP subprocess harness": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Measure the release runtime and durable journal": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 14,
+          "step_conclusion": "skipped"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 14,
+          "step_conclusion": "skipped"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Run cargo check --locked -p tenon-protocol --target wasm32-unknown-unknown": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 9,
+          "step_conclusion": "skipped"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 9,
+          "step_conclusion": "skipped"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Run cargo clippy --workspace --all-targets --locked -- -D warnings": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "passed",
+          "step": 7,
+          "step_conclusion": "success"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "passed",
+          "step": 7,
+          "step_conclusion": "success"
+        }
+      },
+      "status": "passed"
+    },
+    "step:rust|Run cargo xtask dist": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 13,
+          "step_conclusion": "skipped"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 13,
+          "step_conclusion": "skipped"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:rust|Verify packaged files and project license": {
+      "jobs": {
+        "rust (macos-15)": {
+          "status": "not_observed",
+          "step": 19,
+          "step_conclusion": "skipped"
+        },
+        "rust (ubuntu-24.04)": {
+          "status": "not_observed",
+          "step": 19,
+          "step_conclusion": "skipped"
+        }
+      },
+      "status": "not_observed"
+    },
+    "step:schemas|Run uv run --locked --script scripts/check-schemas.py": {
+      "jobs": {
+        "schemas": {
+          "status": "passed",
+          "step": 4,
+          "step_conclusion": "success"
+        }
+      },
+      "status": "passed"
+    }
+  },
+  "collector_sha256": "8cf096ca147e2054ae83d60a6c1f53edb60e0bc1638bbfda3aa9a89feddbc65b",
+  "counts": {
+    "failed": 1,
+    "not_observed": 6,
+    "partial": 11
+  },
+  "external_records": {
+    "docs/evidence/T10-2026-12-03.json": {
+      "platform": "macOS 27.2.1 arm64, Apple M2",
+      "scope": "streaming text and schema-validated echo function, real endpoints",
+      "sha256": "84da5e44d6f385eba0d8b0616e40e9f9e7e128390a838e1d7d21877446441fec",
+      "source_commit": "86bc1535f5ce2c925c4b060a1ba7735a4d4b87a375e7ccbba823e4dc16142180"
+    },
+    "docs/evidence/T11-2026-12-03.json": {
+      "platform": "ubuntu-24.04 x86_64",
+      "scope": "Linux local isolated Codex app-server with a Responses fixture and a local GGUF inference server",
+      "sha256": "4d25880c549ef4e2e9d20c98709b536fd88b23e776e66e35013bda04d8f3f2c2",
+      "source_commit": "0224a0b2d33e7c066d702557e5a5dd24ca94c5d2ca485a8961320b5d02ec6914"
+    }
+  },
+  "format": 1,
+  "jobs": {
+    "isolated-codex": {
+      "completed_at": "2026-12-03T11:25:14Z",
+      "conclusion": "skipped",
+      "html_url": "https://github.com/edouard-claude/tenon/actions/runs/47094927875/job/144216109193",
+      "id": 144216109193,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "started_at": "2026-12-03T11:25:14Z"
+    },
+    "rust (macos-15)": {
+      "completed_at": "2026-12-03T11:22:27Z",
+      "conclusion": "failure",
+      "html_url": "https://github.com/edouard-claude/tenon/actions/runs/47094927875/job/144213244925",
+      "id": 144213244925,
+      "labels": [
+        "macos-15"
+      ],
+      "log_sha256": "39d1305a030e1d412bff1d45fa3fcc6ab6b4cfbb887a21d88c6a44ad4b78dc4b",
+      "rust_toolchain": "1.98.1-aarch64-apple-darwin",
+      "started_at": "2026-12-03T11:20:16Z"
+    },
+    "rust (ubuntu-24.04)": {
+      "completed_at": "2026-12-03T11:25:13Z",
+      "conclusion": "failure",
+      "html_url": "https://github.com/edouard-claude/tenon/actions/runs/47094927875/job/144213245484",
+      "id": 144213245484,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "log_sha256": "91a069d508418c5e20ad1a0898ead269b2532bd242e7c4a72aee42ec58c8177d",
+      "rust_toolchain": "1.98.1-x86_64-unknown-linux-gnu",
+      "started_at": "2026-12-03T11:20:15Z"
+    },
+    "schemas": {
+      "completed_at": "2026-12-03T11:20:23Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/edouard-claude/tenon/actions/runs/47094927875/job/144213244357",
+      "id": 144213244357,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "started_at": "2026-12-03T11:20:15Z"
+    }
+  },
+  "map_sha256": "cbab78bdfd1eb5e867fcfa2d02b0dc33db7645b76a8d67edc0d7e03b0434b620",
+  "mapping_baseline": "86d3d15af9209b9ed458948e592b9c1d6eef0a3457f9924e079727b526415e91",
+  "repository": "edouard-claude/tenon",
+  "run_id": 47094927875,
+  "run_url": "https://github.com/edouard-claude/tenon/actions/runs/47094927875",
+  "spec_sha256": "0c9388486d5c7eb1375dc9c1c1e57e39cf7acd83565cd468aca8039215f92ac2",
+  "tested_commit": "a1e86e6ec64d371a8cef6d3aca2c413580ea13014fe4c5e4c2047c0a00ba1213",
+  "tested_commit_relative_to_baseline": "ahead"
+}

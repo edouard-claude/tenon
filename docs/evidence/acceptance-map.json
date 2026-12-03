@@ -330,7 +330,8 @@
         "assertion": "Continue one CLI/TUI run from the web, both SDK transports and documented exit codes",
         "checks": [
           "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text",
-          "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports"
+          "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports",
+          "rust:tui/terminal_decisions_require_the_displayed_seal_and_input"
         ],
         "gap": "Separate fixtures do not prove all surfaces following the same run and all documented CLI exit codes."
       }
@@ -466,6 +467,7 @@
     "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit": "crates/tenon-store/src/schedules/crash_tests.rs",
     "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once": "apps/tenon/tests/tui.rs",
     "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect": "apps/tenon/tests/tui.rs",
+    "rust:tui/terminal_decisions_require_the_displayed_seal_and_input": "apps/tenon/tests/tui.rs",
     "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome": "apps/tenon/tests/worker.rs",
     "rust:worker/worker_loop_reserves_global_capacity_and_releases_it_after_settlement": "apps/tenon/tests/worker.rs",
     "rust:workflow_execution/cancelling_a_workflow_interrupts_its_inflight_child_and_quarantines_both": "apps/tenon/tests/workflow_execution.rs",
