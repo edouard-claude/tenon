@@ -5,6 +5,7 @@ use std::{
     time::SystemTime,
 };
 use tenon_core::ScheduleId;
+use tenon_runtime::config::ConfigRevision;
 use tenon_store::{
     Store,
     schedules::{DateTime, ScheduleDefinition, ScheduleStoreError, Utc},
@@ -83,7 +84,11 @@ fn failure(e: ScheduleStoreError) -> (u8, String) {
     (code, e.to_string())
 }
 
-pub(super) fn execute(command: ScheduleCommand, home: &Path) -> Result<(), (u8, String)> {
+pub(super) fn execute(
+    command: ScheduleCommand,
+    home: &Path,
+    config: Option<&ConfigRevision>,
+) -> Result<(), (u8, String)> {
     let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
     let now = DateTime::<Utc>::from(SystemTime::now());
     match command {
@@ -123,13 +128,15 @@ pub(super) fn execute(command: ScheduleCommand, home: &Path) -> Result<(), (u8, 
                 .map_err(failure)?,
         ),
         ScheduleCommand::Tick { id, execute } => {
-            let tick = store.tick_local_schedule(&id, now).map_err(failure)?;
+            let tick = store
+                .tick_local_schedule_pinned(&id, now, config.map(ConfigRevision::revision))
+                .map_err(failure)?;
             if !execute {
                 return print_json(&tick);
             }
             let mut runs = Vec::new();
             for id in tick.fires.iter().filter_map(|f| f.run_id.as_ref()) {
-                match tenon_runtime::workflow::advance(&mut store, id, None) {
+                match tenon_runtime::workflow::advance_with_config(&mut store, id, None, config) {
                     Ok(result) => runs.push(result),
                     Err(error) => {
                         runs.push(serde_json::json!({"run_id":id,"error":error.to_string()}))

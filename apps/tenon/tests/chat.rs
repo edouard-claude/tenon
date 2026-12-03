@@ -147,6 +147,40 @@ fn chat_records_one_claim_and_continues_from_durable_session_history() {
 }
 
 #[test]
+fn json_lines_streams_previews_then_the_committed_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let (config, worker) = fixture(temp.path(), false, 1);
+    let home = temp.path().join("state");
+    let out = invoke(
+        &home,
+        &config,
+        &["chat", "--agent", "writer", "--jsonl", "first prompt"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], json!({"type":"text_delta","text":"answer"}));
+    assert_eq!(lines[1]["type"], "final");
+    let answer = &lines[1]["answer"];
+    assert_eq!(answer["text"], "answer");
+    let state = json_output(invoke(
+        &home,
+        &config,
+        &["inspect", answer["run"].as_str().unwrap()],
+    ));
+    assert_eq!(state["state"], "succeeded");
+    assert_eq!(worker.join().unwrap().len(), 1);
+}
+
+#[test]
 fn truncated_stream_quarantines_and_another_turn_cannot_retry_it() {
     let temp = tempfile::tempdir().unwrap();
     let (config, worker) = fixture(temp.path(), true, 1);

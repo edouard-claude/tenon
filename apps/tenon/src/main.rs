@@ -104,6 +104,9 @@ enum Command {
         /// Emit the finalized answer and identifiers as JSON.
         #[arg(long)]
         json: bool,
+        /// Stream one JSON object per line, ending with the durable answer.
+        #[arg(long, conflicts_with = "json")]
+        jsonl: bool,
         message: String,
     },
     /// Branch a session at an exact durable run sequence.
@@ -427,6 +430,7 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
             agent,
             session,
             json,
+            jsonl,
             message,
         } => {
             use std::io::Write;
@@ -446,10 +450,16 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
                 .map_err(|error| (1, error.to_string()))?;
             let emit = |text: &str| {
                 if !json && connected {
-                    connected = output
-                        .write_all(text.as_bytes())
-                        .and_then(|_| output.flush())
-                        .is_ok();
+                    let write = if jsonl {
+                        writeln!(
+                            output,
+                            "{}",
+                            serde_json::json!({"type":"text_delta","text":text})
+                        )
+                    } else {
+                        output.write_all(text.as_bytes())
+                    };
+                    connected = write.and_then(|_| output.flush()).is_ok();
                 }
             };
             let answer = match workspace.as_ref() {
@@ -483,6 +493,16 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
                         4,
                         format!("output disconnected; completed run {}", answer.run.as_str()),
                     ));
+                }
+                if jsonl {
+                    writeln!(
+                        output,
+                        "{}",
+                        serde_json::json!({"type":"final","answer":answer})
+                    )
+                    .and_then(|_| output.flush())
+                    .map_err(|err| (4, err.to_string()))?;
+                    return Ok(());
                 }
                 writeln!(output).map_err(|err| (4, err.to_string()))?;
                 eprintln!(
@@ -574,7 +594,7 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
                 )?,
             }
         }
-        Command::Schedule { command } => schedules::execute(command, &home)?,
+        Command::Schedule { command } => schedules::execute(command, &home, revision.as_ref())?,
         Command::Serve {
             bind,
             mcp_tools,

@@ -13,7 +13,7 @@ tenon --config tenon.toml chat --agent reviewer --session SESSION_ID "Summarize 
 
 Plain output streams text and writes the session and run IDs to stderr.
 Add `--json` to receive one finalized response with both IDs, the finish
-reason and provider-reported token counts if available.
+reason and provider-reported token counts if available. Use `--jsonl` to stream provisional `text_delta` records followed by a `final` record containing the committed answer.
 
 For OpenRouter, explicitly select an agent whose model profile has
 `kind = "openrouter"`. Supply its bearer through the environment variable
