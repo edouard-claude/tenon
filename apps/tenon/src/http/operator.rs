@@ -23,6 +23,8 @@ pub(super) fn router() -> Router<Api> {
         .route("/v1/sessions/{id}/fork", post(fork))
         .route("/v1/models", get(models))
         .route("/v1/agents", get(agents))
+        .route("/v1/agents/{name}", get(agent))
+        .route("/v1/models/{name}", get(model))
         .route("/v1/runs/{id}/approval", get(approval))
         .route("/v1/runs/{id}/approve", post(decide))
         .route("/v1/runs/{id}/preview", get(preview))
@@ -241,4 +243,23 @@ async fn decide(
         })
         .await?;
     Ok(super::runs::accepted(result))
+}
+
+async fn agent(State(api): State<Api>, Path(name): Path<String>) -> Result<Json<Value>> {
+    let cfg = api.0.config.as_ref().ok_or_else(unavailable)?.config();
+    let entry = cfg.agents.get(&name).ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "No such agent",
+    ))?;
+    Ok(Json(profile(&name, entry)?))
+}
+async fn model(State(api): State<Api>, Path(name): Path<String>) -> Result<Json<Value>> {
+    let cfg = api.0.config.as_ref().ok_or_else(unavailable)?.config();
+    let entry = cfg.models.get(&name).ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "No such model",
+    ))?;
+    Ok(Json(profile(&name, entry)?))
 }

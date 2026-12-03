@@ -115,10 +115,10 @@ pub(crate) struct Credential {
     origin: String,
 }
 impl Credential {
-    pub(crate) fn new(token: &str, host: &str) -> Self {
+    pub(crate) fn new(token: &str, origin: &str) -> Self {
         Self {
             digest: Sha256::digest(token.as_bytes()).into(),
-            origin: format!("http://{host}"),
+            origin: origin.to_owned(),
         }
     }
     pub(crate) fn authority(

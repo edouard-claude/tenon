@@ -124,7 +124,17 @@ pub(super) fn issue(home: &Path, origin: &str) -> Result<String> {
     issue_code(home, origin)
 }
 
+pub(super) fn https_authority(origin: &str) -> Option<String> {
+    let parsed = url::Url::parse(origin).ok()?;
+    if parsed.scheme() != "https" || parsed.origin().ascii_serialization() != origin {
+        return None;
+    }
+    Some(origin.strip_prefix("https://")?.to_owned())
+}
 fn validate_origin(origin: &str) -> Result<()> {
+    if https_authority(origin).is_some() {
+        return Ok(());
+    }
     let authority = origin
         .strip_prefix("http://")
         .ok_or((2, "supply the loopback HTTP origin from serve".into()))?;
@@ -246,6 +256,6 @@ mod tests {
             .execute("UPDATE codes SET expires=unixepoch()-1", [])
             .unwrap();
         assert!(!consume(home, &actor, origin, &old).unwrap());
-        assert!(issue(home, "https://example.com").is_err());
+        assert!(issue(home, "https://example.com/path").is_err());
     }
 }

@@ -292,3 +292,51 @@ fn expired_approval_never_reaches_dispatch() {
     assert_eq!(app.raw(&["plugin", "grant", seal]).status.code(), Some(3));
     app.denied(&["plugin", "dispatch", seal]);
 }
+
+#[test]
+fn operator_approval_binds_effect_sequence_and_key() {
+    use tenon_runtime::plugin_tools::{
+        ApprovalChoice, ApproveRequest, decide_run, pending_approval,
+    };
+    use tenon_store::{Store, runs::RunError};
+    let app = Local::new();
+    let digest = app.prepare();
+    let mut db = Store::open(&app.home).unwrap();
+    let effect = tenon_runtime::plugin_tools::status(&mut db, &digest).unwrap();
+    let id = effect["effect"]["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let pending = pending_approval(&mut db, &id).unwrap().unwrap();
+    assert_eq!(pending["input"]["message"], "untrusted tool output");
+    let key = tenon_runtime::runs::request_key();
+    let mut req = ApproveRequest {
+        expected_seq: pending["expected_seq"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        approval_id: "ap_00000000000000000000000000".into(),
+        seal: digest,
+        decision: ApprovalChoice::Grant,
+    };
+    assert!(matches!(
+        decide_run(&mut db, &id, &req, &key),
+        Err(RunError::Denied)
+    ));
+    req.approval_id = pending["approval_id"].as_str().unwrap().into();
+    let granted = decide_run(&mut db, &id, &req, &key).unwrap();
+    assert_eq!(
+        decide_run(&mut db, &id, &req, &key).unwrap().last_seq,
+        granted.last_seq
+    );
+    req.decision = ApprovalChoice::Deny;
+    assert!(matches!(
+        decide_run(&mut db, &id, &req, &key),
+        Err(RunError::Conflict(_))
+    ));
+    assert!(pending_approval(&mut db, &id).unwrap().is_none());
+    assert_eq!(granted.state, tenon_protocol::RunState::Running);
+}

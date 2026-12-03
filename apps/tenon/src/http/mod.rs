@@ -32,6 +32,7 @@ use tokio::{
 mod browser_auth;
 mod operator;
 mod runs;
+mod tls;
 mod web;
 mod workflows;
 
@@ -49,8 +50,9 @@ struct ServerState {
     sessions: Mutex<browser_auth::Sessions>,
     principal: PrincipalId,
     token_hash: [u8; 32],
+    scheme: &'static str,
     authority: String,
-    localhost: String,
+    localhost: Option<String>,
     body_limit: usize,
     db_slots: Arc<Semaphore>,
     stream_slots: Arc<Semaphore>,
@@ -125,7 +127,11 @@ impl Api {
         let headers = request.headers();
         let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
         if !host.eq_ignore_ascii_case(&self.0.authority)
-            && !host.eq_ignore_ascii_case(&self.0.localhost)
+            && !self
+                .0
+                .localhost
+                .as_deref()
+                .is_some_and(|local| host.eq_ignore_ascii_case(local))
         {
             return Err(denied());
         }
@@ -133,13 +139,16 @@ impl Api {
             .uri()
             .authority()
             .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(host))
-            || request.uri().scheme_str().is_some_and(|s| s != "http")
+            || request
+                .uri()
+                .scheme_str()
+                .is_some_and(|s| s != self.0.scheme)
         {
             return Err(denied());
         }
-        if single(headers, &header::ORIGIN)?
-            .is_some_and(|origin| !origin.eq_ignore_ascii_case(&format!("http://{host}")))
-        {
+        if single(headers, &header::ORIGIN)?.is_some_and(|origin| {
+            !origin.eq_ignore_ascii_case(&format!("{}://{host}", self.0.scheme))
+        }) {
             return Err(denied());
         }
         Ok(())
@@ -234,11 +243,7 @@ pub(super) fn serve(
     let revision = revision.map(Arc::new);
     let config = revision.as_ref().map(|r| r.config());
     let server = config.map(|c| &c.server);
-    if server.is_some_and(|s| {
-        s.mode.as_deref() == Some("self_hosted") || s.tls_cert.is_some() || s.tls_key_ref.is_some()
-    }) {
-        return Err((2, "this server profile requires local loopback HTTP".into()));
-    }
+    let tls = tls::load(server)?;
     let bind = match bind {
         Some(address) => address,
         None => server
@@ -247,7 +252,7 @@ pub(super) fn serve(
             .parse()
             .map_err(|_| (2, "invalid bind address".into()))?,
     };
-    if !bind.ip().is_loopback() {
+    if tls.is_none() && !bind.ip().is_loopback() {
         return Err((2, "select a loopback bind address".into()));
     }
     let token = match std::env::var("TENON_API_TOKEN") {
@@ -287,19 +292,22 @@ pub(super) fn serve(
             .await
             .map_err(|e| (4, e.to_string()))?;
         let bound = listener.local_addr().map_err(|e| (4, e.to_string()))?;
-        let authority = bound.to_string();
-        let localhost = format!("localhost:{}", bound.port());
-        if server
-            .and_then(|s| s.public_origin.as_deref())
-            .is_some_and(|origin| {
-                origin != format!("http://{authority}") && origin != format!("http://{localhost}")
-            })
-        {
-            return Err((
-                2,
-                "public_origin must correspond to the loopback listener".into(),
-            ));
-        }
+        let (authority, localhost, scheme, origin) = if let Some(tls) = &tls {
+            (tls.authority.clone(), None, "https", tls.origin.clone())
+        } else {
+            let authority = bound.to_string();
+            let localhost = format!("localhost:{}", bound.port());
+            let origin = server
+                .and_then(|s| s.public_origin.as_deref())
+                .map_or_else(|| format!("http://{authority}"), str::to_owned);
+            if origin != format!("http://{authority}") && origin != format!("http://{localhost}") {
+                return Err((
+                    2,
+                    "public_origin must correspond to the loopback listener".into(),
+                ));
+            }
+            (authority, Some(localhost), "http", origin)
+        };
         let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
         store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
@@ -312,6 +320,7 @@ pub(super) fn serve(
             sessions: Mutex::default(),
             principal,
             token_hash,
+            scheme,
             authority,
             localhost,
             body_limit,
@@ -333,8 +342,8 @@ pub(super) fn serve(
             )
         });
         let app = router(api);
-        eprintln!("Listening on http://{bound}");
-        let result = listen(listener, app).await;
+        eprintln!("Listening on {origin}");
+        let result = listen(listener, app, tls.map(|profile| profile.acceptor)).await;
         if let Some(worker) = worker {
             worker.abort();
             let _ = worker.await;
@@ -365,7 +374,11 @@ fn router(api: Api) -> Router {
         .with_state(api)
 }
 
-async fn listen(listener: TcpListener, app: Router) -> std::io::Result<()> {
+async fn listen(
+    listener: TcpListener,
+    app: Router,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+) -> std::io::Result<()> {
     let (shutdown, stop) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -378,21 +391,14 @@ async fn listen(listener: TcpListener, app: Router) -> std::io::Result<()> {
             Some(_)=tasks.join_next(),if !tasks.is_empty()=>{},
             result=listener.accept(),if tasks.len()<CONNECTION_LIMIT=>{
                 let (socket,_)=result?;
-                let mut stop=stop.clone();
-                let service=TowerToHyperService::new(app.clone());
+                let stop=stop.clone();
+                let app=app.clone();let tls=tls.clone();
                 tasks.spawn(async move{
-                    let mut builder=http1::Builder::new();
-                    builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10)).max_headers(64).max_buf_size(32768);
-                    let connection=builder.serve_connection(TokioIo::new(socket),service);
-                    tokio::pin!(connection);
-                    tokio::select!{
-                        _=&mut connection=>{},
-                        _=tokio::time::sleep(Duration::from_secs(60))=>{},
-                        _=stop.changed()=>{
-                            connection.as_mut().graceful_shutdown();
-                            let _=tokio::time::timeout(REQUEST_TIMEOUT,&mut connection).await;
+                    if let Some(tls)=tls{
+                        if let Ok(Ok(socket))=tokio::time::timeout(Duration::from_secs(5),tls.accept(socket)).await {
+                            serve_socket(socket,app,stop).await;
                         }
-                    }
+                    }else{ serve_socket(socket,app,stop).await; }
                 });
             }
         }
@@ -458,4 +464,28 @@ async fn json_mutation(
             }
         })?;
     Ok((key, bytes))
+}
+
+async fn serve_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: S,
+    app: Router,
+    mut stop: watch::Receiver<bool>,
+) {
+    let service = TowerToHyperService::new(app);
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10))
+        .max_headers(64)
+        .max_buf_size(32768);
+    let connection = builder.serve_connection(TokioIo::new(socket), service);
+    tokio::pin!(connection);
+    tokio::select! {
+        _=&mut connection=>{},
+        _=tokio::time::sleep(Duration::from_secs(60))=>{},
+        _=stop.changed()=>{
+            connection.as_mut().graceful_shutdown();
+            let _=tokio::time::timeout(REQUEST_TIMEOUT,&mut connection).await;
+        }
+    }
 }

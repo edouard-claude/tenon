@@ -12,6 +12,7 @@ mod workflows;
 use workflows::WorkflowCommand;
 
 mod runs;
+mod tui;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -25,6 +26,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect the interactive terminal to a running Tenon server.
+    Tui(tui::Options),
     /// Issue or revoke scoped credentials for the run API.
     Token {
         #[command(subcommand)]
@@ -272,6 +275,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Tui(options) => tui::launch(options)?,
         Command::Work { run } => {
             let path = cli
                 .config
