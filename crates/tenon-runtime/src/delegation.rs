@@ -169,7 +169,7 @@ pub fn prepare(db: &mut Store, cfg: &ConfigRevision, p: Proposal<'_>) -> Result<
         json!({"seal":seal.digest(),"effect":e,"scope":policy,"input":p.input,"state":"awaiting_approval"}),
     )
 }
-fn read(db: &Store, digest: &str) -> Result<SealedEffect, Error> {
+pub(crate) fn read(db: &Store, digest: &str) -> Result<SealedEffect, Error> {
     let seal = SealedEffect::verify_json(&db.read_artifact(digest)?, digest, 8192)
         .map_err(|_| Error::Invalid)?;
     if !matches!(seal.effect().operation, Operation::DelegatedTurn { .. })
@@ -218,11 +218,14 @@ pub async fn dispatch(
     cfg: &ConfigRevision,
     digest: &str,
 ) -> Result<Value, Error> {
+    use std::os::unix::fs::PermissionsExt;
     let staging = tempfile::tempdir().map_err(|_| Error::Failed)?;
     let workspace = staging.path().join("workspace");
     let runtime = staging.path().join("runtime");
     fs::create_dir(&workspace)
         .and_then(|_| fs::create_dir(&runtime))
+        .map_err(|_| Error::Failed)?;
+    fs::set_permissions(&workspace, fs::Permissions::from_mode(0o755))
         .map_err(|_| Error::Failed)?;
     let (seal, policy, binary, prompt) = {
         let db = db.lock().map_err(|_| Error::Failed)?;
@@ -255,7 +258,18 @@ pub async fn dispatch(
             }
             let file = workspace.join(path);
             fs::create_dir_all(file.parent().ok_or(Error::Invalid)?).map_err(|_| Error::Failed)?;
-            fs::write(file, db.read_artifact(artifact)?).map_err(|_| Error::Failed)?;
+            for parent in file
+                .parent()
+                .ok_or(Error::Invalid)?
+                .ancestors()
+                .take_while(|p| p.starts_with(&workspace))
+            {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o755))
+                    .map_err(|_| Error::Failed)?;
+            }
+            fs::write(&file, db.read_artifact(artifact)?).map_err(|_| Error::Failed)?;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o444))
+                .map_err(|_| Error::Failed)?;
         }
         let Operation::DelegatedTurn {
             input_ref,
@@ -273,8 +287,15 @@ pub async fn dispatch(
             prompt,
         )
     };
-    let backend = Container::new(&binary, policy.companion, policy.wall_seconds)
-        .map_err(|_| Error::Denied)?;
+    let backend = match Container::new(&binary, policy.companion, policy.wall_seconds) {
+        Ok(backend) => backend,
+        Err(_) => {
+            db.lock()
+                .map_err(|_| Error::Failed)?
+                .close_unclaimed_delegation(&seal)?;
+            return Err(Error::Denied);
+        }
+    };
     let mut journal = DelegationJournal::new(db, &seal)?;
     let e = seal.effect();
     let (signal, rx) = tokio::sync::watch::channel(None);
@@ -314,6 +335,19 @@ pub async fn dispatch(
             status(&*db.lock().map_err(|_| Error::Failed)?, digest)
         }
         Err(tenon_codex::Error::Unknown) => Err(Error::Unknown),
-        _ => Err(Error::Failed),
+        Err(_) => {
+            if db
+                .lock()
+                .map_err(|_| Error::Failed)?
+                .plugin_effect_state(&seal)?["to"]
+                == "authorized"
+            {
+                db.lock()
+                    .map_err(|_| Error::Failed)?
+                    .close_unclaimed_delegation(&seal)?;
+            }
+            Err(Error::Failed)
+        }
+        Ok(_) => Err(Error::Failed),
     }
 }

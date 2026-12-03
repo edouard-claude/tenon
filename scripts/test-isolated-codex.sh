@@ -67,8 +67,7 @@ docker exec "$container" /bin/sh -ec '
   test "$(cat /workspace/selected.txt)" = "fixture file"
   test ! -e /workspace/unselected.txt
   test ! -e /var/run/docker.sock
-  ! touch /workspace/changed
-  ! touch /outside
+  if touch /workspace/changed || touch /outside; then exit 1; fi
   touch /state/allowed
   grep -q "^NoNewPrivs:[[:space:]]*1" /proc/self/status
   grep -q "^CapEff:[[:space:]]*0000000000000000" /proc/self/status
@@ -76,3 +75,36 @@ docker exec "$container" /bin/sh -ec '
 wait "$worker" || { tenon delegate status "$seal"; exit 1; }
 jq -e '.mapping.phase=="completed" and .receipt.runner_status=="completed" and (.transcript|tostring|contains("isolated fixture answer"))' "$tmp/result.json"
 if tenon delegate dispatch "$seal"; then exit 1; fi
+
+
+if [[ "${2:-}" == "--live-model" ]]; then
+  docker rm -f "$name" >/dev/null
+  rm -f "$tmp/build/model"
+  weights=SmolLM2-135M-Instruct-Q4_K_M.gguf
+  revision=09816acd5d99df7be770d85ea30822623dab342c
+  gguf=2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d
+  server=ghcr.io/ggml-org/llama.cpp@sha256:f3bf4308f17e330921de2d9e7777c07617ed645dfbe59e7f5cca79523e0cd214
+  curl -fsSL --retry 3 --max-time 300 "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/$revision/$weights" -o "$tmp/build/weights.gguf"
+  echo "$gguf  $tmp/build/weights.gguf" | sha256sum -c -
+  docker pull --platform linux/amd64 "$server"
+  cat > "$tmp/build/Dockerfile" <<DOCKER
+FROM $server
+COPY --chmod=0444 weights.gguf /model/weights.gguf
+USER 65534:65534
+ENTRYPOINT ["/app/llama-server"]
+CMD ["-m","/model/weights.gguf","--alias","smollm2","--host","127.0.0.1","--port","8199","--ctx-size","8192","--parallel","1","--threads","2","--n-gpu-layers","0","--temp","0","--predict","48"]
+DOCKER
+  docker build --network none --tag "$name" "$tmp/build"
+  peer=$(docker run -d --name "$name" --cap-drop ALL --read-only --security-opt no-new-privileges --network none --memory 1g --cpus 2 "$name")
+  # Check readiness within the isolated loopback namespace.
+  docker run --rm --network "container:$peer" --cap-drop ALL --read-only --security-opt no-new-privileges "$bb" /bin/sh -ec '
+    for i in $(seq 1 60); do wget -qO- http://127.0.0.1:8199/health && exit 0; sleep 1; done
+    exit 1
+  '
+  sed -i 's/model="fixture-model"/model="smollm2"/' "$tmp/config.toml"
+  seal=$(tenon delegate prepare --profile review --workspace "$workspace" --companion "$peer" --port 8199 --wall-seconds 240 'Reply with a single greeting. Do not call a tool.' | jq -er .seal)
+  tenon delegate grant "$seal" >/dev/null
+  tenon delegate dispatch "$seal" > "$tmp/live.json" || { tenon delegate status "$seal"; exit 1; }
+  jq -e '.mapping.phase=="completed" and .receipt.runner_status=="completed" and (.transcript|length)>0' "$tmp/live.json"
+  jq -n --arg codex rust-v0.173.0-alpha.4.1 --arg companion "$server" --arg revision "$revision" --arg gguf "$gguf" --arg receipt "$(jq -er .mapping.receipt_ref "$tmp/live.json")"     '{test:"T11",upstream:$codex,weights:"SmolLM2-135M-Instruct-Q4_K_M",weights_revision:$revision,weights_sha256:$gguf,server:$companion,network:"loopback-only",runner_status:"completed",receipt_sha256:$receipt}'
+fi

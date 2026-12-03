@@ -107,3 +107,31 @@ fn restart_and_restore_close_preclaim_and_quarantine_postclaim_without_replay() 
         }
     }
 }
+
+#[test]
+fn thread_continuation_rechecks_authenticated_identity_and_the_sealed_parent(){
+    let(_tmp,db,seal,first)=setup();
+    let mut j=DelegationJournal::new(&db,&seal).unwrap();
+    j.authenticated(Some("identity-a")).unwrap();
+    j.record_thread(&first).unwrap();j.claim(&first).unwrap();
+    let turn=TurnKey{owner:first.clone(),turn:"first".into()};
+    j.acknowledge(&turn).unwrap();j.finish(&turn,RunnerStatus::Completed).unwrap();
+
+    let mut e=seal.effect().clone();
+    e.run_id="run_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    e.effect_id="fx_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    if let Operation::DelegatedTurn{thread_id,..}=&mut e.operation{*thread_id=Some(first.thread.clone());}
+    let second=SealedEffect::prepare(&e,8192).unwrap();
+    db.lock().unwrap().prepare_delegation(&second).unwrap();
+    db.lock().unwrap().plugin_step(&second,Step::Grant).unwrap();
+    let mut j=DelegationJournal::new(&db,&second).unwrap();
+    let new=ThreadKey{run:e.run_id.clone(),effect:e.effect_id.clone(),generation:e.generation,thread:first.thread.clone(),process_instance:"next-process".into()};
+    assert!(j.record_thread(&new).is_err());
+    j.authenticated(Some("identity-b")).unwrap();
+    assert!(j.authorize_resume(&new.run,new.generation,&new.thread).is_err());
+    assert!(j.record_thread(&new).is_err());
+    j.authenticated(Some("identity-a")).unwrap();
+    j.authorize_resume(&new.run,new.generation,&new.thread).unwrap();
+    j.record_thread(&new).unwrap();j.claim(&new).unwrap();
+    assert!(j.claim(&new).is_err());
+}

@@ -219,6 +219,35 @@ async fn call(wire: &mut Wire, id: u64, method: &str, params: Value) -> Result<V
     reply(wire, id).await
 }
 
+#[derive(Default)]
+struct Transcript {
+    entries: Vec<Value>,
+    seen: std::collections::BTreeMap<String, usize>,
+    bytes: usize,
+}
+impl Transcript {
+    fn record(&mut self, item: &Value) -> Result<(), Error> {
+        if item["type"] != "agentMessage" {
+            return Ok(());
+        }
+        let id = identifier(&item["id"])?;
+        let text = item["text"].as_str().ok_or(Error::Protocol)?;
+        if let Some(pos) = self.seen.get(id) {
+            return if self.entries[*pos]["text"] == text {
+                Ok(())
+            } else {
+                Err(Error::Protocol)
+            };
+        }
+        self.bytes = self.bytes.checked_add(text.len()).ok_or(Error::Limit)?;
+        if self.bytes > 128 * 1024 || self.entries.len() >= 256 {
+            return Err(Error::Limit);
+        }
+        self.seen.insert(id.into(), self.entries.len());
+        self.entries.push(json!({"id":id,"text":text}));
+        Ok(())
+    }
+}
 async fn run_session(
     wire: &mut Wire,
     req: &TurnRequest<'_>,
@@ -266,6 +295,11 @@ async fn run_session(
         "thread/start"
     };
     let thread = call(wire, 2, method, params).await?;
+    if let Some((model, _)) = &launch.model
+        && (thread["model"] != *model || thread["modelProvider"] != "tenon_local")
+    {
+        return Err(Error::Protocol);
+    }
     let sandbox = &thread["sandbox"];
     if thread["cwd"] != launch.workspace.to_str().ok_or(Error::Path)?
         || thread["approvalPolicy"] != "never"
@@ -311,8 +345,7 @@ async fn run_session(
         turn: identifier(&ack["turn"]["id"])?.to_owned(),
     };
     journal.acknowledge(&key)?;
-    let mut messages = std::collections::BTreeMap::<String, String>::new();
-    let mut transcript_bytes = 0usize;
+    let mut transcript = Transcript::default();
     let mut listen = true;
     let mut interrupted = false;
     loop {
@@ -342,17 +375,7 @@ async fn run_session(
             && p["turnId"] == key.turn
             && p["item"]["type"] == "agentMessage"
         {
-            let id = identifier(&p["item"]["id"])?;
-            let text = p["item"]["text"].as_str().ok_or(Error::Protocol)?;
-            transcript_bytes = transcript_bytes
-                .checked_add(text.len())
-                .ok_or(Error::Limit)?;
-            if transcript_bytes > 128 * 1024
-                || messages.len() >= 256
-                || messages.insert(id.into(), text.into()).is_some()
-            {
-                return Err(Error::Limit);
-            }
+            transcript.record(&p["item"])?;
         }
         if msg["method"] != "turn/completed"
             || p["threadId"] != key.owner.thread
@@ -369,7 +392,10 @@ async fn run_session(
             Some("interrupted") => RunnerStatus::Interrupted,
             _ => return Err(Error::Protocol),
         };
-        journal.finish_with_transcript(&key, status, &json!(messages))?;
+        for item in p["turn"]["items"].as_array().ok_or(Error::Protocol)? {
+            transcript.record(item)?;
+        }
+        journal.finish_with_transcript(&key, status, &Value::Array(transcript.entries))?;
         return Ok(status);
     }
 }

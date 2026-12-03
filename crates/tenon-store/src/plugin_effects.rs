@@ -184,6 +184,12 @@ impl Store {
     pub fn pending_plugin_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
         self.pending_tool_seal(run, "$.pinned_revisions.plugin_seal")
     }
+    pub fn pending_delegation_seal(
+        &self,
+        run: &tenon_core::RunId,
+    ) -> Result<Option<String>, Error> {
+        self.pending_tool_seal(run, "$.pinned_revisions.codex_seal")
+    }
     pub fn pending_mcp_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
         self.pending_tool_seal(run, "$.pinned_revisions.mcp_seal")
     }

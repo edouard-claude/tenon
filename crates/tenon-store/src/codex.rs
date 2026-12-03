@@ -34,6 +34,30 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Close an authorized turn whose adapter failed before transmitting turn/start.
+    pub fn close_unclaimed_delegation(&mut self, seal: &SealedEffect) -> Result<(), Error> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let phase: String = tx.query_row(
+            "SELECT phase FROM codex_turns WHERE seal=?1",
+            [seal.digest()],
+            |r| r.get(0),
+        )?;
+        if !matches!(phase.as_str(), "new" | "bound") {
+            return Err(Error::Stale);
+        }
+        let receipt = recover(
+            &tx,
+            &self.blobs,
+            seal.digest(),
+            "unsent",
+            &plugin_effects::now(&tx)?,
+        )?;
+        plugin_effects::apply_step(&tx, seal, Step::Unsent(&receipt))?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn delegation_mapping(&self, digest: &str) -> Result<Value, Error> {
         self.connection.query_row("SELECT run_id,generation,effect_id,instance,thread,turn,phase,receipt_ref FROM codex_turns WHERE seal=?1",[digest],|r|{
             Ok(json!({"run_id":r.get::<_,String>(0)?,"generation":r.get::<_,String>(1)?,"effect_id":r.get::<_,String>(2)?,"process_instance":r.get::<_,Option<String>>(3)?,"thread":r.get::<_,Option<String>>(4)?,"turn":r.get::<_,Option<String>>(5)?,"phase":r.get::<_,String>(6)?,"receipt_ref":r.get::<_,Option<String>>(7)?}))
@@ -95,6 +119,18 @@ impl<'a> DelegationJournal<'a> {
         };
         action().map_err(|_| tenon_codex::Error::Journal)
     }
+    fn check_thread(&self,db:&rusqlite::Connection,thread:&str,resuming:bool)->Result<(),Error>{
+        let e=self.seal.effect();
+        let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND backend_revision=?2 AND (NOT ?3 OR phase IN ('bound','claimed','acknowledged','unknown')))",params![thread,e.adapter_revision,resuming],|r|r.get(0))?;
+        if exists{return Err(Error::Stale);}
+        if resuming {
+            let account=self.account.as_ref().ok_or(Error::Stale)?;
+            let matched:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND owner=?2 AND workspace=?3 AND workspace_revision=?4 AND backend_revision=?5 AND policy_revision=?6 AND account=?7 AND phase='completed')",
+                params![thread,e.principal.as_str(),e.workspace_id.as_str(),e.workspace_revision,e.adapter_revision,e.policy_revision,account],|r|r.get(0))?;
+            if !matched{return Err(Error::Stale);}
+        }
+        Ok(())
+    }
     fn close(
         &self,
         key: &ThreadKey,
@@ -154,21 +190,16 @@ impl Journal for DelegationJournal<'_> {
         {
             return Err(tenon_codex::Error::Journal);
         }
-        let account = self.account.as_ref().ok_or(tenon_codex::Error::Journal)?;
-        let db = self.db.lock().map_err(|_| tenon_codex::Error::Journal)?;
-        let valid:bool=db.connection.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND owner=?2 AND workspace=?3 AND workspace_revision=?4 AND backend_revision=?5 AND policy_revision=?6 AND account=?7 AND phase='completed') AND NOT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND phase IN ('bound','claimed','acknowledged','unknown'))",
-                params![thread,e.principal.as_str(),e.workspace_id.as_str(),e.workspace_revision,e.adapter_revision,e.policy_revision,account],|r|r.get(0)).map_err(|_|tenon_codex::Error::Journal)?;
-        if valid {
-            Ok(())
-        } else {
-            Err(tenon_codex::Error::Journal)
-        }
+        let db = self.db.lock().map_err(|_|tenon_codex::Error::Journal)?;
+        self.check_thread(&db.connection,thread,true).map_err(|_|tenon_codex::Error::Journal)
     }
-    fn record_thread(&mut self, key: &ThreadKey) -> Result<(), tenon_codex::Error> {
+    fn record_thread(&mut self,key:&ThreadKey)->Result<(),tenon_codex::Error>{
         self.mutate(key,true,|tx,_|{
-            let collision:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns WHERE thread=?1 AND phase IN ('bound','claimed','acknowledged','unknown'))",[&key.thread],|r|r.get(0))?;
-            if collision{return Err(Error::Stale);}
-            updated(tx.execute("UPDATE codex_turns SET instance=?2,thread=?3,account=?4,phase='bound' WHERE seal=?1 AND phase='new'",params![self.seal.digest(),key.process_instance,key.thread,self.account])?)
+            let Operation::DelegatedTurn{thread_id,..}=&self.seal.effect().operation else{return Err(Error::Invalid)};
+            if thread_id.as_ref().is_some_and(|id|id!=&key.thread){return Err(Error::Stale);}
+            self.check_thread(tx,&key.thread,thread_id.is_some())?;
+            let rows=tx.execute("UPDATE codex_turns SET instance=?2,thread=?3,account=?4,phase='bound' WHERE seal=?1 AND phase='new'",params![self.seal.digest(),key.process_instance,key.thread,self.account])?;
+            updated(rows)
         })
     }
     fn claim(&mut self, key: &ThreadKey) -> Result<(), tenon_codex::Error> {

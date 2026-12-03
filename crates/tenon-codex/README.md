@@ -51,3 +51,9 @@ A macOS Seatbelt probe on Apple Silicon completed the upstream initialization
 handshake. The stock app-server rejected thread creation because it could not
 synchronize its managed preferences. The CLI does not enable native macOS
 delegation from that result.
+
+On Linux, `bash scripts/test-isolated-codex.sh /path/to/tenon --live-model`
+also builds a companion containing the pinned 105 MB SmolLM2 135M Q4_K_M
+weights and a pinned llama.cpp Responses server. The downloads occur before
+the isolated containers start. The test requires a nonempty assistant
+transcript and prints the SHA-256 of the completion receipt.

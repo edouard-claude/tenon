@@ -135,9 +135,9 @@ impl Container {
         Ok(result.trim().into())
     }
     fn check_companion(&self) -> Result<(), Error> {
-        let result=self.run(&["inspect","--type","container","--format","{{.Id}} {{.State.Running}} {{.HostConfig.NetworkMode}} {{.HostConfig.Privileged}} {{len .Mounts}} {{len .NetworkSettings.Networks}} {{len .HostConfig.CapAdd}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}}",&self.companion.id])?;
+        let result=self.run(&["inspect","--type","container","--format","{{.Id}} {{.State.Running}} {{.HostConfig.NetworkMode}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{join .HostConfig.CapDrop \",\"}} {{join .HostConfig.SecurityOpt \",\"}} {{len .Mounts}} {{len .NetworkSettings.Networks}} {{len .HostConfig.CapAdd}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}}",&self.companion.id])?;
         let fields = result.split_whitespace().collect::<Vec<_>>();
-        if !matches!(fields.as_slice(),[id,"true","none","false","0","1","0","private"|"none"] if **id==self.companion.id)
+        if !matches!(fields.as_slice(),[id,"true","none","false","true",caps,security,"0","1","0","private"|"none"] if **id==self.companion.id && caps.split(',').any(|v|v.eq_ignore_ascii_case("ALL")) && security.split(',').any(|v|matches!(v,"no-new-privileges"|"no-new-privileges=true")))
         {
             return Err(Error::NoIsolation);
         }
