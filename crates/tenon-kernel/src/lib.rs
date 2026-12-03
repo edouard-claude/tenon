@@ -37,6 +37,7 @@ pub fn validate_edge(from: Option<RunState>, to: RunState) -> Result<(), Invalid
     }
 }
 
+pub mod effect;
 pub mod workflow;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

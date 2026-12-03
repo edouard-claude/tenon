@@ -26,6 +26,10 @@ pub enum Error {
     ProjectionMismatch(String),
     #[error("missing or corrupt projection delta {0}")]
     Delta(String),
+    #[error(transparent)]
+    Effect(#[from] tenon_kernel::effect::InvalidEffect),
+    #[error("run has unsettled effects")]
+    UnsettledEffects,
     #[error("invalid or inconsistent journal event")]
     Invalid,
     #[error(transparent)]

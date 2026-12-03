@@ -61,7 +61,11 @@ fn change(collection: &str, key: &str, value: Value) -> Change {
     }
 }
 
-fn derive(previous: Projection, event: &Event) -> Result<(Projection, Delta), Error> {
+fn derive(
+    previous: Projection,
+    event: &Event,
+    prior_effect: Option<&Value>,
+) -> Result<(Projection, Delta), Error> {
     let mut changes = Vec::new();
     let data = Value::Object(event.data.clone());
     let record = event.record()?;
@@ -106,7 +110,20 @@ fn derive(previous: Projection, event: &Event) -> Result<(Projection, Delta), Er
         let (collection, key) = match record {
             Record::MessageFinalized(message) => ("message", message.message_id),
             Record::AttemptTransition(_) => ("attempt", String::from(event.generation)),
-            Record::EffectTransition(effect) => ("effect", effect.effect_id),
+            Record::EffectTransition(effect) => {
+                let previous_effect = prior_effect
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()?;
+                tenon_kernel::effect::validate_transition(previous_effect.as_ref(), &effect)?;
+                if event
+                    .effect_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() != effect.effect_id)
+                {
+                    return Err(Error::Invalid);
+                }
+                ("effect", effect.effect_id)
+            }
             Record::ApprovalDecision(approval) => ("approval_view", approval.approval_id),
             Record::NodeTransition(node) => ("node", node.node_id),
             Record::VerificationResult(result) => (
@@ -152,7 +169,36 @@ fn validate(event: &Event) -> Result<(), Error> {
 }
 
 pub fn append(db: &Connection, previous: Projection, proposed: &Event) -> Result<(), Error> {
-    let (_, delta) = derive(previous, proposed)?;
+    let prior_effect: Option<Value> = if proposed.kind == "effect.transition" {
+        let id = proposed
+            .data
+            .get("effect_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::Invalid)?;
+        db.query_row(
+            "SELECT value FROM views WHERE run_id=?1 AND collection='effect' AND key=?2",
+            params![proposed.run_id.as_str(), id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+    } else {
+        None
+    };
+    if proposed.kind == "run.transition"
+        && matches!(
+            proposed.data.get("to").and_then(Value::as_str),
+            Some("succeeded" | "cancelled" | "failed" | "verifying")
+        )
+    {
+        let unsettled: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='effect' AND json_extract(value,'$.to') NOT IN ('succeeded','failed','unsent','denied'))",
+            [proposed.run_id.as_str()], |row|row.get(0))?;
+        if unsettled {
+            return Err(Error::UnsettledEffects);
+        }
+    }
+    let (_, delta) = derive(previous, proposed, prior_effect.as_ref())?;
     let bytes = serde_jcs::to_vec(&delta)?;
     let hash = digest(&bytes);
     if proposed
@@ -210,7 +256,12 @@ pub fn verify(db: &Connection) -> Result<(), Error> {
                 })
                 .optional()?
                 .ok_or_else(|| Error::Delta(hash.clone()))?;
-            let (next, derived) = derive(state, &event)?;
+            let prior_effect = event
+                .data
+                .get("effect_id")
+                .and_then(Value::as_str)
+                .and_then(|key| expected.get(&("effect".to_string(), key.to_owned())));
+            let (next, derived) = derive(state, &event, prior_effect)?;
             if digest(&bytes) != *hash || serde_jcs::to_vec(&derived)? != bytes {
                 return Err(Error::Delta(hash.clone()));
             }

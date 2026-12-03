@@ -297,3 +297,57 @@ fn opaque_dispatch_stays_quarantined_until_its_receipt_is_resolved() {
     );
     store.verify_projections().unwrap();
 }
+
+#[test]
+fn rejects_changed_seals_skipped_claims_and_premature_success() {
+    let home = tempfile::tempdir().unwrap();
+    let mut store = Store::open(home.path()).unwrap();
+    store
+        .append(&transition(1, 0, "", "queued"), counter(0))
+        .unwrap();
+    store
+        .append(&transition(2, 1, "queued", "running"), counter(0))
+        .unwrap();
+    let effect = |seq, from: Option<&str>, to: &str, seal: char| {
+        event(
+            seq,
+            1,
+            "effect.transition",
+            json!({
+        "from":from,"to":to,"effect_id":"fx_00000000000000000000000000",
+        "seal":seal.to_string().repeat(64),"reason":"test"}),
+        )
+    };
+    store
+        .append(&effect(3, None, "prepared", 'a'), counter(1))
+        .unwrap();
+    assert!(
+        store
+            .append(&effect(4, Some("prepared"), "authorized", 'b'), counter(1))
+            .is_err()
+    );
+    assert!(
+        store
+            .append(&effect(4, Some("prepared"), "dispatching", 'a'), counter(1))
+            .is_err()
+    );
+    assert!(
+        store
+            .append(
+                &effect(4, Some("intent_recorded"), "dispatching", 'a'),
+                counter(1)
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        store.append(&transition(4, 1, "running", "succeeded"), counter(1)),
+        Err(Error::UnsettledEffects)
+    ));
+    store
+        .append(&effect(4, Some("prepared"), "unsent", 'a'), counter(1))
+        .unwrap();
+    store
+        .append(&transition(5, 1, "running", "succeeded"), counter(1))
+        .unwrap();
+    store.verify_projections().unwrap();
+}
