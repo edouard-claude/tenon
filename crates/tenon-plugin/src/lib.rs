@@ -49,7 +49,7 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
 pub struct Limits {
     pub fuel: u64,
     pub memory_bytes: usize,
@@ -217,6 +217,20 @@ impl Plugin {
     }
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+    /// Check the sealed local-only tool profile before committing a claim.
+    pub fn check_local_tool(&self, operation: &str, input: &Value) -> Result<Limits, Error> {
+        let validator = self.operations.get(operation).ok_or(Error::Disabled)?;
+        if validator.verifier || !self.capabilities.is_empty() {
+            return Err(Error::Disabled);
+        }
+        if !validator.input.is_valid(input) {
+            return Err(Error::Payload);
+        }
+        if serde_json::to_vec(input).map_err(|_| Error::Payload)?.len() > 1 << 20 {
+            return Err(Error::Limit);
+        }
+        Ok(self.limits)
     }
     pub fn activate(&mut self) {
         self.disabled = Arc::new(AtomicBool::new(false));
