@@ -1,15 +1,29 @@
 # Tenon
 
-Tenon is a local-first runtime for durable agent execution. The development build includes
-a crash-recoverable SQLite journal, workspace registration, text chat with
-OpenRouter and MLX adapters, immutable workflow and schedule registries,
-a Wasmtime component host and MCP transports.
+Tenon runs local chat and coding workflows with a durable SQLite journal. The CLI, terminal UI, web interface and Rust SDK share run IDs, approvals and recovery state. The native executable embeds the web interface. Model inference uses an explicitly configured MLX or OpenRouter service.
 
-The [implementation epics](specification/IMPLEMENTATION.md) define the full
-scope. The [release contract](specification/RELEASE-CONTRACT.md) and
-[acceptance matrix](specification/tests/acceptance.md) track the evidence
-required for 1.0. Each push check publishes a [T01–T18 evidence report](docs/conformance.md).
-The 1.0 release gates are open.
+## Start locally
+
+Use the executable for macOS arm64 or Linux x86_64. Download the platform archive and verification files from the [release page](https://github.com/edouard-claude/tenon/releases), verify the package, and put its `tenon/tenon` executable on your path. The [distribution guide](docs/release.md) covers signature verification, system requirements and building from source.
+
+Initialize a private home and start the web server:
+
+```sh
+TENON_DATA="$HOME/.local/share/tenon"
+tenon --home "$TENON_DATA" init
+tenon --home "$TENON_DATA" doctor
+tenon --home "$TENON_DATA" serve
+```
+
+In a second terminal run `tenon --home "$HOME/.local/share/tenon" login-code`. Open `http://127.0.0.1:7337` and enter the one-time code. Configure your model in Settings. The default agent uses a separate MLX server on loopback. The [profile guide](docs/inference-profiles.md) documents the tested MLX model and the OpenRouter credential.
+
+For a terminal-only first turn, stop the server, then run:
+
+```sh
+tenon --home "$TENON_DATA" chat --agent local --jsonl "Say hello."
+```
+
+See the guides for [chat and forks](docs/chat.md), [workspace checkpoints](docs/workspace-checkpoints.md), [workflows and schedules](docs/workflow-api.md), [SDK clients](docs/run-sdk.md), [MCP](docs/mcp.md) and [supervised commands](docs/process.md). The [release contract](specification/RELEASE-CONTRACT.md) defines the six gates. Each push check publishes its own [T01–T18 evidence report](docs/conformance.md).
 
 ## Development
 
