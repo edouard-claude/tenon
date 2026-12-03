@@ -31,12 +31,12 @@ cargo run --locked -- --home /path/to/tenon-home replay RUN_ID --after 0
 Validation checks the static graph and prints a deterministic topological
 order. Replay reads up to 1,000 committed events after the provided sequence.
 
-Store format 2 allocates an attempt generation on each claim. Opening a
+The journal allocates an attempt generation on each claim. Opening a
 format 1 home saves a verified SQLite backup beside the database before
 transactionally upcasting its history. Legacy admissions with an empty
 revision map reference the original envelope hash. Opening a home and
 running `doctor` both verify journal deltas and the persisted read views.
 
-Use `tenon --home HOME backup FILE` to snapshot the format 2 database and its
-journal deltas. Restore with `tenon --home NEW_HOME restore FILE`. Both commands
+Use `tenon --home HOME backup FILE` to snapshot the format 3 database, its
+journal deltas and inventoried content-addressed blobs. Restore with `tenon --home NEW_HOME restore FILE`. Both commands
 verify the staged database before publishing it and refuse to overwrite existing data.
