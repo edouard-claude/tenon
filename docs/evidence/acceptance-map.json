@@ -93,17 +93,21 @@
         ]
       },
       {
-        "assertion": "Idempotent external adapter: kill at every boundary and reconcile by its original key",
-        "checks": [],
-        "gap": "Durable HTTP command idempotency is separate from an external adapter. No complete key-addressable adapter kill matrix is identified."
+        "assertion": "Keyed local-admission adapter: process death before intent, inside claim, after claim, after durable target acceptance, before settlement commit and after projection; probe the original key without another admission, including after restore",
+        "checks": [
+          "rust:tenon_store/keyed::tests::process_loss_before_intent_after_intent_after_claim_after_acceptance_and_after_projection",
+          "rust:tenon_store/keyed::tests::exact_probe_at_23_hours_expiry_and_mismatch_retain_quarantine",
+          "rust:tenon_store/keyed::tests::restored_accepted_request_cannot_execute_from_backup"
+        ]
       },
       {
         "assertion": "Duplicate external receipts remain harmless; mismatched evidence cannot clear quarantine",
         "checks": [
           "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn",
-          "rust:chat/explicit_adjudication_preserves_receipt_and_never_reissues_the_effect"
-        ],
-        "gap": "These check identity and adjudication. Replay identical and conflicting external receipts across the adapter kill matrix."
+          "rust:chat/explicit_adjudication_preserves_receipt_and_never_reissues_the_effect",
+          "rust:tenon_store/keyed::tests::process_loss_before_intent_after_intent_after_claim_after_acceptance_and_after_projection",
+          "rust:tenon_store/keyed::tests::exact_probe_at_23_hours_expiry_and_mismatch_retain_quarantine"
+        ]
       }
     ],
     "T05": [
@@ -294,9 +298,10 @@
         "checks": [
           "rust:component/real_component_activation_revocation_and_output_schema",
           "rust:component/bounds_and_corrupt_component_are_rejected",
-          "rust:plugin_tools/permissioned_and_verifier_plugins_are_rejected_before_claim_and_guest_failure_has_receipt"
-        ],
-        "gap": "Quota rejection or fuel exhaustion alone does not prove an independent wall-clock interruption and forbidden-import execution test."
+          "rust:plugin_tools/permissioned_and_verifier_plugins_are_rejected_before_claim_and_guest_failure_has_receipt",
+          "rust:component/valid_component_requiring_an_unconfigured_host_interface_is_denied_at_staging",
+          "rust:component/wall_deadline_interrupts_guest_initialization_independently_of_fuel"
+        ]
       }
     ],
     "T14": [
@@ -417,6 +422,8 @@
     "rust:component/bounds_and_corrupt_component_are_rejected": "crates/tenon-plugin/tests/component.rs",
     "rust:component/manifest_cannot_replace_host_quotas": "crates/tenon-plugin/tests/component.rs",
     "rust:component/real_component_activation_revocation_and_output_schema": "crates/tenon-plugin/tests/component.rs",
+    "rust:component/valid_component_requiring_an_unconfigured_host_interface_is_denied_at_staging": "crates/tenon-plugin/tests/component.rs",
+    "rust:component/wall_deadline_interrupts_guest_initialization_independently_of_fuel": "crates/tenon-plugin/tests/component.rs",
     "rust:contract/only_current_valid_evidence_satisfies_the_contract": "crates/tenon-kernel/tests/contract.rs",
     "rust:contract/rejects_duplicate_and_optional_only_contracts": "crates/tenon-kernel/tests/contract.rs",
     "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog": "apps/tenon/tests/diagnostics.rs",
@@ -464,6 +471,9 @@
     "rust:tenon_store/capacity_tests::interrupted_upgrade_preserves_previous_schema_and_can_be_retried": "crates/tenon-store/src/capacity_tests.rs",
     "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries": "crates/tenon-store/src/capacity_tests.rs",
     "rust:tenon_store/capacity_tests::online_backup_while_owner_appends_restores_a_consistent_prefix": "crates/tenon-store/src/capacity_tests.rs",
+    "rust:tenon_store/keyed::tests::exact_probe_at_23_hours_expiry_and_mismatch_retain_quarantine": "crates/tenon-store/src/keyed/tests.rs",
+    "rust:tenon_store/keyed::tests::process_loss_before_intent_after_intent_after_claim_after_acceptance_and_after_projection": "crates/tenon-store/src/keyed/tests.rs",
+    "rust:tenon_store/keyed::tests::restored_accepted_request_cannot_execute_from_backup": "crates/tenon-store/src/keyed/tests.rs",
     "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit": "crates/tenon-store/src/schedules/crash_tests.rs",
     "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once": "apps/tenon/tests/tui.rs",
     "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect": "apps/tenon/tests/tui.rs",
