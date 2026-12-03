@@ -76,15 +76,7 @@ impl Operator {
             .preview)
     }
     pub async fn approval(&self, run: &RunId) -> Result<Option<Value>> {
-        #[derive(Deserialize)]
-        struct Snapshot {
-            pending: Option<Value>,
-        }
-        Ok(self
-            .http
-            .get::<Snapshot>(&format!("runs/{}/approval", run.as_str()))
-            .await?
-            .pending)
+        self.runs.run(run.clone()).pending_approval().await
     }
     pub async fn decide(&self, id: &RunId, req: &ApproveRequest, key: &str) -> Result<RunView> {
         self.http

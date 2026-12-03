@@ -59,7 +59,7 @@ async fn watch(workspace_id: WorkspaceId, token: &str) -> tenon_sdk::Result<()> 
 Keep the key if the transport fails before admission returns. To reconnect
 to a known run, call `client.run(id)` and subscribe from the last durable
 cursor. `handle.wait(timeout)` bounds the wait. Explicit cancellation needs
-the current projection sequence and a fresh request key.
+the current projection sequence and a fresh request key. An owner can inspect a pending seal with `handle.pending_approval()`, submit its grant or denial with `handle.decide(request, key)`, and resolve a quarantined effect with `handle.reconcile(adjudication, key)`. Both SDK modes check the original seal and record the decision through the same store transaction.
 
 A configured local server and embedded SDK client service eligible queued text
 runs in the background. Workers serialize turns within a session and respect

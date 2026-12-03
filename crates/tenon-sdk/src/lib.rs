@@ -13,6 +13,7 @@ use std::{
 };
 pub use tenon_core::{Counter, RunId, SessionId, WorkspaceId};
 pub use tenon_protocol::{Event, RunState};
+pub use tenon_runtime::plugin_tools::{ApprovalChoice, ApproveRequest};
 pub use tenon_runtime::runs::{
     Inspection, RunView, SessionView, StartRun, StartSession, request_key,
 };
@@ -21,6 +22,7 @@ use tenon_runtime::{
     runs::{Authority, RunError, RunService},
 };
 use tenon_store::Store;
+pub use tenon_store::adjudication::{Adjudication, Disposition, Evidence};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -222,6 +224,62 @@ impl RunHandle {
         match &self.client.0 {
             Backend::Remote(h) => h.get(&format!("runs/{}/inspect", id.as_str())).await,
             Backend::Embedded(e) => e.query(move |s| s.inspect(&id)).await,
+        }
+    }
+    pub async fn pending_approval(&self) -> Result<Option<serde_json::Value>> {
+        let id = self.id.clone();
+        match &self.client.0 {
+            Backend::Embedded(db) => {
+                db.owner(move |store, _| {
+                    Ok(tenon_runtime::plugin_tools::pending_approval(store, &id)?)
+                })
+                .await
+            }
+            Backend::Remote(http) => {
+                #[derive(serde::Deserialize)]
+                struct Snapshot {
+                    pending: Option<serde_json::Value>,
+                }
+                Ok(http
+                    .get::<Snapshot>(&format!("runs/{}/approval", id.as_str()))
+                    .await?
+                    .pending)
+            }
+        }
+    }
+    pub async fn decide(&self, request: ApproveRequest, key: &str) -> Result<RunView> {
+        let id = self.id.clone();
+        match &self.client.0 {
+            Backend::Embedded(db) => {
+                let key = key.to_owned();
+                db.owner(move |store, _| {
+                    Ok(tenon_runtime::plugin_tools::decide_run(
+                        store, &id, &request, &key,
+                    )?)
+                })
+                .await
+            }
+            Backend::Remote(http) => {
+                http.post(&format!("runs/{}/approve", id.as_str()), &request, key)
+                    .await
+            }
+        }
+    }
+    /// Record an observed external disposition. This operation never dispatches the effect.
+    pub async fn reconcile(&self, request: Adjudication, key: &str) -> Result<RunView> {
+        let id = self.id.clone();
+        match &self.client.0 {
+            Backend::Embedded(db) => {
+                let key = key.to_owned();
+                db.owner(move |store, inner| {
+                    Ok(store.adjudicate(&inner.authority, &id, &request, &key)?)
+                })
+                .await
+            }
+            Backend::Remote(http) => {
+                http.post(&format!("runs/{}/reconcile", id.as_str()), &request, key)
+                    .await
+            }
         }
     }
     pub async fn cancel(&self, expected: Counter, key: &str) -> Result<RunView> {
