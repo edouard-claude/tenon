@@ -41,6 +41,7 @@ impl Store {
             JOIN views a ON a.run_id=m.run_id AND a.collection='run' AND a.key='admission'
             WHERE m.collection='message' AND json_extract(m.value,'$.session_id')>?1
               AND json_extract(a.value,'$.pinned_revisions.chat_turn') IS NOT NULL
+            UNION SELECT session_id AS sid FROM session_forks WHERE session_id>?1
             ORDER BY sid LIMIT ?2",
         )?;
         let rows = stmt.query_map(

@@ -38,6 +38,14 @@ enum Command {
         json: bool,
         message: String,
     },
+    /// Branch a session at an exact durable run sequence.
+    Fork {
+        session: tenon_core::SessionId,
+        #[arg(long)]
+        source_run: RunId,
+        #[arg(long)]
+        source_seq: String,
+    },
     /// Inspect durable local chat sessions.
     Sessions {
         #[command(subcommand)]
@@ -112,6 +120,11 @@ enum WorkspaceCommand {
 
 #[derive(Subcommand)]
 enum SessionCommand {
+    /// Export the public transcript and frozen lineage as versioned JSON.
+    Export {
+        id: tenon_core::SessionId,
+    },
+
     List {
         #[arg(long)]
         after: Option<tenon_core::SessionId>,
@@ -240,6 +253,18 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 );
             }
         }
+        Command::Fork {
+            session,
+            source_run,
+            source_seq,
+        } => {
+            let seq = source_seq
+                .try_into()
+                .map_err(|reason: &str| (2, reason.to_owned()))?;
+            let fork = tenon_runtime::chat::fork(&mut open()?, &session, &source_run, seq)
+                .map_err(|err| (err.exit_code(), err.to_string()))?;
+            print_json(&fork)?;
+        }
         Command::Sessions { command } => {
             let store = open()?;
             match command {
@@ -247,6 +272,10 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                     &store
                         .list_chat_sessions(after.as_ref(), limit)
                         .map_err(|err| (4, err.to_string()))?,
+                )?,
+                SessionCommand::Export { id } => print_json(
+                    &tenon_runtime::chat::export(&store, &id)
+                        .map_err(|err| (err.exit_code(), err.to_string()))?,
                 )?,
                 SessionCommand::Show { id } => print_json(
                     &tenon_runtime::chat::history(&store, &id)

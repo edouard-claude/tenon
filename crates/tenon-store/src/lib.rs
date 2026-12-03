@@ -13,6 +13,8 @@ mod artifact;
 mod backup;
 pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
+mod lineage;
+pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 mod migration;
 mod recovery;
 mod sessions;
