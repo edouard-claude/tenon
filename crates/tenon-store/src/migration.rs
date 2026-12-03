@@ -6,12 +6,12 @@ use std::path::Path;
 use tenon_protocol::{Event, RunState, RunTransition};
 
 pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), Error> {
-    if version == 2 {
+    if version == 3 {
         return Ok(());
     }
-    if version == 1 {
+    if matches!(version, 1 | 2) {
         let backup = tempfile::Builder::new()
-            .prefix("tenon-v1-")
+            .prefix(&format!("tenon-v{version}-"))
             .suffix(".sqlite")
             .tempfile_in(home)?;
         db.execute(
@@ -22,6 +22,9 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
         if copy.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? != "ok" {
             return Err(Error::Invalid);
         }
+        if version == 2 {
+            journal::verify(&copy)?;
+        }
         drop(copy);
         backup.as_file().sync_all()?;
         backup.keep().map_err(|error| error.error)?;
@@ -31,16 +34,18 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
     if version == 1 {
         tx.execute_batch("ALTER TABLE events RENAME TO legacy_events;")?;
     }
-    tx.execute_batch("CREATE TABLE events(run_id TEXT NOT NULL, seq BLOB NOT NULL, envelope TEXT NOT NULL, PRIMARY KEY(run_id,seq)) STRICT;
+    if version < 2 {
+        tx.execute_batch("CREATE TABLE events(run_id TEXT NOT NULL, seq BLOB NOT NULL, envelope TEXT NOT NULL, PRIMARY KEY(run_id,seq)) STRICT;
         CREATE TABLE views(run_id TEXT NOT NULL, collection TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(run_id,collection,key)) STRICT;
         CREATE TABLE deltas(digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE resolutions(run_id TEXT NOT NULL, seq TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(run_id,seq)) STRICT;")?;
+    }
     if version == 1 {
         upcast(&tx)?;
         journal::verify(&tx)?;
         tx.execute_batch("DROP TABLE legacy_events; DROP TABLE runs;")?;
     }
-    tx.execute_batch("PRAGMA user_version=2")?;
+    tx.execute_batch("CREATE TABLE artifacts(digest TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK(size>=0), content_type TEXT NOT NULL) STRICT; PRAGMA user_version=3")?;
     tx.commit()?;
     Ok(())
 }

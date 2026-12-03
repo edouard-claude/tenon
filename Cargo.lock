@@ -1089,6 +1089,7 @@ version = "0.1.0"
 dependencies = [
  "jsonschema",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_jcs",
  "serde_json",

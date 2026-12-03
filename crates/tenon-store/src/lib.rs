@@ -9,7 +9,9 @@ use std::{
 use tenon_core::{Counter, RunId};
 use tenon_kernel::Projection;
 use tenon_protocol::{Event, RunState};
+mod artifact;
 mod backup;
+pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
 mod migration;
 mod recovery;
@@ -18,6 +20,14 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("invalid artifact metadata or artifact exceeds size limit")]
+    InvalidArtifact,
+    #[error("missing or corrupt artifact {0}")]
+    ArtifactIntegrity(String),
+    #[error("conflicting metadata for immutable artifact {0}")]
+    ArtifactConflict(String),
+    #[error("artifact not found")]
+    ArtifactNotFound,
     #[error("another runtime owns this Tenon home")]
     Busy,
     #[error("unsupported store version {0}")]
@@ -45,6 +55,7 @@ pub enum Error {
 }
 
 pub struct Store {
+    blobs: artifact::Blobs,
     connection: Connection,
     _ownership: File,
 }
@@ -57,7 +68,7 @@ impl Store {
         let mut connection = Connection::open(home.join("tenon.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(2))?;
         let version = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !(0..=2).contains(&version) {
+        if !(0..=3).contains(&version) {
             return Err(Error::Version(version));
         }
         connection.execute_batch(
@@ -65,7 +76,10 @@ impl Store {
         )?;
         migration::initialize(&mut connection, home, version)?;
         journal::verify(&connection)?;
+        let blobs = artifact::Blobs::open(home)?;
+        artifact::inventory(&connection, |item| blobs.read(&item).map(drop))?;
         Ok(Self {
+            blobs,
             connection,
             _ownership: ownership,
         })
