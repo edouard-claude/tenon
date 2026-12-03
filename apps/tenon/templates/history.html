@@ -28,6 +28,7 @@
   {% endif %}
 </main>
 <aside class="right" data-atelier-panel="execution" id="execution" aria-label="Exécution">
+  <a class="no-script-return" href="#content">Retour à la conversation</a>
   <h2>Exécution</h2>
   {% if let Some(live) = stream %}
     <span class="pill" id="execution-state" data-state="{{ live.state }}">{{ live.label() }}</span>
