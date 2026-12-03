@@ -356,7 +356,7 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     assert not browser.evaluate("!!document.querySelector('#live-answer partial')")
     # Switching views detaches the subscriber; the worker keeps its fenced run.
     browser.navigate(origin + "/runs/" + run)
-    browser.wait_for("document.querySelector('#live-status')?.textContent.includes('Streaming')")
+    browser.wait_for("document.querySelector('#live-status')?.textContent.includes('Réponse en cours')")
     assert request("/v1/runs/" + run)[0]["state"] == "running"
     browser.navigate(origin + session + "?run=" + run)
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
