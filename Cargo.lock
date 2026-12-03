@@ -2395,6 +2395,7 @@ dependencies = [
  "tenon-plugin",
  "tenon-protocol",
  "tenon-store",
+ "tenon-workspace",
  "thiserror",
  "tokio",
  "toml",

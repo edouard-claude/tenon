@@ -139,6 +139,24 @@ enum Command {
 
 #[derive(Subcommand)]
 enum WorkspaceCommand {
+    /// Save the selected regular files and return their source run and checkpoint digest.
+    Checkpoint {
+        id: WorkspaceId,
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Compare selected files to a recorded checkpoint.
+    Diff {
+        id: WorkspaceId,
+        #[arg(long)]
+        source_run: RunId,
+    },
+    /// Review or approve an exact file restore.
+    Restore {
+        #[command(subcommand)]
+        command: RestoreFiles,
+    },
+
     Register {
         root: PathBuf,
         #[arg(long)]
@@ -150,6 +168,22 @@ enum WorkspaceCommand {
     },
     Show {
         id: WorkspaceId,
+    },
+}
+
+#[derive(Subcommand)]
+enum RestoreFiles {
+    Preview {
+        id: WorkspaceId,
+        #[arg(long)]
+        source_run: RunId,
+    },
+    Apply {
+        id: WorkspaceId,
+        #[arg(long)]
+        run: RunId,
+        #[arg(long)]
+        approve_plan: String,
     },
 }
 
@@ -262,6 +296,31 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             let mut store = open()?;
             let error = |e: tenon_store::Error| (4, e.to_string());
             match command {
+                WorkspaceCommand::Checkpoint { id, paths } => print_json(
+                    &tenon_runtime::checkpoints::checkpoint(&mut store, &id, &paths)
+                        .map_err(checkpoint_error)?,
+                )?,
+                WorkspaceCommand::Diff { id, source_run } => print_json(
+                    &tenon_runtime::checkpoints::diff(&store, &id, &source_run)
+                        .map_err(checkpoint_error)?,
+                )?,
+                WorkspaceCommand::Restore {
+                    command: RestoreFiles::Preview { id, source_run },
+                } => print_json(
+                    &tenon_runtime::checkpoints::preview(&mut store, &id, &source_run)
+                        .map_err(checkpoint_error)?,
+                )?,
+                WorkspaceCommand::Restore {
+                    command:
+                        RestoreFiles::Apply {
+                            id,
+                            run,
+                            approve_plan,
+                        },
+                } => print_json(
+                    &tenon_runtime::checkpoints::apply(&mut store, &id, &run, &approve_plan)
+                        .map_err(checkpoint_error)?,
+                )?,
                 WorkspaceCommand::Register { root, label } => {
                     print_json(&store.register_workspace(&root, &label).map_err(error)?)?
                 }
@@ -500,4 +559,15 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), (u8, String)> {
         serde_json::to_string(value).map_err(|e| (1, e.to_string()))?
     );
     Ok(())
+}
+
+fn checkpoint_error(err: tenon_runtime::checkpoints::Error) -> (u8, String) {
+    use tenon_runtime::checkpoints::Error;
+    let code = match err {
+        Error::Invalid(_) | Error::Seal(_) => 2,
+        Error::Conflict => 3,
+        Error::Unknown(_) => 5,
+        _ => 4,
+    };
+    (code, err.to_string())
 }

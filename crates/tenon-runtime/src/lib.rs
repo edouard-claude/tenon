@@ -9,3 +9,5 @@ pub mod runs;
 pub mod worker;
 
 pub mod workflow;
+
+pub mod checkpoints;
