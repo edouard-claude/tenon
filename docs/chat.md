@@ -1,0 +1,32 @@
+# Local text chat
+
+Configure the model endpoint and agent instructions in a TOML file. The sample
+profile `reviewer` uses the `local` MLX model. Set its model ID to a model
+served by the configured MLX endpoint. Run one turn with the local CLI.
+
+```sh
+tenon --config tenon.toml chat --agent reviewer "Review this proposal"
+tenon --config tenon.toml sessions list
+tenon --config tenon.toml sessions show SESSION_ID
+tenon --config tenon.toml chat --agent reviewer --session SESSION_ID "Summarize your review"
+```
+
+Plain output streams text and writes the session and run IDs to stderr.
+Add `--json` to receive one finalized response with both IDs, the finish
+reason and provider-reported token counts if available.
+
+For OpenRouter, explicitly select an agent whose model profile has
+`kind = "openrouter"`. Supply its bearer through the environment variable
+formed from `TENON_SECRET_` plus the uppercased secret reference. The example
+reference `openrouter_key` resolves to `TENON_SECRET_OPENROUTER_KEY`.
+
+Text turns reserve a single inference effect and send an empty tool set.
+The local owner holds the runtime home lock throughout the turn. Session
+history is bounded to 256 turns and 4 MiB. The runtime reserves input tokens
+conservatively from the serialized message size and framing, then gives the
+remaining profile budget to the provider as its output ceiling.
+
+A truncated stream or ambiguous outcome leaves the run quarantined and
+returns exit code 5. Inspect it with `tenon inspect RUN_ID` and
+`tenon replay RUN_ID` using the same home. Local HTTP fixtures verify the
+protocol path and recovery. The live compatibility matrix is tracked by G4.

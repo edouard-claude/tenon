@@ -246,5 +246,10 @@ pub(crate) fn status_failure(code: u16) -> Failure {
         500..=599 => FailureClass::Unavailable,
         _ => FailureClass::ProtocolError,
     };
-    Failure::new(class, "inference service rejected the request")
+    let failure = Failure::new(class, "inference service rejected the request");
+    if code == 408 || code >= 500 {
+        failure.submitted()
+    } else {
+        failure
+    }
 }
