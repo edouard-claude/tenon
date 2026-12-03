@@ -72,6 +72,20 @@ pub struct Proposal<'a> {
     pub ttl_seconds: u32,
 }
 pub fn prepare(store: &mut Store, p: Proposal<'_>) -> Result<Value, Error> {
+    prepare_for(store, p, None)
+}
+pub(crate) struct NodeOwner<'a> {
+    pub run: &'a tenon_core::RunId,
+    pub generation: Counter,
+    pub revision: &'a str,
+    pub node: &'a str,
+    pub ordinal: u8,
+}
+pub(crate) fn prepare_for(
+    store: &mut Store,
+    p: Proposal<'_>,
+    parent: Option<NodeOwner<'_>>,
+) -> Result<Value, Error> {
     if p.input.len() > MAX_INPUT || !(1..=3600).contains(&p.ttl_seconds) {
         return Err(Error::Proposal);
     }
@@ -91,10 +105,16 @@ pub fn prepare(store: &mut Store, p: Proposal<'_>) -> Result<Value, Error> {
         principal,
         workspace_id: workspace.id,
         workspace_revision: workspace.revision,
-        run_id: format!("run_{}", ulid::Ulid::new())
-            .parse()
-            .map_err(|_| Error::Proposal)?,
-        generation: Counter::default().next().ok_or(Error::Proposal)?,
+        run_id: match &parent {
+            Some(node) => node.run.clone(),
+            None => format!("run_{}", ulid::Ulid::new())
+                .parse()
+                .map_err(|_| Error::Proposal)?,
+        },
+        generation: match &parent {
+            Some(node) => node.generation,
+            None => Counter::default().next().ok_or(Error::Proposal)?,
+        },
         effect_id: format!("fx_{}", ulid::Ulid::new())
             .parse()
             .map_err(|_| Error::Proposal)?,
@@ -112,7 +132,15 @@ pub fn prepare(store: &mut Store, p: Proposal<'_>) -> Result<Value, Error> {
     };
     let seal = SealedEffect::prepare(&effect, MAX_SEAL)?;
     store.put_artifact("application/json", seal.canonical())?;
-    store.plugin_step(&seal, Step::Prepare)?;
+    let step = match parent {
+        Some(n) => Step::PrepareNode {
+            node: n.node,
+            ordinal: n.ordinal,
+            workflow_revision: n.revision,
+        },
+        None => Step::Prepare,
+    };
+    store.plugin_step(&seal, step)?;
     Ok(
         json!({"seal":seal.digest(),"effect":effect,"input":input,"limits":limits,"state":"awaiting_approval"}),
     )
@@ -167,6 +195,17 @@ pub fn status(store: &mut Store, digest: &str) -> Result<Value, Error> {
     )
 }
 pub fn dispatch(store: &mut Store, digest: &str) -> Result<Value, Error> {
+    dispatch_for(store, digest, None)
+}
+pub(crate) fn close_pending(store: &mut Store, digest: &str) -> Result<(), Error> {
+    let seal = read_seal(store, digest)?;
+    Ok(store.plugin_step(&seal, Step::CloseNode)?)
+}
+pub(crate) fn dispatch_for(
+    store: &mut Store,
+    digest: &str,
+    node: Option<(&str, u8, std::time::Instant)>,
+) -> Result<Value, Error> {
     let seal = read_seal(store, digest)?;
     store.recover_plugin_claim(&seal)?;
     let state = store.plugin_effect_state(&seal)?;
@@ -189,8 +228,18 @@ pub fn dispatch(store: &mut Store, digest: &str) -> Result<Value, Error> {
         return Err(Error::Denied);
     }
     let input = json::parse_strict(&store.read_artifact(input_ref)?)?;
-    plugin.check_local_tool(operation_id, &input)?;
-    store.plugin_step(&seal, Step::Claim)?;
+    let limits = plugin.check_local_tool(operation_id, &input)?;
+    if let Some((_, _, deadline)) = node
+        && deadline.saturating_duration_since(Instant::now())
+            < Duration::from_millis(limits.timeout_ms)
+    {
+        return Err(Error::Denied);
+    }
+    let claim = match node {
+        Some((node, ordinal, _)) => Step::ClaimNode { node, ordinal },
+        None => Step::Claim,
+    };
+    store.plugin_step(&seal, claim)?;
     plugin.activate();
     let result = plugin.invoke(operation_id, &input, &BTreeSet::new(), Box::new(NoServices));
     persist_result(store, &seal, result).map_err(|err| match err {
