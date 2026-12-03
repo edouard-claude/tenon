@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "tenon"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "askama",
  "axum",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-codex"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.4.3",
  "jsonschema",
@@ -2331,14 +2331,14 @@ dependencies = [
 
 [[package]]
 name = "tenon-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tenon-effects"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jsonschema",
  "serde",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-inference"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jsonschema",
  "reqwest",
@@ -2365,7 +2365,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-kernel"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2376,7 +2376,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-mcp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "getrandom 0.4.3",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-network"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "reqwest",
  "tokio",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jsonschema",
  "serde",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-protocol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ryu-js",
  "serde",
@@ -2427,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-runtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -2457,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-scheduler"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-sdk"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jsonschema",
  "rusqlite",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-web"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "tenon-workspace"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -3395,7 +3395,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "serde_json",

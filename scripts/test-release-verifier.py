@@ -46,9 +46,24 @@ class DistributionTests(unittest.TestCase):
             verify.verify(self.package)
 
     def test_rejects_commit_or_target_mismatch(self):
-        for expected in ({"expected_target": "other"}, {"expected_commit": "other"}):
+        for expected in ({"expected_target": "other"}, {"expected_commit": "other"}, {"expected_version": "other"}):
             with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "mismatch"):
                 verify.verify(self.package, **expected)
+
+    def test_candidate_identity_rejects_dirty_inputs_incomplete_notices_abi_and_version_drift(self):
+        evidence = {"version":"1.0.0", "cli_version":"tenon 1.0.0", "source":{"dirty":False},
+                    "packages_without_notice_files":[], "native_target":"aarch64-apple-darwin",
+                    "native_abi":{"format":"Mach-O", "minimum_macos":"11.0", "needed":["libSystem.B.dylib"]}}
+        sbom = {"components":[{"name":n, "bom-ref":f"tenon-workspace:{n}@1.0.0", "version":"1.0.0"}
+                              for n in ("tenon", "tenon-web")]}
+        verify.candidate_identity(evidence, sbom, "1.0.0", True)
+        for patch in ({"cli_version":"tenon 0.1.0"}, {"source":{"dirty":None}},
+                      {"packages_without_notice_files":["driver@1"]}, {"native_abi":{"format":"ELF"}}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                verify.candidate_identity({**evidence, **patch}, sbom, "1.0.0", True)
+        sbom["components"][1]["version"] = "0.1.0"
+        with self.assertRaisesRegex(ValueError, "component version"):
+            verify.candidate_identity(evidence, sbom, "1.0.0", True)
 
     def test_signing_requires_release_profile(self):
         metadata = json.loads((self.package / verify.EVIDENCE).read_bytes())

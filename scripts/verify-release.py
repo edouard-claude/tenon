@@ -74,7 +74,28 @@ def raw_metadata(path):
     return path.read_bytes()
 
 
-def verify(directory, keyring=None, sig=None, expected_target=None, expected_commit=None, release=False):
+def candidate_identity(evidence, sbom, expected_version, release):
+    if evidence["version"] != expected_version or evidence.get("cli_version") != f"tenon {expected_version}":
+        fail("Release version mismatch")
+    if release and evidence.get("packages_without_notice_files") != []:
+        fail("Missing upstream license notices")
+    abi = evidence.get("native_abi") or {}
+    target = evidence["native_target"]
+    if target in ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu"):
+        mac = target == "aarch64-apple-darwin"
+        minimum = "minimum_macos" if mac else "maximum_required_glibc_symbol_version"
+        if (abi.get("format") != ("Mach-O" if mac else "ELF") or not abi.get("needed")
+                or not re.fullmatch(r"\d+(?:\.\d+)+", abi.get(minimum, ""))):
+            fail("Missing native loader requirements")
+    workspace = {p["name"]: p["version"] for p in sbom["components"]
+                 if p.get("bom-ref", "").startswith("tenon-workspace:")}
+    if not {"tenon", "tenon-web"} <= workspace.keys() or set(workspace.values()) != {expected_version}:
+        fail("Workspace component version mismatch")
+    if release and evidence["source"].get("dirty") is not False:
+        fail("Release candidate requires a verified clean source tree")
+
+
+def verify(directory, keyring=None, sig=None, expected_target=None, expected_commit=None, release=False, expected_version=None):
     manifest = local(directory, "SHA256SUMS")
     if bool(keyring) != bool(sig):
         fail("Supply both --keyring and --signature for signature verification")
@@ -94,6 +115,8 @@ def verify(directory, keyring=None, sig=None, expected_target=None, expected_com
     expected_name = f"tenon-{evidence['version']}-{evidence['native_target']}-{evidence['profile']}.tar.gz"
     if archive != expected_name or evidence.get("package") != "tenon" or evidence.get("schema_version") != 1:
         fail("Evidence does not describe this distribution")
+    if expected_version is not None:
+        candidate_identity(evidence, sbom, expected_version, release)
     if release and evidence.get("profile") != "release":
         fail("Release profile required")
     if expected_target and expected_target != evidence["native_target"]:
@@ -138,6 +161,12 @@ def verify(directory, keyring=None, sig=None, expected_target=None, expected_com
     if not {"LICENSE", "README.md", "docs/release.md", "licenses/rust/COPYRIGHT-library.html",
             "examples/contracts/output.contract.json", "specification/examples/tenon.toml"}.issubset(actual):
         fail("Missing documentation or configuration example")
+    if expected_version and not {
+            "specification/schemas/openapi.json", "specification/contracts/tenon-plugin.wit",
+            "specification/tests/acceptance.md", "specification/IMPLEMENTATION.md",
+            "specification/RELEASE-CONTRACT.md", "docs/run-sdk.md", "docs/process.md",
+            "docs/workspace-checkpoints.md", "docs/inference-profiles.md"}.issubset(actual):
+        fail("Missing release contracts or operator documentation")
     return archive, signers
 
 
@@ -147,11 +176,12 @@ def main():
     parser.add_argument("--release", action="store_true", help="Require a release build profile")
     parser.add_argument("--target")
     parser.add_argument("--commit")
+    parser.add_argument("--version", help="Require this candidate version in provenance, CLI and workspace SBOM")
     parser.add_argument("--keyring", type=Path)
     parser.add_argument("--signature", type=Path)
     args = parser.parse_args()
     try:
-        name, signers = verify(args.directory, args.keyring, args.signature, args.target, args.commit, args.release)
+        name, signers = verify(args.directory, args.keyring, args.signature, args.target, args.commit, args.release, args.version)
     except (ValueError, KeyError, TypeError, OSError, EOFError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"Verification failed: {error}", file=sys.stderr)
         return 1

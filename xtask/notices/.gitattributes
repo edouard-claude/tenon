@@ -1,0 +1,2 @@
+# Retain exact upstream notice bytes, including their terminal newlines.
+*.LICENSE -text whitespace=-blank-at-eof

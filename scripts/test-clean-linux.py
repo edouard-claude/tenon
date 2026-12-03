@@ -46,9 +46,9 @@ def run(args, **kwargs):
 
 def prepare_image(package, commit, tmp, image, report):
     run([sys.executable, SCRIPT.with_name("verify-release.py"), package, "--target", TARGET,
-         "--commit", commit, "--release"])
-    archive, = package.glob("*.tar.gz")
+         "--commit", commit, "--release", "--version", "1.0.0"])
     provenance = json.loads((package / "BUILD-EVIDENCE.json").read_bytes())
+    archive = package / f"tenon-{provenance['version']}-{TARGET}-release.tar.gz"
     build = tmp / "build"
     root = build / "rootfs"
     root.mkdir(parents=True)

@@ -4,13 +4,13 @@ Run `cargo fetch --locked` once to populate the Cargo registry. Install the
 WASM target and CLI versions specified in `rust-toolchain.toml` and
 `docs/workflow-api.md`. Then run `cargo xtask dist`. The build works offline.
 The native executable stays in `target/dist/tenon`. Distribution files appear
-under `target/dist/packages/release/<target>`. A shared `CARGO_TARGET_DIR`
+under `target/dist/packages/release/<target>`. The archive carries the versioned schemas, WIT, acceptance contract and recovery documentation. A shared `CARGO_TARGET_DIR`
 relocates both paths. The `--dev` option records a debug profile.
 
 | Baseline native target | Model providers | Isolation and delegation |
 | --- | --- | --- |
-| macOS arm64 | Local chat requires a separate Apple Silicon MLX service. OpenRouter requires HTTPS and an explicitly configured credential. | The adapter pins the inspected macOS Codex executable. Delegation also requires a verified isolation backend. The packaged CLI does not currently configure one. |
-| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | The adapter pins the Linux musl Codex app-server executable. The explicit delegation profile uses a read-only container and a local model companion in a network-isolated namespace. Test this profile with the packed binary using `scripts/test-isolated-codex.sh` on a Docker host. G4 requires a successful live turn on the release candidate. |
+| macOS arm64 | Local chat requires a separate Apple Silicon MLX service. OpenRouter requires HTTPS and an explicitly configured credential. | The adapter pins the macOS Codex executable. Delegation is unavailable because the package has no verified macOS isolation backend. Sealed process dispatch also records an unsent receipt on this target. |
+| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | The adapter pins the Linux musl Codex app-server executable. The explicit delegation profile uses a read-only container and a local model companion in a network-isolated namespace. Sealed BusyBox process profiles use the same Docker host with a separately pinned image. Test delegation with the packed binary using `scripts/test-isolated-codex.sh` on a Docker host. G4 requires a successful live turn on the release candidate. |
 
 The archive includes the executable, the project’s MIT LICENSE, operator documentation, example profiles,
 Cargo.lock, an internal SHA-256 manifest, the CycloneDX 1.6 SBOM, build
@@ -23,19 +23,29 @@ External providers, installed tools, operating-system libraries and optional
 plugin components depend on the deployment.
 
 Build provenance records the actual package version, target, tool versions,
-profile, lockfile and binary hashes. A Git checkout records its commit and
-dirty state. A CI source archive records its externally supplied commit and
-archive digest. Such a checkout lacks Git's working-tree status, so its dirty
-state is recorded as unknown. The notices file preserves packaged upstream
-notices plus manifest license declarations. Review packages listed without
-notice files and nested native libraries before
-signing a candidate.
+profile, lockfile and binary hashes. The packager runs the native executable
+with `--version` and requires it to agree with Cargo. It records the Mach-O
+minimum macOS version or highest required ELF glibc symbol version, and the
+linked dynamic libraries, in `native_abi`. These are loader requirements of the
+actual binary. Baseline test coverage uses GitHub's macOS 15 arm64 and Ubuntu
+24.04 x86_64 runners.
+
+A Git checkout records its commit and dirty state. CI records the GitHub
+source archive's commit and SHA-256. It compares the extracted source files,
+executable bits and additional files to that archive, excluding the root
+build and runtime output directories. Candidate verification requires a clean
+source tree. The notices file preserves packaged upstream licenses and notices.
+For registry crates that omit their repository license, the build matches
+Cargo’s upstream revision and SPDX declaration to a vendored upstream file and
+records its source URL and SHA-256 in `repository_notices`. Release packaging
+fails when a compiled dependency still lacks its notice. Review nested native
+libraries and the per-target advisory disposition before signing.
 
 Verify a build's contents on an independent host using an independently
 obtained copy of `scripts/verify-release.py` and Python 3.9 or newer.
 
 ```sh
-python3 scripts/verify-release.py "$package_dir" --target "$target" --commit "$expected_commit"
+python3 scripts/verify-release.py "$package_dir" --release --version 1.0.0 --target "$target" --commit "$expected_commit"
 ```
 
 For a signed candidate, provision the trusted release public keyring through
@@ -45,7 +55,7 @@ the signing fingerprint, checks every sidecar, streams the archive without
 extracting it and compares every member with its manifest.
 
 ```sh
-python3 scripts/verify-release.py "$package_dir" --target "$target" --commit "$expected_commit" \
+python3 scripts/verify-release.py "$package_dir" --release --version 1.0.0 --target "$target" --commit "$expected_commit" \
   --keyring "$trusted_keyring" --signature "$package_dir/SHA256SUMS.sig"
 ```
 
@@ -115,7 +125,7 @@ cosign verify-blob --bundle "$bundle" \
   --certificate-identity 'https://github.com/edouard-claude/tenon/.github/workflows/sign-packages.yml@refs/heads/main' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-sha "$expected_commit" "$package_dir/SHA256SUMS"
-python3 scripts/verify-release.py "$package_dir" --release --target "$target" --commit "$expected_commit"
+python3 scripts/verify-release.py "$package_dir" --release --version 1.0.0 --target "$target" --commit "$expected_commit"
 ```
 
 ## Runtime measurement
@@ -161,3 +171,26 @@ both SIGTERM exit codes. The final CLI replay must match byte for byte after
 the restored server exits. The pinned Chromium and Firefox jobs exercise browser
 execution and keyboard editing separately. Migration and storage-fault tests
 run in the Rust suite.
+
+## Evaluating a 1.0.0 candidate
+
+Keep the candidate commit, both package manifests, binary hashes, Check run and
+attempt together. Run the acceptance collector in strict mode for that revision.
+Check each row against the release contract before publishing. A successful
+unsigned build or a successful signing workflow establishes only its own checks.
+
+| Gate | Evidence for the exact candidate | Owner of outstanding evidence |
+| --- | --- | --- |
+| G1 | Successful locked Check on both baseline targets, schema validation, clean provenance, compiled CLI version and target-specific package verification. | Build maintainer |
+| G2 | Passing T02–T06 and T17–T18, clean-install/restore JSON, successful recovery after shutdown and passing queue, latency and memory reports from both runners. | Runtime maintainer |
+| G3 | Passing T07–T09 including the workflow, contract correction and restart scheduling cases. | Workflow maintainer |
+| G4 | Passing T10–T13. Capture the real OpenRouter and pinned Apple Silicon MLX text and tool checks on the candidate, isolated Linux Codex receipts, independent MCP interop and WIT component limits. The dated live JSON files identify their original source revisions. | Integration maintainer |
+| G5 | Passing T14–T16, clean Linux install, authenticated self-hosting/TLS tests, Chromium/Firefox with keyboard and fallback, CLI/TUI/SDK interoperability. | Client maintainer |
+| G6 | Both manifests verified against their signature bundles on fresh runners, platform matrix and ABI records, per-target SBOM and notices, dated RustSec database/scanner and explicit disposition of each finding. | Release maintainer |
+
+Each release copy should retain the acceptance JSON, restore and runtime
+measurements, per-target archive and sidecars, vulnerability reports and
+signature bundles beyond the Actions artifact expiry. Run the live checks
+and record their sanitized output before citing a shipped binary as verified.
+The component, process and delegation capabilities depend on the target and
+operator-selected profiles described above.
