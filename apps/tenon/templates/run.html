@@ -8,6 +8,7 @@
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="node" value="{{ gate.node }}">
 <input type="hidden" name="ordinal" value="{{ gate.ordinal }}"><input type="hidden" name="generation" value="{{ generation }}">
 <button name="granted" value="true">Approve gate</button><button name="granted" value="false">Deny gate</button></form>{% endfor %}
+{% if !id.is_empty() %}<p><a href="/v1/runs/{{ id }}/metrics">Run metrics (JSON)</a></p>{% endif %}
 <h2>Journal</h2>{% if events.is_empty() %}<p>No events on this page.</p>{% endif %}
 {% for event in events %}<details class="event"><summary><code>#{{ event.sequence }}</code> {{ event.kind }} <time>{{ event.at }}</time></summary><pre>{{ event.data }}</pre></details>{% endfor %}
 <div id="live-events"></div>

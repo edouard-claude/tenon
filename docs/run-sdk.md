@@ -117,3 +117,5 @@ tenon catalog put agents/local agent.json --if-match "$REVISION" --idempotency-k
 tenon catalog put contracts/review contract.json --create --idempotency-key "$KEY"
 tenon catalog --server http://127.0.0.1:7337 run review --revision "$REVISION" --session "$SESSION" --inputs '{"proposal":"Review this change."}'
 ```
+
+The home owner can inspect timing and token observations through [run metrics](run-metrics.md).

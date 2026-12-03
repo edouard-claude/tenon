@@ -21,3 +21,5 @@ pub mod delegation;
 pub mod settings;
 
 pub mod workflow_driver;
+
+pub mod telemetry;

@@ -83,8 +83,19 @@ pub struct Answer {
     pub usage: Option<Value>,
 }
 
+#[derive(Default, Serialize)]
+struct RoundTiming {
+    duration_ms: Option<u64>,
+    first_text_delta_ms: Option<u64>,
+}
+fn elapsed_ms(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Journal {
+    #[serde(skip)]
+    round_timing: Option<RoundTiming>,
     assistant_message: String,
     run: RunId,
     session: SessionId,
@@ -157,6 +168,7 @@ impl Journal {
         let evidence = json!({
             "effect_id": self.effect, "generation": self.generation,
             "seal": self.seal, "disposition": to, "observed_at": timestamp(SystemTime::now()),
+            "provider_monotonic":self.round_timing.take(),
             "reason": failed.reason, "reserved_tokens": failed.reserved, "usage_unknown": failed.unknown,
         });
         let receipt = store.put_artifact(JSON, &serde_json::to_vec(&evidence)?)?;
@@ -508,6 +520,7 @@ pub(crate) fn prepare(
     )?;
     let seal = store.put_artifact(JSON, sealed.canonical())?;
     let mut audit = Journal {
+        round_timing: None,
         assistant_message: format!("msg_{}", Ulid::new()),
         run,
         session: session.clone(),
@@ -620,17 +633,23 @@ impl Prepared {
     pub(crate) async fn infer(&mut self, mut on_delta: impl FnMut(&str)) -> Outcome {
         // Tool turn prose is provider scratch output, not the final assistant message.
         let buffered = self.native.is_some();
-        match tokio::time::timeout(
-            self.deadline.saturating_duration_since(Instant::now()),
+        let start = Instant::now();
+        let timing = self.audit.round_timing.insert(RoundTiming::default());
+        let response = tokio::time::timeout(
+            self.deadline.saturating_duration_since(start),
             self.client
                 .complete(&self.request, self.secret.as_deref(), |text| {
+                    if timing.first_text_delta_ms.is_none() && !text.is_empty() {
+                        timing.first_text_delta_ms = Some(elapsed_ms(start));
+                    }
                     if !buffered {
                         on_delta(text)
                     }
                 }),
         )
-        .await
-        {
+        .await;
+        timing.duration_ms = Some(elapsed_ms(start));
+        match response {
             Ok(Ok(reply)) => {
                 if buffered && reply.finish != tenon_inference::FinishReason::ToolCalls {
                     on_delta(&reply.text);
@@ -744,6 +763,7 @@ impl Journal {
             "effect_id": self.effect, "generation": self.generation, "seal": self.seal,
             "adapter_revision": adapter_revision, "observed_at": timestamp(SystemTime::now()),
             "disposition": "succeeded", "result_ref": answer.digest, "finish": finish,
+            "provider_monotonic":self.round_timing.take(),
             "usage": usage, "usage_unknown": usage.is_none(), "reserved_tokens": reservation,
         });
         let receipt = store.put_artifact(JSON, &serde_json::to_vec(&evidence)?)?;

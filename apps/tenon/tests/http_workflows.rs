@@ -1125,6 +1125,83 @@ fn settings_new_profile_reaches_active_worker() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    let metrics = format!("{uri}/metrics");
+    let unauthorized = server.raw("GET", &metrics, &server.addr.to_string(), &[], &[]);
+    assert_eq!(unauthorized.status, 401);
+    let scoped = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .arg("--home")
+        .arg(server._dir.path())
+        .args([
+            "token",
+            "issue",
+            "--workspace",
+            ws["id"].as_str().unwrap(),
+            "--role",
+            "viewer",
+            "--origin",
+            &format!("http://{}", server.addr),
+        ])
+        .output()
+        .unwrap();
+    assert!(scoped.status.success());
+    let creds: Value = serde_json::from_slice(&scoped.stdout).unwrap();
+    let token = format!("Bearer {}", creds["token"].as_str().unwrap());
+    assert_eq!(
+        server
+            .raw(
+                "GET",
+                &metrics,
+                &server.addr.to_string(),
+                &[("Authorization", &token)],
+                &[]
+            )
+            .status,
+        403
+    );
+    let mut next = format!("{metrics}?limit=1");
+    let mut observations = Vec::new();
+    loop {
+        let response = server.get(&next);
+        assert_eq!(response.status, 200, "{}", response.body);
+        let wire = response.body.to_string();
+        for secret in [
+            "newly published agent",
+            "Use the new configuration.",
+            "assistant text",
+            CREDENTIAL,
+        ] {
+            assert!(!wire.contains(secret));
+        }
+        assert_eq!(response.body["session_id"], session.body["id"]);
+        observations.extend(response.body["items"].as_array().unwrap().iter().cloned());
+        if let Some(c) = response.body["next_cursor"].as_str() {
+            next = format!("{metrics}?limit=1&cursor={c}");
+        } else {
+            let c = response.body["resume_cursor"].as_str().unwrap();
+            let tail = server.get(&format!("{metrics}?cursor={c}"));
+            assert!(tail.body["items"].as_array().unwrap().is_empty());
+            assert_eq!(server.get(&format!("{metrics}?cursor={c}x")).status, 400);
+            break;
+        }
+    }
+    for (name, basis) in [
+        ("queue_wait", "journal_wall_estimate"),
+        ("execution", "journal_wall_estimate"),
+        ("first_text_delta", "process_monotonic"),
+        ("provider_round", "process_monotonic"),
+    ] {
+        let row = observations.iter().find(|v| v["metric"] == name).unwrap();
+        assert_eq!(row["source"], basis);
+        assert!(row["milliseconds"].is_u64());
+    }
+    let usage = observations
+        .iter()
+        .find(|v| v["metric"] == "token_usage")
+        .unwrap();
+    assert_eq!(usage["tokens"]["prompt"], "7");
+    assert_eq!(usage["tokens"]["completion"], "1");
+    assert_eq!(usage["tokens"]["total"], "8");
+    assert!(usage["effect_id"].is_string());
     let request = responder.join().unwrap();
     assert_eq!(request["model"], "just-published");
     assert!(

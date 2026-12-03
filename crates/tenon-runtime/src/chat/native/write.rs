@@ -135,6 +135,7 @@ pub(crate) fn resume(
         return Err(ChatError::Denied("native write fence changed"));
     }
     let mut audit = Journal {
+        round_timing: None,
         assistant_message: saved.assistant,
         run: run.clone(),
         session: saved.session,

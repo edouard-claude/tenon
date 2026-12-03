@@ -1,0 +1,13 @@
+# Local run metrics
+
+Open **Run metrics (JSON)** in the run inspector, or call `GET /v1/runs/{id}/metrics` with an authenticated owner session or owner token. Tenon reads the existing run journal and verified inference receipts. It sends no telemetry to external services. Responses contain the run and session IDs. Each observation includes its journal sequence, generation and, for inference, effect ID. The response omits user inputs, model output, provider URLs, credentials, tool arguments and error messages.
+
+Each page visits up to 50 events by default. Set `limit` from 1 to 100. Follow the signed `next_cursor` while it is present and pass it back as `cursor`. The final page has a `resume_cursor` for subsequent polling. Even a page with no completed measurements advances past visited events. Cursors are scoped to the home credential and the selected run. Their state preserves the starting sequence and clock value for a phase spanning multiple pages.
+
+| Source | Measurements |
+| --- | --- |
+| `journal_wall_estimate` | `queue_wait`, `execution`, `approval_wait` and `reconciliation_lag` cover completed intervals in the queued, running, awaiting-approval and blocked-unknown run states. Each interval has a start and end sequence. `cancellation_latency` spans the first recorded cancellation request to the cancelled state, including waits during quarantine. Wall-clock adjustments affect these estimates. Missing or backwards timestamps produce a null duration. |
+| `process_monotonic` | Native MLX and OpenRouter measure each provider round with a monotonic clock. `first_text_delta` ends at the first nonempty decoded text callback. Tool-only rounds may have no text delta. `provider_round` ends when the adapter returns or its deadline expires. An interrupted future can have a first delta without a round duration. Historical receipts without measurements have no monotonic sample. |
+| `provider_receipt` | `token_usage` reports provider-returned prompt, completion and total token counts as decimal strings when available. Reserved tokens and the receipt’s unknown-usage flag remain separate. Missing provider usage produces a null token object. |
+
+Run-state intervals describe the whole run. A parallel workflow that continues executing another node has no run-wide approval-wait interval until the whole run enters that state. Provider timings describe individual requests, including later rounds. Summing them together with run execution intervals double-counts overlapping work. Local effect handlers, delegated providers and legacy receipts without provider counts do not acquire inferred usage.

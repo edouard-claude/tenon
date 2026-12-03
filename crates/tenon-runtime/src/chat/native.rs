@@ -258,7 +258,7 @@ impl Prepared {
         let usage=result.usage.as_ref().map(|u|json!({"prompt_tokens":u.prompt_tokens.to_string(),"completion_tokens":u.completion_tokens.to_string(),"total_tokens":u.total_tokens.to_string()}));
         let receipt=store.put_artifact(JSON,&serde_json::to_vec(&json!({"effect_id":audit.effect,"seal":audit.seal,
             "run_id":audit.run,"generation":audit.generation,"adapter_revision":self.adapter_revision,"result_ref":result_ref,
-            "disposition":"succeeded","finish":"tool_calls","usage":usage,"usage_unknown":usage.is_none(),
+            "provider_monotonic":audit.round_timing.take(),"disposition":"succeeded","finish":"tool_calls","usage":usage,"usage_unknown":usage.is_none(),
             "reserved_tokens":self.reservation,"observed_at":timestamp(SystemTime::now())}))?)?;
         let settled = audit.effect(
             Some("dispatching"),

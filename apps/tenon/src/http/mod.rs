@@ -33,6 +33,7 @@ mod browser_auth;
 mod contracts;
 mod management;
 mod mcp;
+mod metrics;
 mod operator;
 mod runs;
 mod scheduler;
@@ -395,6 +396,7 @@ fn router(api: Api, mcp: Router<Api>) -> Router {
         .merge(runs::router())
         .merge(operator::router())
         .merge(management::router())
+        .merge(metrics::routes())
         .merge(contracts::routes())
         .merge(workspaces::router())
         .merge(settings::routes())
