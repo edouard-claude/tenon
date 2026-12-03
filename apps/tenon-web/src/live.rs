@@ -1,3 +1,4 @@
+use crate::language::{current, text};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -78,23 +79,39 @@ impl Feed {
     async fn get(&self, path: &str) -> Result<Value> {
         let response = JsFuture::from(self.window.fetch_with_str(path))
             .await
-            .map_err(
-                |_| "Connexion interrompue. Actualisez pour charger le dernier état enregistré.",
-            )?
+            .map_err(|_| {
+                text(
+                    "The connection was interrupted. Reload to fetch the last saved state.",
+                    "Connexion interrompue. Actualisez pour charger le dernier état enregistré.",
+                )
+            })?
             .dyn_into::<Response>()
-            .map_err(|_| "Réponse illisible.")?;
+            .map_err(|_| text("Could not read the response.", "Réponse illisible."))?;
         if !response.ok() {
             return Err(format!(
-                "État indisponible (HTTP {}). Actualisez pour réessayer.",
-                response.status()
+                "{} (HTTP {}). {}",
+                text("State unavailable", "État indisponible"),
+                response.status(),
+                text("Reload to try again.", "Actualisez pour réessayer.")
             ));
         }
-        let value = JsFuture::from(response.text().map_err(|_| "État enregistré illisible.")?)
-            .await
-            .map_err(|_| "Chargement de l’état interrompu.")?
-            .as_string()
-            .ok_or("État enregistré invalide.")?;
-        serde_json::from_str(&value).map_err(|_| "État JSON invalide.".into())
+        let value = JsFuture::from(response.text().map_err(|_| {
+            text(
+                "Could not read the saved state.",
+                "État enregistré illisible.",
+            )
+        })?)
+        .await
+        .map_err(|_| {
+            text(
+                "Loading the saved state was interrupted.",
+                "Chargement de l’état interrompu.",
+            )
+        })?
+        .as_string()
+        .ok_or(text("Invalid saved state.", "État enregistré invalide."))?;
+        serde_json::from_str(&value)
+            .map_err(|_| text("Invalid JSON state.", "État JSON invalide.").into())
     }
     fn transcript(self: &Rc<Self>) {
         if self.element("live-answer").is_none() {
@@ -185,9 +202,9 @@ impl Feed {
             feed.text(
                 "approval-heading",
                 if write {
-                    "Appliquer cette modification ?"
+                    text("Apply this change?", "Appliquer cette modification ?")
                 } else {
-                    "Autoriser cette opération ?"
+                    text("Allow this operation?", "Autoriser cette opération ?")
                 },
             );
             feed.hidden("write-preview", !write);
@@ -201,7 +218,10 @@ impl Feed {
                 pending["input"]["path"].as_str().unwrap_or(""),
             );
             feed.text("write-diff", "");
-            feed.text("write-notice", "Vérification du fichier…");
+            feed.text(
+                "write-notice",
+                text("Checking the file…", "Vérification du fichier…"),
+            );
             let result = feed
                 .get(&format!("/runs/{}/review-diff/{seal}", feed.run))
                 .await;
@@ -213,7 +233,10 @@ impl Feed {
                 _ => {
                     feed.text(
                         "write-notice",
-                        "Aperçu indisponible. Actualisez la proposition.",
+                        text(
+                            "Preview unavailable. Reload the proposal.",
+                            "Aperçu indisponible. Actualisez la proposition.",
+                        ),
                     );
                     return;
                 }
@@ -340,9 +363,9 @@ impl Feed {
                     ),
                 )?;
                 link.set_text_content(Some(if check["correction"] == true {
-                    "Examiner la correction"
+                    text("Review the correction", "Examiner la correction")
                 } else {
-                    "Lancer les tests"
+                    text("Run tests", "Lancer les tests")
                 }));
                 review.set_text_content(None);
                 review.append_child(&link)?;
@@ -359,13 +382,13 @@ impl Feed {
             snapshot["report"].as_str(),
         ) && panel.get_attribute("data-report").as_deref() != Some(summary)
         {
-            let text = self.document.create_element("p")?;
-            text.set_text_content(Some(summary));
+            let paragraph = self.document.create_element("p")?;
+            paragraph.set_text_content(Some(summary));
             let proof = self.document.create_element("a")?;
             proof.set_attribute("href", &format!("/runs/{}/verification/evidence", self.run))?;
-            proof.set_text_content(Some("Consulter les preuves"));
+            proof.set_text_content(Some(text("View evidence", "Consulter les preuves")));
             panel.set_text_content(None);
-            panel.append_child(&text)?;
+            panel.append_child(&paragraph)?;
             panel.append_child(&proof)?;
             panel.set_attribute("data-report", summary)?;
         }
@@ -386,46 +409,62 @@ impl Feed {
         {
             first.remove();
         }
-        let details = self
-            .document
-            .create_element("details")
-            .map_err(|_| "Affichage de l’événement impossible.")?;
+        let details = self.document.create_element("details").map_err(|_| {
+            text(
+                "Could not display the event.",
+                "Affichage de l’événement impossible.",
+            )
+        })?;
         details.set_class_name("event");
-        let summary = self
-            .document
-            .create_element("summary")
-            .map_err(|_| "Affichage de l’événement impossible.")?;
+        let summary = self.document.create_element("summary").map_err(|_| {
+            text(
+                "Could not display the event.",
+                "Affichage de l’événement impossible.",
+            )
+        })?;
         summary.set_text_content(Some(&format!(
             "#{} {} {}",
             event.seq.get(),
             event.kind,
             event.at
         )));
-        let pre = self
-            .document
-            .create_element("pre")
-            .map_err(|_| "Affichage de l’événement impossible.")?;
-        pre.set_text_content(Some(
-            &serde_json::to_string_pretty(&event.data)
-                .map_err(|_| "Contenu de l’événement invalide.")?,
-        ));
-        details
-            .append_child(&summary)
-            .map_err(|_| "Affichage de l’événement impossible.")?;
-        details
-            .append_child(&pre)
-            .map_err(|_| "Affichage de l’événement impossible.")?;
-        list.append_child(&details)
-            .map_err(|_| "Affichage de l’événement impossible.")?;
+        let pre = self.document.create_element("pre").map_err(|_| {
+            text(
+                "Could not display the event.",
+                "Affichage de l’événement impossible.",
+            )
+        })?;
+        pre.set_text_content(Some(&serde_json::to_string_pretty(&event.data).map_err(
+            |_| text("Invalid event content.", "Contenu de l’événement invalide."),
+        )?));
+        details.append_child(&summary).map_err(|_| {
+            text(
+                "Could not display the event.",
+                "Affichage de l’événement impossible.",
+            )
+        })?;
+        details.append_child(&pre).map_err(|_| {
+            text(
+                "Could not display the event.",
+                "Affichage de l’événement impossible.",
+            )
+        })?;
+        list.append_child(&details).map_err(|_| {
+            text(
+                "Could not display the event.",
+                "Affichage de l’événement impossible.",
+            )
+        })?;
         Ok(())
     }
     fn event(self: &Rc<Self>, frame: MessageEvent) -> Result<()> {
-        let raw = frame
-            .data()
-            .as_string()
-            .ok_or("Données de l’événement invalides.")?;
+        let raw = frame.data().as_string().ok_or(text(
+            "Invalid event data.",
+            "Données de l’événement invalides.",
+        ))?;
         if frame.type_() == "message.preview" {
-            let preview: Preview = serde_json::from_str(&raw).map_err(|_| "Aperçu invalide.")?;
+            let preview: Preview = serde_json::from_str(&raw)
+                .map_err(|_| text("Invalid preview.", "Aperçu invalide."))?;
             if !self.closed.get()
                 && !self.final_seen.get()
                 && preview.generation.get() == self.generation.get()
@@ -435,28 +474,39 @@ impl Feed {
                 self.text(
                     "live-status",
                     if preview.truncated {
-                        "Limite d’affichage atteinte. En attente de la réponse complète."
+                        text(
+                            "Display limit reached. Waiting for the complete response.",
+                            "Limite d’affichage atteinte. En attente de la réponse complète.",
+                        )
                     } else {
-                        "Réponse en cours…"
+                        text("Response in progress…", "Réponse en cours…")
                     },
                 );
             }
             return Ok(());
         }
-        let event: Event =
-            serde_json::from_str(&raw).map_err(|_| "Événement du journal invalide.")?;
+        let event: Event = serde_json::from_str(&raw)
+            .map_err(|_| text("Invalid journal event.", "Événement du journal invalide."))?;
         let seq = event.seq.get();
         if event.run_id.as_str() != self.run
             || event.kind != frame.type_()
             || frame.last_event_id() != seq.to_string()
         {
-            return Err("L’identifiant du journal a changé. Actualisez la page.".into());
+            return Err(text(
+                "The journal identifier changed. Reload the page.",
+                "L’identifiant du journal a changé. Actualisez la page.",
+            )
+            .into());
         }
         if seq <= self.cursor.get() {
             return Ok(());
         }
         if self.cursor.get().checked_add(1) != Some(seq) {
-            return Err("Un événement manque dans le journal. Actualisez la page.".into());
+            return Err(text(
+                "The journal is missing an event. Reload the page.",
+                "Un événement manque dans le journal. Actualisez la page.",
+            )
+            .into());
         }
         self.cursor.set(seq);
         self.text("summary-seq", &seq.to_string());
@@ -482,14 +532,17 @@ impl Feed {
             self.hidden("approval", true);
         }
         if event.kind == "run.transition" {
-            let state = event
-                .data
-                .get("to")
-                .and_then(Value::as_str)
-                .ok_or("Transition d’exécution invalide.")?;
+            let state = event.data.get("to").and_then(Value::as_str).ok_or(text(
+                "Invalid run transition.",
+                "Transition d’exécution invalide.",
+            ))?;
             self.state.replace(state.into());
-            self.text("summary-state", state);
-            self.text("live-state", state);
+            for id in ["summary-state", "live-state"] {
+                if let Some(el) = self.element(id) {
+                    el.set_text_content(Some(current().run_state(state)));
+                    let _ = el.set_attribute("data-state", state);
+                }
+            }
             self.hidden(
                 "cancel-form",
                 !matches!(
@@ -504,7 +557,10 @@ impl Feed {
             }
             if matches!(state, "succeeded" | "failed" | "cancelled") {
                 self.close();
-                self.text("live-status", "État de l’exécution enregistré.");
+                self.text(
+                    "live-status",
+                    text("Run state saved.", "État de l’exécution enregistré."),
+                );
                 self.transcript();
             }
         }
@@ -516,17 +572,27 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
         return Ok(());
     }
     let attr = |name: &str| {
-        root.get_attribute(name)
-            .ok_or("Attributs du flux manquants.")
+        root.get_attribute(name).ok_or(text(
+            "Stream attributes are missing.",
+            "Attributs du flux manquants.",
+        ))
     };
     let run = attr("data-run")?;
     let session = attr("data-session")?;
-    let cursor = attr("data-seq")?
-        .parse()
-        .map_err(|_| "Position invalide dans le journal.")?;
+    let cursor = attr("data-seq")?.parse().map_err(|_| {
+        text(
+            "Invalid journal position.",
+            "Position invalide dans le journal.",
+        )
+    })?;
     // EventSource automatically sends Last-Event-ID on reconnect. Only durable frames carry one.
-    let source = EventSource::new(&format!("/v1/runs/{run}/events?after={cursor}"))
-        .map_err(|_| "Ouverture du journal impossible.")?;
+    let source =
+        EventSource::new(&format!("/v1/runs/{run}/events?after={cursor}")).map_err(|_| {
+            text(
+                "Could not open the journal.",
+                "Ouverture du journal impossible.",
+            )
+        })?;
     let feed = Rc::new(Feed {
         document,
         window,
@@ -537,7 +603,7 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
         generation: Cell::new(
             attr("data-generation")?
                 .parse()
-                .map_err(|_| "Génération invalide.")?,
+                .map_err(|_| text("Invalid generation.", "Génération invalide."))?,
         ),
         state: RefCell::new(attr("data-state")?),
         closed: Cell::new(false),
@@ -557,12 +623,23 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
     for kind in DURABLE.iter().copied().chain(["message.preview"]) {
         feed.source
             .add_event_listener_with_callback(kind, on_event.as_ref().unchecked_ref())
-            .map_err(|_| "Suivi du journal indisponible.")?;
+            .map_err(|_| {
+                text(
+                    "Journal updates are unavailable.",
+                    "Suivi du journal indisponible.",
+                )
+            })?;
     }
     on_event.forget();
     let f = feed.clone();
     let on_open = Closure::<dyn FnMut()>::new(move || {
-        f.text("live-status", "Connecté au journal d’exécution.")
+        f.text(
+            "live-status",
+            text(
+                "Connected to the run journal.",
+                "Connecté au journal d’exécution.",
+            ),
+        )
     });
     feed.source
         .set_onopen(Some(on_open.as_ref().unchecked_ref()));
@@ -575,13 +652,20 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
         if f.source.ready_state() == EventSource::CLOSED {
             f.text(
                 "live-status",
-                "Flux fermé. Actualisez pour vérifier l’état de la session et de l’exécution.",
+                text(
+                    "Stream closed. Reload to check the session and run state.",
+                    "Flux fermé. Actualisez pour vérifier l’état de la session et de l’exécution.",
+                ),
             );
         } else {
             f.text(
                 "live-status",
                 &format!(
-                    "Connexion interrompue. Reprise après l’événement {}.",
+                    "{} {}.",
+                    text(
+                        "Connection interrupted. Resuming after event",
+                        "Connexion interrompue. Reprise après l’événement"
+                    ),
                     f.cursor.get()
                 ),
             );

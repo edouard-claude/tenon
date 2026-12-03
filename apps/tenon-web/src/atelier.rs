@@ -1,5 +1,6 @@
 //! Progressive keyboard navigation over the server-rendered atelier.
 mod draft;
+use crate::language::text;
 
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -54,14 +55,9 @@ struct Atelier {
     empty: HtmlElement,
     original: RefCell<Option<Element>>,
     moved: RefCell<Option<Drawer>>,
-    french: bool,
 }
 impl Atelier {
     fn build(document: &Document, shell: Element) -> Result<Self> {
-        let french = document
-            .document_element()
-            .and_then(|e| e.get_attribute("lang"))
-            .is_some_and(|v| v.to_lowercase().starts_with("fr"));
         let dialog: HtmlDialogElement = make(document, "dialog")?;
         dialog.set_id("atelier-dialog");
         let header: Element = make(document, "div")?;
@@ -75,7 +71,7 @@ impl Atelier {
         close.set_class_name("atelier-dialog-close");
         close.set_attribute("type", "button")?;
         close.set_attribute("data-atelier-close", "")?;
-        close.set_text_content(Some(if french { "Fermer" } else { "Close" }));
+        close.set_text_content(Some(text("Close", "Fermer")));
         header.append_child(&close)?;
         let palette: HtmlElement = make(document, "div")?;
         palette.set_id("atelier-commands");
@@ -84,11 +80,10 @@ impl Atelier {
         search.set_id("atelier-command-filter");
         search.set_type("search");
         search.set_class_name("filter");
-        let search_name = if french {
-            "Rechercher une commande ou une session"
-        } else {
-            "Search commands and sessions"
-        };
+        let search_name = text(
+            "Search commands and sessions",
+            "Rechercher une commande ou une session",
+        );
         search.set_attribute("aria-label", search_name)?;
         search.set_attribute("aria-controls", "atelier-command-list")?;
         search.set_placeholder(search_name);
@@ -98,11 +93,7 @@ impl Atelier {
         palette.append_child(&list)?;
         let empty: HtmlElement = make(document, "p")?;
         empty.set_attribute("role", "status")?;
-        empty.set_text_content(Some(if french {
-            "Aucun résultat"
-        } else {
-            "No results"
-        }));
+        empty.set_text_content(Some(text("No results", "Aucun résultat")));
         palette.append_child(&empty)?;
         dialog.append_child(&palette)?;
         shell.append_child(&dialog)?;
@@ -116,7 +107,6 @@ impl Atelier {
             empty,
             original: RefCell::new(None),
             moved: RefCell::new(None),
-            french,
         })
     }
     fn restore_panel(&self) {
@@ -156,10 +146,8 @@ impl Atelier {
             let title = panel.get_attribute("aria-label").unwrap_or_else(|| {
                 if section == "navigation" {
                     "Navigation".into()
-                } else if self.french {
-                    "Exécution".into()
                 } else {
-                    "Execution".into()
+                    text("Execution", "Exécution").into()
                 }
             });
             let parent = panel.parent_node().ok_or(JsValue::NULL)?;
@@ -177,11 +165,7 @@ impl Atelier {
             self.populate()?;
             self.search.set_value("");
             self.filter();
-            if self.french {
-                "Commandes et sessions".into()
-            } else {
-                "Commands and sessions".into()
-            }
+            text("Commands and sessions", "Commandes et sessions").into()
         };
         if let Some(heading) = self.document.get_element_by_id("atelier-dialog-title") {
             heading.set_text_content(Some(&title));

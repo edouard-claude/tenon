@@ -1,4 +1,5 @@
 use super::{Edit, Layout, Position, coordinate, edited, parse, position};
+use crate::language::{self, invalid_workflow, json_error, text};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -14,10 +15,8 @@ use web_sys::{
 };
 
 type Result<T> = std::result::Result<T, String>;
-fn js_error(error: JsValue) -> String {
-    error.as_string().unwrap_or_else(|| {
-        "The browser could not complete the request. Reload to verify the saved revision.".into()
-    })
+fn js_error(_: JsValue) -> String {
+    text("The browser could not complete the request. Reload to verify the saved revision.","Le navigateur n’a pas pu terminer la requête. Actualisez la page pour vérifier la révision enregistrée.").into()
 }
 struct Published {
     layout: Layout,
@@ -43,7 +42,15 @@ impl Graph {
         self.document
             .get_element_by_id(id)
             .and_then(|e| e.dyn_into().ok())
-            .ok_or_else(|| format!("Missing editor control {id}."))
+            .ok_or_else(|| {
+                format!(
+                    "{} ({id}).",
+                    text(
+                        "Missing editor control",
+                        "Commande de l’éditeur introuvable"
+                    )
+                )
+            })
     }
     fn info(&self, message: &str) {
         if let Some(element) = self.document.get_element_by_id("graph-status") {
@@ -60,9 +67,12 @@ impl Graph {
         self.get("definition")
     }
     fn attr(&self, name: &str) -> Result<String> {
-        self.root
-            .get_attribute(name)
-            .ok_or_else(|| format!("Missing graph attribute {name}."))
+        self.root.get_attribute(name).ok_or_else(|| {
+            format!(
+                "{} ({name}).",
+                text("Missing graph attribute", "Attribut du graphe introuvable")
+            )
+        })
     }
     fn svg(&self, tag: &str, attrs: &[(&str, &str)]) -> Result<Element> {
         let el = self
@@ -141,8 +151,14 @@ impl Graph {
             )?;
             let title = self.svg("title", &[])?;
             title.set_text_content(Some(&format!(
-                "{} → {} on {:?}",
-                edge.from, edge.to, edge.on
+                "{} → {} ({})",
+                edge.from,
+                edge.to,
+                match edge.on {
+                    Condition::Success => text("on success", "en cas de succès"),
+                    Condition::Failure => text("on failure", "en cas d’échec"),
+                    Condition::Always => text("always", "toujours"),
+                }
             )));
             line.append_child(&title).map_err(js_error)?;
             svg.append_child(&line).map_err(js_error)?;
@@ -168,7 +184,12 @@ impl Graph {
             name.set_text_content(Some(&short));
             group.append_child(&name).map_err(js_error)?;
             let kind = self.svg("text", &[("x", "10"), ("y", "47"), ("class", "kind")])?;
-            kind.set_text_content(Some(&format!("{:?}", node.kind)));
+            kind.set_text_content(Some(match node.kind {
+                NodeKind::Agent => text("Agent", "Agent"),
+                NodeKind::Tool => text("Tool", "Outil"),
+                NodeKind::Gate => text("Approval gate", "Approbation"),
+                NodeKind::Verify => text("Verification", "Vérification"),
+            }));
             group.append_child(&kind).map_err(js_error)?;
             let title = self.svg("title", &[])?;
             title.set_text_content(Some(&format!("{}: {}", node.id, node.target)));
@@ -179,7 +200,7 @@ impl Graph {
     }
     fn render(&self, preferred: Option<&str>) -> Result<()> {
         let wf = parse(&self.source()?.value())?;
-        tenon_kernel::workflow::order(&wf).map_err(|e| e.to_string())?;
+        tenon_kernel::workflow::order(&wf).map_err(invalid_workflow)?;
         for id in ["graph-selected", "graph-from", "graph-to"] {
             let select: HtmlSelectElement = self.get(id)?;
             let old = select.value();
@@ -221,13 +242,13 @@ impl Graph {
         match response.status() {
             200 => Ok(response),
             409 | 412 => Err(
-                "The workflow or layout changed. Reload this page before saving positions.".into(),
+                text("The workflow or layout changed. Reload this page before saving positions.","Le workflow ou sa disposition a changé. Actualisez la page avant d’enregistrer les positions.").into(),
             ),
             401 | 403 => {
-                Err("The browser session expired. Sign in again to save positions.".into())
+                Err(text("The browser session expired. Sign in again to save positions.","La session a expiré. Reconnectez-vous pour enregistrer les positions.").into())
             }
-            422 => Err("Save the definition before positioning new nodes.".into()),
-            code => Err(format!("Layout request failed (HTTP {code}).")),
+            422 => Err(text("Save the definition before positioning new nodes.","Enregistrez la définition avant de positionner de nouveaux nœuds.").into()),
+            code => Err(format!("{} (HTTP {code}).",text("Layout request failed","Échec de la requête de mise en page"))),
         }
     }
     async fn snapshot(&self, response: Response) -> Result<Published> {
@@ -235,15 +256,25 @@ impl Graph {
             .headers()
             .get("ETag")
             .map_err(js_error)?
-            .ok_or("The layout response lacks its revision.")?;
-        let text = JsFuture::from(response.text().map_err(js_error)?)
+            .ok_or(text(
+                "The layout response lacks its revision.",
+                "La réponse ne contient pas la révision de la disposition.",
+            ))?;
+        let raw_layout = JsFuture::from(response.text().map_err(js_error)?)
             .await
             .map_err(js_error)?
             .as_string()
-            .ok_or("Invalid layout body.")?;
-        let layout: Layout = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            .ok_or(text(
+                "Invalid layout body.",
+                "Les données de disposition sont invalides.",
+            ))?;
+        let layout: Layout = serde_json::from_str(&raw_layout).map_err(json_error)?;
         if layout.workflow_revision != self.attr("data-revision")? {
-            return Err("The definition changed. Reload this page before saving positions.".into());
+            return Err(text(
+                "The definition changed. Reload this page before saving positions.",
+                "La définition a changé. Actualisez la page avant d’enregistrer les positions.",
+            )
+            .into());
         }
         Ok(Published { layout, etag })
     }
@@ -258,7 +289,10 @@ impl Graph {
             .borrow()
             .as_ref()
             .map(|p| (p.layout.clone(), p.etag.clone()))
-            .ok_or("Reload the editor to obtain the current layout revision.")?;
+            .ok_or(text(
+                "Reload the editor to obtain the current layout revision.",
+                "Actualisez l’éditeur pour charger la révision actuelle de la disposition.",
+            ))?;
         layout.positions.insert(id.clone(), pos);
         let options = RequestInit::new();
         options.set_method("PUT");
@@ -283,12 +317,12 @@ impl Graph {
         }
         options.set_headers_headers(&headers);
         options.set_body(&JsValue::from_str(
-            &serde_json::to_string(&layout).map_err(|e| e.to_string())?,
+            &serde_json::to_string(&layout).map_err(json_error)?,
         ));
         let response = self.request(&options).await?;
         *self.published.borrow_mut() = Some(self.snapshot(response).await?);
         self.render(Some(&id))?;
-        self.info("Position saved.");
+        self.info(text("Position saved.", "Position enregistrée."));
         Ok(())
     }
     fn edit(&self, action: &str) -> Result<()> {
@@ -301,7 +335,11 @@ impl Graph {
                     "tool" => NodeKind::Tool,
                     "gate" => NodeKind::Gate,
                     "verify" => NodeKind::Verify,
-                    _ => return Err("Select a node kind.".into()),
+                    _ => {
+                        return Err(
+                            text("Select a node kind.", "Sélectionnez un type de nœud.").into()
+                        );
+                    }
                 };
                 (
                     Edit::Add {
@@ -320,7 +358,13 @@ impl Graph {
                     "success" => Condition::Success,
                     "failure" => Condition::Failure,
                     "always" => Condition::Always,
-                    _ => return Err("Select an edge condition.".into()),
+                    _ => {
+                        return Err(text(
+                            "Select an edge condition.",
+                            "Sélectionnez une condition de liaison.",
+                        )
+                        .into());
+                    }
                 };
                 (
                     if action == "graph-connect" {
@@ -335,7 +379,10 @@ impl Graph {
         };
         source.set_value(&edited(&source.value(), op)?);
         self.render(selection.as_deref())?;
-        self.info("Definition edited. Save the definition to publish this revision.");
+        self.info(text(
+            "Definition edited. Save the definition to publish this revision.",
+            "Définition modifiée. Enregistrez-la pour publier cette révision.",
+        ));
         Ok(())
     }
     fn click(self: &Rc<Self>, event: Event) -> Result<()> {
@@ -358,14 +405,19 @@ impl Graph {
             }
             "graph-refresh" => {
                 self.render(None)?;
-                self.info("Graph updated from the definition JSON.");
+                self.info(text(
+                    "Graph updated from the definition JSON.",
+                    "Graphe actualisé à partir de la définition JSON.",
+                ));
                 Ok(())
             }
             action => self.edit(action),
         }
     }
     fn pointer(&self, event: Event) -> Result<()> {
-        let event: PointerEvent = event.dyn_into().map_err(|_| "Invalid pointer event.")?;
+        let event: PointerEvent = event
+            .dyn_into()
+            .map_err(|_| text("Invalid pointer event.", "Événement de pointeur invalide."))?;
         if !event.is_primary() || event.button() != 0 {
             return Ok(());
         }
@@ -379,7 +431,13 @@ impl Graph {
             else {
                 return Ok(());
             };
-            let scale = svg.get_screen_ctm().ok_or("Graph is not visible.")?.a();
+            let scale = svg
+                .get_screen_ctm()
+                .ok_or(text(
+                    "Graph is not visible.",
+                    "Le graphe n’est pas visible.",
+                ))?
+                .a();
             if scale <= 0.0 {
                 return Ok(());
             }
@@ -422,7 +480,10 @@ impl Graph {
                         .set_attribute("transform", &format!("translate({} {})", pos.x, pos.y))
                         .map_err(js_error)?;
                 }
-                self.info("Position changed. Save position to publish the layout.");
+                self.info(text(
+                    "Position changed. Save position to publish the layout.",
+                    "Position modifiée. Enregistrez-la pour publier la disposition.",
+                ));
             }
         }
         Ok(())
@@ -462,7 +523,10 @@ async fn init(graph: &Rc<Graph>) -> Result<()> {
         .get::<Element>("graph-controls")?
         .remove_attribute("hidden")
         .map_err(js_error)?;
-    graph.info("Select a node to inspect or move it.");
+    graph.info(text(
+        "Select a node to inspect or move it.",
+        "Sélectionnez un nœud pour l’inspecter ou le déplacer.",
+    ));
     Ok(())
 }
 fn link_session_selectors(document: &Document) {
@@ -522,6 +586,7 @@ pub fn start() {
     let Some(document) = window.document() else {
         return;
     };
+    language::initialize(&document);
     link_session_selectors(&document);
     if let Ok(Some(shell)) = document.query_selector("[data-atelier]") {
         crate::atelier::start(&document, shell);
@@ -542,7 +607,13 @@ pub fn start() {
     });
     spawn_local(async move {
         if let Err(error) = init(&graph).await {
-            graph.info(&format!("{error} The JSON editor is available below."));
+            graph.info(&format!(
+                "{error} {}",
+                text(
+                    "The JSON editor is available below.",
+                    "L’éditeur JSON est disponible ci-dessous."
+                )
+            ));
         }
     });
 }

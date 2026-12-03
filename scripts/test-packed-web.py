@@ -112,6 +112,10 @@ class Chromium(BrowserControls):
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
         self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
 
+    def language(self, preference):
+        self.call("Network.enable")
+        self.call("Network.setExtraHTTPHeaders", headers={"Accept-Language": preference})
+
     def block_wasm(self):
         self.call("Network.enable")
         self.call("Network.setBlockedURLs", urls=["*.wasm"])
@@ -159,6 +163,9 @@ class Firefox(BrowserControls):
 
     def key(self, key="Enter"):
         self.page.keyboard.press(key)
+
+    def language(self, preference):
+        self.context.set_extra_http_headers({"Accept-Language": preference})
 
     def block_wasm(self):
         self.without_wasm = True
@@ -274,6 +281,34 @@ def exercise_schedule(browser, origin, workspace, revision):
     browser.wait_for(f"!!document.querySelector('a[href={json.dumps(detail)}]')")
 
 
+def translated_graph(browser, editor):
+    # Both representations use the same browser, login cookie and immutable workflow.
+    for preference, lang, ready, refreshed, search, empty, gate in [
+        ("de-DE", "en", "Select a node to inspect or move it.", "Graph updated from the definition JSON.",
+         "Search commands and sessions", "No results", "Approval gate"),
+        ("fr-CA, en;q=0.7", "fr", "Sélectionnez un nœud pour l’inspecter ou le déplacer.", "Graphe actualisé à partir de la définition JSON.",
+         "Rechercher une commande ou une session", "Aucun résultat", "Approbation"),
+    ]:
+        browser.language(preference)
+        browser.navigate(editor)
+        browser.wait_for(f"document.documentElement.lang === '{lang}' && document.querySelector('#graph-status')?.textContent === {json.dumps(ready)}")
+        browser.activate("#graph-refresh")
+        browser.wait_for(f"document.querySelector('#graph-status').textContent === {json.dumps(refreshed)}")
+        browser.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}))")
+        browser.wait_for("document.querySelector('#atelier-dialog')?.open")
+        assert browser.evaluate("document.querySelector('#atelier-command-filter').getAttribute('aria-label')") == search
+        browser.evaluate("document.activeElement.value = 'unmatched-command-304398'; document.activeElement.dispatchEvent(new Event('input',{bubbles:true}))")
+        assert browser.evaluate("document.querySelector('#atelier-commands [role=status]').textContent") == empty
+        browser.activate("#atelier-dialog [data-atelier-close]")
+        browser.value("#graph-id", "translated_gate")
+        browser.value("#graph-kind", "gate")
+        browser.value("#graph-target", "Keep original user content")
+        browser.activate("#graph-add")
+        browser.wait_for(f"document.querySelector('g[data-node=translated_gate] .kind')?.textContent === {json.dumps(gate)}")
+        assert browser.evaluate("JSON.parse(document.querySelector('#definition').value).nodes.find(n=>n.id==='translated_gate').target") == "Keep original user content"
+    browser.language("en-US, fr;q=0.5")
+
+
 def atelier_keyboard(browser, origin, session, workspace):
     browser.wait_for("!!document.querySelector('[data-atelier-ready]')")
     browser.evaluate("document.querySelector('#input').focus()")
@@ -358,10 +393,15 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.navigate(origin + "/runs/" + run)
     browser.wait_for("document.querySelector('#live-status')?.textContent.includes('Réponse en cours')")
     assert request("/v1/runs/" + run)[0]["state"] == "running"
+    browser.language("en-GB, fr;q=0.5")
+    browser.navigate(origin + session + "?run=" + run)
+    browser.wait_for("document.documentElement.lang === 'en' && document.querySelector('#live-status')?.textContent.includes('Response in progress')")
+    assert browser.evaluate("document.querySelector('#live-user').textContent") == "Read <user> input"
+    browser.language("fr-FR")
     browser.navigate(origin + session + "?run=" + run)
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
     provider.finalize.set()
-    browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial> saved <output>' && document.querySelector('#live-state').textContent === 'succeeded'")
+    browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial> saved <output>' && document.querySelector('#live-state').dataset.state === 'succeeded'")
     assert browser.evaluate("document.querySelector('#live-user').textContent") == "Read <user> input"
     assert not browser.evaluate("!!document.querySelector('#live-answer output')")
     browser.wait_for("document.querySelector('#execution-state')?.dataset.state === 'succeeded'")
@@ -377,7 +417,7 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     assert json.loads(replay[-1]["data"])["data"]["to"] == "succeeded"
     # Reopen the finalized inspector, then exercise an explicit cancellation on a fresh run.
     browser.navigate(origin + "/runs/" + run)
-    browser.wait_for("document.querySelector('#summary-state')?.textContent==='succeeded'")
+    browser.wait_for("document.querySelector('#summary-state')?.dataset.state==='succeeded'")
     assert not browser.evaluate("!!document.querySelector('#cancel-form')")
     provider.finalize.clear()
     browser.navigate(origin + session)
@@ -387,7 +427,7 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
     cancelled = browser.evaluate("document.querySelector('#live-run').dataset.run")
     browser.activate("#cancel-form button")
-    browser.wait_for("location.pathname.startsWith('/runs/') && ['cancelling','blocked_unknown','cancelled'].includes(document.querySelector('#summary-state')?.textContent)")
+    browser.wait_for("location.pathname.startsWith('/runs/') && ['cancelling','blocked_unknown','cancelled'].includes(document.querySelector('#summary-state')?.dataset.state)")
     assert request("/v1/runs/" + cancelled)[0]["state"] in ("cancelling", "blocked_unknown", "cancelled")
     provider.finalize.set()
 
@@ -425,6 +465,7 @@ def exercise(binary, browser_factory, directory):
         browser = browser_factory(origin, directory / "profile")
         cleanup.callback(browser.close)
         browser.start()
+        browser.language("en-US")
         browser.navigate(origin)
         browser.wait_for("!!document.querySelector('#token')")
         code = subprocess.check_output([binary, "--home", home, "login-code", "--origin", origin], text=True).strip()
@@ -438,6 +479,7 @@ def exercise(binary, browser_factory, directory):
             browser.navigate(editor)
             browser.wait_for("document.querySelector('#graph-controls')?.hidden === false")
 
+        translated_graph(browser, editor)
         open_graph()
         resources = browser.evaluate("performance.getEntriesByType('resource').map(e=>e.name)")
         assert resources and all(url.startswith(origin + "/") for url in resources), resources
@@ -487,6 +529,7 @@ def exercise(binary, browser_factory, directory):
             req = urllib.request.Request(origin + "/v1/runs/" + run + "/events?after=0",
                                          headers={"Last-Event-ID": cursor, "Authorization": "Bearer " + token})
             return opener.open(req, timeout=5)
+        browser.language("fr-FR, en;q=0.8")
         chat_browser(browser, origin, provider, workspace, request, open_events)
 
         # Block the actual WASM request and check the progressively rendered form.

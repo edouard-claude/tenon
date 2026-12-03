@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod language;
+use language::{invalid_workflow, json_error, text};
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tenon_protocol::workflow::{Condition, Edge, Node, NodeKind, Workflow};
@@ -42,8 +45,8 @@ pub enum Edit {
     },
 }
 pub fn parse(source: &str) -> Result<Workflow, String> {
-    let raw = tenon_protocol::json::parse_strict(source.as_bytes()).map_err(|e| e.to_string())?;
-    serde_json::from_value(raw).map_err(|e| e.to_string())
+    let raw = tenon_protocol::json::parse_strict(source.as_bytes()).map_err(json_error)?;
+    serde_json::from_value(raw).map_err(json_error)
 }
 /// Work on a fresh copy so rejected edits never alter the editor's source.
 pub fn edited(source: &str, edit: Edit) -> Result<String, String> {
@@ -51,7 +54,11 @@ pub fn edited(source: &str, edit: Edit) -> Result<String, String> {
     match edit {
         Edit::Add { id, kind, target } => {
             if target.trim().is_empty() || target.chars().count() > 512 {
-                return Err("Enter a target containing 1 to 512 characters.".into());
+                return Err(text(
+                    "Enter a target containing 1 to 512 characters.",
+                    "Saisissez une cible de 1 à 512 caractères.",
+                )
+                .into());
             }
             wf.nodes.push(Node {
                 id,
@@ -65,10 +72,16 @@ pub fn edited(source: &str, edit: Edit) -> Result<String, String> {
         }
         Edit::Remove(id) => {
             if !wf.nodes.iter().any(|n| n.id == id) {
-                return Err("Select an existing node.".into());
+                return Err(
+                    text("Select an existing node.", "Sélectionnez un nœud existant.").into(),
+                );
             }
             if wf.nodes.len() == 1 {
-                return Err("A workflow must contain at least one node.".into());
+                return Err(text(
+                    "A workflow must contain at least one node.",
+                    "Un workflow doit contenir au moins un nœud.",
+                )
+                .into());
             }
             wf.nodes.retain(|n| n.id != id);
             wf.edges.retain(|e| e.from != id && e.to != id);
@@ -79,18 +92,28 @@ pub fn edited(source: &str, edit: Edit) -> Result<String, String> {
             wf.edges
                 .retain(|e| !(e.from == from && e.to == to && e.on == on));
             if count == wf.edges.len() {
-                return Err("That connection does not exist.".into());
+                return Err(text(
+                    "That connection does not exist.",
+                    "Cette liaison n’existe pas.",
+                )
+                .into());
             }
         }
     }
-    tenon_kernel::workflow::order(&wf).map_err(|e| e.to_string())?;
-    serde_json::to_string_pretty(&wf).map_err(|e| e.to_string())
+    tenon_kernel::workflow::order(&wf).map_err(invalid_workflow)?;
+    serde_json::to_string_pretty(&wf).map_err(json_error)
 }
 pub fn coordinate(raw: &str) -> Result<i32, String> {
     raw.parse::<i32>()
         .ok()
         .filter(|v| (-100_000..=100_000).contains(v))
-        .ok_or_else(|| "Enter an integer position between -100000 and 100000.".into())
+        .ok_or_else(|| {
+            text(
+                "Enter an integer position between -100000 and 100000.",
+                "Saisissez une position entière comprise entre -100000 et 100000.",
+            )
+            .into()
+        })
 }
 pub fn position(layout: &Layout, id: &str, index: usize) -> Position {
     layout.positions.get(id).copied().unwrap_or(Position {
