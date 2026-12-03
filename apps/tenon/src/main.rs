@@ -10,6 +10,7 @@ mod schedules;
 mod workflows;
 use workflows::WorkflowCommand;
 
+mod runs;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -23,6 +24,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Admit a pending run for an existing managed session.
+    Run(runs::RunArgs),
+    /// Request durable cancellation of a run.
+    Cancel(runs::ControlArgs),
+    /// Recheck an interrupted run and requeue it at the same generation.
+    Resume(runs::ControlArgs),
+    /// Serve the explicitly enabled MCP tools on stdio.
+    Mcp {
+        #[command(subcommand)]
+        command: runs::McpCommand,
+    },
+
     /// Register and inspect local workspace roots.
     Workspace {
         #[command(subcommand)]
@@ -126,6 +139,15 @@ enum WorkspaceCommand {
 
 #[derive(Subcommand)]
 enum SessionCommand {
+    /// Create an empty managed session bound to a registered workspace.
+    Create {
+        #[arg(long)]
+        workspace: tenon_core::WorkspaceId,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
     /// Export the public transcript and frozen lineage as versioned JSON.
     Export {
         id: tenon_core::SessionId,
@@ -188,6 +210,11 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Run(args) => runs::start(&mut open()?, revision.as_ref(), args)?,
+        Command::Cancel(args) => runs::control(&mut open()?, revision.as_ref(), args, false)?,
+        Command::Resume(args) => runs::control(&mut open()?, revision.as_ref(), args, true)?,
+        Command::Mcp { command } => runs::mcp(&mut open()?, revision.as_ref(), command)?,
+
         Command::Workspace { command } => {
             let mut store = open()?;
             let error = |e: tenon_store::Error| (4, e.to_string());
@@ -272,8 +299,19 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             print_json(&fork)?;
         }
         Command::Sessions { command } => {
-            let store = open()?;
+            let mut store = open()?;
             match command {
+                SessionCommand::Create {
+                    workspace,
+                    title,
+                    idempotency_key,
+                } => runs::create(
+                    &mut store,
+                    revision.as_ref(),
+                    workspace,
+                    title,
+                    idempotency_key,
+                )?,
                 SessionCommand::List { after, limit } => print_json(
                     &store
                         .list_chat_sessions(after.as_ref(), limit)
@@ -316,7 +354,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
-        Command::Serve { bind } => http::serve(&home, bind, revision.as_ref().map(|r| r.config()))?,
+        Command::Serve { bind } => http::serve(&home, bind, revision)?,
         Command::Init => {
             open()?;
         }

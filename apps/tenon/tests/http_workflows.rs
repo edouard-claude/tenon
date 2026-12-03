@@ -32,7 +32,9 @@ struct Reply {
 }
 impl Server {
     fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::start_with(tempfile::tempdir().unwrap())
+    }
+    fn start_with(dir: tempfile::TempDir) -> Self {
         let config = dir.path().join("server.toml");
         std::fs::write(
             &config,
@@ -135,8 +137,15 @@ impl Server {
         reader.read_exact(&mut body).unwrap();
         Reply {
             status,
-            headers,
-            body: serde_json::from_slice(&body).unwrap(),
+            headers: headers.clone(),
+            body: if headers
+                .get("content-type")
+                .is_some_and(|t| t.starts_with("application/json"))
+            {
+                serde_json::from_slice(&body).unwrap()
+            } else {
+                Value::String(String::from_utf8(body).unwrap())
+            },
         }
     }
     fn get(&self, path: &str) -> Reply {
@@ -384,4 +393,331 @@ fn fails_startup_for_external_bind_or_missing_credential() {
             .unwrap();
         assert_eq!(result.status.code(), Some(2));
     }
+}
+
+fn hidden<'a>(page: &'a Reply, name: &str) -> &'a str {
+    page.body
+        .as_str()
+        .unwrap()
+        .split_once(&format!("name=\"{name}\" value=\""))
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+}
+
+impl Server {
+    fn browse(&self, method: &str, path: &str, cookie: &str, values: &[(&str, &str)]) -> Reply {
+        let host = self.addr.to_string();
+        let origin = format!("http://{host}");
+        let mut headers = vec![("Origin", origin.as_str())];
+        if !cookie.is_empty() {
+            headers.push(("Cookie", cookie));
+        }
+        if method == "POST" {
+            headers.push(("Content-Type", "application/x-www-form-urlencoded"));
+        }
+        self.raw(
+            method,
+            path,
+            &host,
+            &headers,
+            serde_urlencoded::to_string(values).unwrap().as_bytes(),
+        )
+    }
+    fn browser_session(&self) -> String {
+        let login = self.browse("GET", "/login", "", &[]);
+        assert_eq!(login.status, 200);
+        assert_eq!(login.headers["cache-control"], "no-store");
+        let pending = login.headers["set-cookie"].split(';').next().unwrap();
+        let reply = self.browse(
+            "POST",
+            "/login",
+            pending,
+            &[
+                ("csrf", hidden(&login, "csrf")),
+                ("token", CREDENTIAL.strip_prefix("Bearer ").unwrap()),
+            ],
+        );
+        assert_eq!(reply.status, 303, "{:?}", reply.body);
+        assert_eq!(reply.headers["location"], "/sessions");
+        let set = &reply.headers["set-cookie"];
+        assert!(
+            set.contains("HttpOnly")
+                && set.contains("SameSite=Strict")
+                && set.contains("Max-Age=3600")
+        );
+        set.split(';').next().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn browser_auth_csrf_edits_conflict_and_logout() {
+    let server = Server::start();
+    let host = server.addr.to_string();
+    assert_eq!(
+        server.browse("GET", "/sessions", "", &[]).headers["location"],
+        "/login"
+    );
+    assert_eq!(
+        server
+            .raw("GET", "/login", "outside.invalid", &[], &[])
+            .status,
+        403
+    );
+    let login = server.browse("GET", "/login", "", &[]);
+    let pending = login.headers["set-cookie"].split(';').next().unwrap();
+    let login_values = [
+        ("csrf", hidden(&login, "csrf")),
+        ("token", CREDENTIAL.strip_prefix("Bearer ").unwrap()),
+    ];
+    assert_eq!(
+        server.browse("POST", "/login", "", &login_values).status,
+        403
+    );
+    assert_eq!(
+        server
+            .browse(
+                "POST",
+                "/login",
+                pending,
+                &[("csrf", hidden(&login, "csrf")), ("token", "wrong")]
+            )
+            .status,
+        401
+    );
+    assert_eq!(
+        server
+            .browse("POST", "/login", pending, &login_values)
+            .status,
+        403
+    );
+    let cookie = server.browser_session();
+    let imports = "/workflows/-/import";
+    let form = server.browse("GET", imports, &cookie, &[]);
+    let markup = form.body.as_str().unwrap();
+    let css_url = markup
+        .split_once("rel=\"stylesheet\" href=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let css = server.browse("GET", css_url, "", &[]);
+    assert!(css.headers["cache-control"].contains("immutable"));
+    assert!(css.headers["content-type"].starts_with("text/css"));
+    assert!(form.headers["content-security-policy"].contains("form-action 'self'"));
+    assert!(markup.contains("Skip to content"));
+    let raw = serde_json::to_string(&definition("review")).unwrap();
+    let origin = format!("http://{host}");
+    let upload = format!(
+        "--multipart\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{}\r\n--multipart\r\nContent-Disposition: form-data; name=\"document\"; filename=\"review.json\"\r\nContent-Type: application/json\r\n\r\n{raw}\r\n--multipart--\r\n",
+        hidden(&form, "csrf")
+    );
+    let preview = server.raw(
+        "POST",
+        "/workflows/-/upload",
+        &host,
+        &[
+            ("Cookie", &cookie),
+            ("Origin", &origin),
+            ("Content-Type", "multipart/form-data; boundary=multipart"),
+        ],
+        upload.as_bytes(),
+    );
+    assert_eq!(preview.status, 200, "{:?}", preview.body);
+    assert!(preview.body.as_str().unwrap().contains("value=\"review\""));
+    assert_eq!(server.get(WF).status, 404);
+    let mut fields = vec![
+        ("name", "review"),
+        ("definition", raw.as_str()),
+        ("revision", ""),
+        ("key", hidden(&form, "key")),
+    ];
+    assert_eq!(server.browse("POST", imports, &cookie, &fields).status, 403);
+    fields.push(("csrf", hidden(&form, "csrf")));
+    let body = serde_urlencoded::to_string(&fields).unwrap();
+    assert_eq!(
+        server
+            .raw(
+                "POST",
+                imports,
+                &host,
+                &[
+                    ("Cookie", &cookie),
+                    ("Content-Type", "application/x-www-form-urlencoded")
+                ],
+                body.as_bytes()
+            )
+            .status,
+        403
+    );
+    assert_eq!(
+        server
+            .raw(
+                "POST",
+                imports,
+                &host,
+                &[("Cookie", &cookie), ("Origin", "http://untrusted.invalid")],
+                body.as_bytes()
+            )
+            .status,
+        403
+    );
+    assert_eq!(server.browse("POST", imports, &cookie, &fields).status, 303);
+    assert_eq!(server.browse("POST", imports, &cookie, &fields).status, 303);
+    let edit = server.browse("GET", "/workflows/review", &cookie, &[]);
+    assert_eq!(edit.status, 200);
+    let api = server.get(WF);
+    assert_eq!(
+        hidden(&edit, "revision"),
+        api.body["revision"].as_str().unwrap()
+    );
+    assert_eq!(
+        server
+            .browse("GET", "/workflows/review/export", &cookie, &[])
+            .body,
+        api.body["definition"]
+    );
+    let mut changed = definition("review");
+    changed["max_parallel"] = json!(2);
+    assert_eq!(
+        server
+            .put(WF, ("If-Match", &api.headers["etag"]), KEY_C, &changed)
+            .status,
+        200
+    );
+    let fields = [
+        ("name", "review"),
+        ("definition", &raw),
+        ("revision", hidden(&edit, "revision")),
+        ("key", hidden(&edit, "key")),
+        ("csrf", hidden(&edit, "csrf")),
+    ];
+    let conflict = server.browse("POST", "/workflows/review", &cookie, &fields);
+    assert_eq!(conflict.status, 412);
+    assert!(conflict.body.as_str().unwrap().contains("newer revision"));
+    let origin = format!("http://{host}");
+    assert_eq!(
+        server
+            .raw(
+                "GET",
+                WF,
+                &host,
+                &[("Cookie", &cookie), ("Authorization", CREDENTIAL)],
+                &[]
+            )
+            .status,
+        400
+    );
+    assert_eq!(
+        server
+            .raw(
+                "PUT",
+                WF,
+                &host,
+                &[("Cookie", &cookie), ("Origin", &origin)],
+                raw.as_bytes()
+            )
+            .status,
+        403
+    );
+    let current = server.get(WF);
+    let put_headers = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", &origin),
+        ("X-CSRF-Token", hidden(&edit, "csrf")),
+        ("If-Match", &current.headers["etag"]),
+        ("Idempotency-Key", KEY_B),
+        ("Content-Type", "application/json"),
+    ];
+    assert_eq!(
+        server
+            .raw("PUT", WF, &host, &put_headers, raw.as_bytes())
+            .status,
+        200
+    );
+    assert_eq!(server.browse("POST", "/logout", &cookie, &[]).status, 403);
+    assert_eq!(
+        server
+            .browse(
+                "POST",
+                "/logout",
+                &cookie,
+                &[("csrf", hidden(&edit, "csrf"))]
+            )
+            .status,
+        303
+    );
+    assert_eq!(server.browse("GET", WF, &cookie, &[]).status, 401);
+}
+
+#[test]
+fn browser_transcript_and_run_inspection_show_durable_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = dir.path().join("chat.toml");
+    std::fs::write(&config,format!("version=1\n[models.local]\nkind='mlx'\nmodel='fixture'\nendpoint='http://{}/v1'\n[agents.reader]\nmodel='local'\ninstructions='Read.'\n[agents.reader.limits]\nwall_seconds=10\nmax_tokens=4096\nmax_turns=1",listener.local_addr().unwrap())).unwrap();
+    let responder = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut stream = BufReader::new(&mut sock);
+        let mut size = 0;
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = value.trim().parse().unwrap();
+            }
+        }
+        let mut request = vec![0; size];
+        stream.read_exact(&mut request).unwrap();
+        let content = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"<b>assistant text</b>\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}\n\ndata: [DONE]\n\n";
+        write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",content.len(),content).unwrap();
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .arg("--home")
+        .arg(dir.path())
+        .arg("--config")
+        .arg(config)
+        .args([
+            "chat",
+            "--agent",
+            "reader",
+            "--json",
+            "<script>transcript input</script>",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    responder.join().unwrap();
+    let ids: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let session = ids["session"].as_str().unwrap();
+    let run = ids["run"].as_str().unwrap();
+    let server = Server::start_with(dir);
+    let cookie = server.browser_session();
+    assert!(
+        server
+            .browse("GET", "/sessions", &cookie, &[])
+            .body
+            .as_str()
+            .unwrap()
+            .contains(session)
+    );
+    let history = server.browse("GET", &format!("/sessions/{session}"), &cookie, &[]);
+    let text = history.body.as_str().unwrap();
+    assert!(
+        text.contains("transcript input") && text.contains("assistant text") && text.contains(run)
+    );
+    assert!(!text.contains("<script>") && !text.contains("<b>"));
+    let inspect = server.browse("GET", &format!("/runs/{run}"), &cookie, &[]);
+    let html = inspect.body.as_str().unwrap();
+    assert!(html.contains("succeeded") && html.contains("run.transition"));
 }

@@ -5,9 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tenon-plugin = { path="../../crates/tenon-plugin" }
 rustix = { version="1", features=["fs"] }
-axum = { version = "0.8", default-features = false, features = ["json", "query", "http1", "tokio"] }
+tenon-mcp = { path = "../../crates/tenon-mcp" }
+askama = "0.14"
+getrandom = "0.3"
+serde_urlencoded = "0.7"
+axum = { version = "0.8", default-features = false, features = ["json", "query", "multipart", "http1", "tokio"] }
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"
@@ -16,7 +21,7 @@ ulid = "1"
 hyper = { version = "1", features = ["server","http1"] }
 hyper-util = { version = "0.1", features = ["tokio","service"] }
 http-body-util = "0.1"
-tokio = { version = "1", features = ["rt", "net", "time", "macros", "signal", "sync"] }
+tokio = { version = "1", features = ["rt", "net", "time", "io-std", "io-util", "macros", "signal", "sync"] }
 tenon-runtime = { path = "../../crates/tenon-runtime" }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json.workspace = true
@@ -29,3 +34,4 @@ tenon-protocol.workspace = true
 [dev-dependencies]
 tempfile = "3"
 rusqlite = { version = "0.38", features = ["bundled"] }
+tenon-sdk = { path = "../../crates/tenon-sdk" }

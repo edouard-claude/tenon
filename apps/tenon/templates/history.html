@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block content %}<p class="identifier"><code>{{ id }}</code></p>
+{% for turn in turns %}<article class="card"><h2>Turn {{ loop.index }}</h2><div class="meta"><span>{{ turn.agent }}</span><a href="/runs/{{ turn.run }}">Inspect run</a></div>
+<h3>You</h3><pre class="message">{{ turn.user }}</pre>
+{% match turn.assistant %}{% when Some with (reply) %}<h3>Assistant</h3><pre class="message">{{ reply }}</pre>{% when None %}<p>No assistant message recorded.</p>{% endmatch %}
+</article>{% endfor %}{% endblock %}

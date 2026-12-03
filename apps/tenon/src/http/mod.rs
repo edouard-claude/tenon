@@ -19,9 +19,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use subtle::ConstantTimeEq;
+
 use tenon_core::PrincipalId;
-use tenon_runtime::config::Config;
+use tenon_runtime::config::ConfigRevision;
 use tenon_store::Store;
 use tokio::{
     net::TcpListener,
@@ -29,6 +29,9 @@ use tokio::{
     task::JoinSet,
 };
 
+mod browser_auth;
+mod runs;
+mod web;
 mod workflows;
 
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
@@ -39,12 +42,16 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 struct Api(Arc<ServerState>);
 struct ServerState {
     store: Mutex<Store>,
+    port: u16,
+    sessions: Mutex<browser_auth::Sessions>,
     principal: PrincipalId,
     token_hash: [u8; 32],
     authority: String,
     localhost: String,
     body_limit: usize,
     db_slots: Arc<Semaphore>,
+    stream_slots: Arc<Semaphore>,
+    config: Option<Arc<ConfigRevision>>,
 }
 
 struct ApiError(StatusCode, &'static str, &'static str);
@@ -57,7 +64,10 @@ impl IntoResponse for ApiError {
                 HeaderValue::from_static("Bearer realm=\"tenon\""),
             );
         }
-        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+        if matches!(
+            self.0,
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS
+        ) {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
@@ -83,7 +93,7 @@ fn unauthenticated() -> ApiError {
     ApiError(
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
-        "A valid bearer credential is required",
+        "Authentication is required",
     )
 }
 fn denied() -> ApiError {
@@ -108,7 +118,7 @@ fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Result<Option<&'a st
 }
 
 impl Api {
-    fn authorize(&self, request: &Request) -> Result<(), ApiError> {
+    fn check_origin(&self, request: &Request) -> Result<(), ApiError> {
         let headers = request.headers();
         let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
         if !host.eq_ignore_ascii_case(&self.0.authority)
@@ -128,24 +138,6 @@ impl Api {
             .is_some_and(|origin| !origin.eq_ignore_ascii_case(&format!("http://{host}")))
         {
             return Err(denied());
-        }
-        let auth = single(headers, &header::AUTHORIZATION)?;
-        if headers.contains_key(header::COOKIE) {
-            return Err(if auth.is_some() {
-                invalid()
-            } else {
-                unauthenticated()
-            });
-        }
-        let (scheme, token) = auth
-            .and_then(|value| value.split_once(' '))
-            .ok_or_else(unauthenticated)?;
-        if !scheme.eq_ignore_ascii_case("Bearer") || token.len() > 512 {
-            return Err(unauthenticated());
-        }
-        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        if !bool::from(digest.ct_eq(&self.0.token_hash)) {
-            return Err(unauthenticated());
         }
         Ok(())
     }
@@ -170,10 +162,13 @@ impl Api {
     }
 }
 
-async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
-    let mut response = match api.authorize(&req) {
+async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
+    let api_path = req.uri().path().starts_with("/v1/");
+    let asset = req.uri().path() == web::css_path();
+    let mut response = match api.authenticate(&mut req) {
         Err(error) => error.into_response(),
-        Ok(()) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(Some(redirect)) => redirect,
+        Ok(None) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
             Ok(response) => response,
             Err(_) => ApiError(
                 StatusCode::REQUEST_TIMEOUT,
@@ -184,7 +179,8 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
         },
     };
     // Axum path decoding and extractor failures can precede the handler.
-    if response.status().is_client_error()
+    if api_path
+        && response.status().is_client_error()
         && !response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -201,8 +197,20 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
             response.headers_mut().insert(header::ALLOW, allow);
         }
     }
+    let immutable = asset && response.status().is_success();
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        }),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -210,7 +218,7 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+        HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
     );
     response
 }
@@ -218,8 +226,10 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
 pub(super) fn serve(
     home: &Path,
     bind: Option<SocketAddr>,
-    config: Option<&Config>,
+    revision: Option<ConfigRevision>,
 ) -> Result<(), (u8, String)> {
+    let revision = revision.map(Arc::new);
+    let config = revision.as_ref().map(|r| r.config());
     let server = config.map(|c| &c.server);
     if server.is_some_and(|s| {
         s.mode.as_deref() == Some("self_hosted") || s.tls_cert.is_some() || s.tls_key_ref.is_some()
@@ -281,18 +291,30 @@ pub(super) fn serve(
                 "public_origin must correspond to the loopback listener".into(),
             ));
         }
-        let store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+        let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+        store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         let api = Api(Arc::new(ServerState {
             store: Mutex::new(store),
+            port: bound.port(),
+            sessions: Mutex::default(),
             principal,
             token_hash,
             authority,
             localhost,
             body_limit,
             db_slots: Arc::new(Semaphore::new(8)),
+            stream_slots: Arc::new(Semaphore::new(
+                config
+                    .and_then(|c| c.limits.max_streams)
+                    .unwrap_or(8)
+                    .clamp(1, 24) as usize,
+            )),
+            config: revision.clone(),
         }));
         let app = Router::new()
+            .merge(web::routes())
+            .merge(runs::router())
             .route("/v1/workflows", get(workflows::list))
             .route(
                 "/v1/workflows/{name}",
@@ -346,4 +368,61 @@ async fn listen(listener: TcpListener, app: Router) -> std::io::Result<()> {
     let _ = shutdown.send(true);
     while tasks.join_next().await.is_some() {}
     Ok(())
+}
+
+async fn json_mutation(
+    request: Request,
+    limit: usize,
+) -> Result<(String, axum::body::Bytes), ApiError> {
+    use axum::body::to_bytes;
+    use std::error::Error;
+    let key = single(
+        request.headers(),
+        &HeaderName::from_static("idempotency-key"),
+    )?
+    .ok_or_else(invalid)?;
+    if !(22..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
+        return Err(invalid());
+    }
+    let key = key.to_owned();
+    let ty = single(request.headers(), &header::CONTENT_TYPE)?.unwrap_or("");
+    if !ty
+        .split(';')
+        .next()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content_type",
+            "Use application/json",
+        ));
+    }
+
+    if single(request.headers(), &header::CONTENT_LENGTH)?
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "Request body exceeds the configured limit",
+        ));
+    }
+    let bytes = to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|error| {
+            if error
+                .source()
+                .is_some_and(|e| e.is::<http_body_util::LengthLimitError>())
+            {
+                ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "too_large",
+                    "Request body exceeds the configured limit",
+                )
+            } else {
+                invalid()
+            }
+        })?;
+    Ok((key, bytes))
 }

@@ -65,8 +65,10 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
         tx.execute_batch(include_str!("lineage.sql"))?;
         tx.execute_batch(include_str!("idempotency.sql"))?;
     }
-    tx.execute_batch(include_str!("runs.sql"))?;
-    tx.execute_batch(include_str!("plugins.sql"))?;
+    if version < 7 {
+        tx.execute_batch(include_str!("runs.sql"))?;
+        tx.execute_batch(include_str!("plugins.sql"))?;
+    }
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())

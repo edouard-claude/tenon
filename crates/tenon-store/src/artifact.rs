@@ -153,30 +153,10 @@ impl crate::Store {
     /// Publish a bounded immutable blob and register its digest and content type atomically.
     /// Repeating an identical publication returns the existing item.
     pub fn put_artifact(&mut self, content_type: &str, bytes: &[u8]) -> Result<Artifact, Error> {
-        if bytes.len() > MAX_ARTIFACT_BYTES || content_type.len() > 255 {
-            return Err(Error::InvalidArtifact);
-        }
-        let item = Artifact {
-            digest: hash(bytes),
-            size: bytes.len() as u32,
-            content_type: content_type.to_owned(),
-        };
-        item.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(existing) = lookup(&tx, &item.digest)? {
-            if existing != item {
-                return Err(Error::ArtifactConflict(item.digest));
-            }
-            self.blobs.read(&item)?;
-        } else {
-            self.blobs.install(&item, bytes)?;
-            tx.execute(
-                "INSERT INTO artifacts(digest,size,content_type) VALUES (?1,?2,?3)",
-                params![item.digest, item.size, item.content_type],
-            )?;
-        }
+        let item = put(&tx, &self.blobs, content_type, bytes)?;
         tx.commit()?;
         Ok(item)
     }
@@ -218,4 +198,34 @@ pub(crate) fn inventory(
         visit(item)?;
     }
     Ok(())
+}
+
+pub(crate) fn put(
+    tx: &rusqlite::Transaction,
+    blobs: &Blobs,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<Artifact, Error> {
+    if bytes.len() > MAX_ARTIFACT_BYTES || content_type.len() > 255 {
+        return Err(Error::InvalidArtifact);
+    }
+    let item = Artifact {
+        digest: hash(bytes),
+        size: bytes.len() as u32,
+        content_type: content_type.to_owned(),
+    };
+    item.validate()?;
+    if let Some(existing) = lookup(tx, &item.digest)? {
+        if existing != item {
+            return Err(Error::ArtifactConflict(item.digest));
+        }
+        blobs.read(&item)?;
+    } else {
+        blobs.install(&item, bytes)?;
+        tx.execute(
+            "INSERT INTO artifacts(digest,size,content_type) VALUES (?1,?2,?3)",
+            params![item.digest, item.size, item.content_type],
+        )?;
+    }
+    Ok(item)
 }
