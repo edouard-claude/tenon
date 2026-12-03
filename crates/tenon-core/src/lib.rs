@@ -15,7 +15,7 @@ impl fmt::Display for InvalidId {
 impl std::error::Error for InvalidId {}
 
 macro_rules! identifier {
-    ($name:ident, $prefix:literal) => {
+    ($name:ident, $prefix:literal $(, $alias:literal)*) => {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
@@ -30,7 +30,7 @@ macro_rules! identifier {
             type Err = InvalidId;
 
             fn from_str(value: &str) -> Result<Self, Self::Err> {
-                let suffix = value.strip_prefix($prefix).ok_or(InvalidId)?;
+                let suffix = value.strip_prefix($prefix)$(.or_else(|| value.strip_prefix($alias)))*.ok_or(InvalidId)?;
                 if suffix.len() == 26
                     && matches!(suffix.as_bytes()[0], b'0'..=b'7')
                     && suffix
@@ -62,7 +62,7 @@ macro_rules! identifier {
 
 identifier!(RunId, "run_");
 identifier!(SessionId, "ses_");
-identifier!(EffectId, "eff_");
+identifier!(EffectId, "fx_", "eff_");
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

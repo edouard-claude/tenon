@@ -27,6 +27,8 @@ pub struct Event {
     pub seq: Counter,
     pub generation: Counter,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection_delta_ref: Option<String>,
     pub at: String,
     pub data: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,3 +48,5 @@ pub struct RunTransition {
 }
 
 pub mod workflow;
+
+pub mod record;

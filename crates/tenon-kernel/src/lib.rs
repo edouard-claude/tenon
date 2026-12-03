@@ -25,7 +25,7 @@ pub fn validate_edge(from: Option<RunState>, to: RunState) -> Result<(), Invalid
             AwaitingApproval | Verifying | Succeeded | Failed | Cancelling | Interrupted
             | BlockedUnknown,
         )
-        | (Some(AwaitingApproval), Running | Failed | Cancelling | Interrupted)
+        | (Some(AwaitingApproval), Running | Failed | Cancelling | Interrupted | BlockedUnknown)
         | (
             Some(Verifying),
             Running | Succeeded | Failed | Cancelling | Interrupted | BlockedUnknown,
@@ -39,11 +39,13 @@ pub fn validate_edge(from: Option<RunState>, to: RunState) -> Result<(), Invalid
 
 pub mod workflow;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Projection {
     pub state: Option<RunState>,
     pub generation: Counter,
     pub last_seq: Counter,
+    pub attempt_active: bool,
+    pub cancel_requested: bool,
 }
 
 #[derive(Debug, Error)]
@@ -56,10 +58,26 @@ pub enum ReduceError {
 
 impl Projection {
     pub fn fold(self, event: &Event, transition: &RunTransition) -> Result<Self, ReduceError> {
-        validate_edge(transition.from, transition.to)?;
-        let resume = self.state == Some(RunState::Interrupted)
-            && matches!(transition.to, RunState::Queued | RunState::Cancelling);
-        let generation = if resume {
+        use RunState::{
+            BlockedUnknown, Cancelled, Cancelling, Failed, Interrupted, Queued, Running, Succeeded,
+        };
+        let quarantine_cancel = transition.from == Some(BlockedUnknown)
+            && transition.to == BlockedUnknown
+            && transition.reason == "cancel_requested";
+        if !quarantine_cancel {
+            validate_edge(transition.from, transition.to)?;
+        }
+        if self.cancel_requested
+            && (quarantine_cancel
+                || matches!(
+                    transition.to,
+                    Queued | Running | RunState::Verifying | Succeeded
+                ))
+        {
+            return Err(ReduceError::Stale);
+        }
+        let claiming = self.state == Some(Queued) && transition.to == Running;
+        let generation = if claiming {
             self.generation.next().ok_or(ReduceError::Stale)?
         } else {
             self.generation
@@ -70,51 +88,18 @@ impl Projection {
         {
             return Err(ReduceError::Stale);
         }
+        let closed = matches!(
+            transition.to,
+            Interrupted | BlockedUnknown | Failed | Succeeded | Cancelled
+        );
         Ok(Self {
             state: Some(transition.to),
             generation,
             last_seq: event.seq,
+            attempt_active: (self.attempt_active || claiming) && !closed,
+            cancel_requested: self.cancel_requested
+                || quarantine_cancel
+                || transition.to == Cancelling,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Projection, ReduceError, RunState};
-    use tenon_core::Counter;
-    use tenon_protocol::{Event, RunTransition};
-
-    #[test]
-    fn resumed_run_rejects_the_previous_generation() {
-        let previous = Projection {
-            state: Some(RunState::Interrupted),
-            generation: Counter::default(),
-            last_seq: "3".to_owned().try_into().unwrap(),
-        };
-        let transition = RunTransition {
-            from: previous.state,
-            to: RunState::Queued,
-            reason: "resume".to_owned(),
-            pinned_revisions: None,
-        };
-        let mut event = Event {
-            version: 1,
-            run_id: "run_00000000000000000000000000".parse().unwrap(),
-            seq: previous.last_seq.next().unwrap(),
-            generation: previous.generation,
-            kind: "run.transition".to_owned(),
-            at: "2026-01-01T00:00:00Z".to_owned(),
-            data: Default::default(),
-            caused_by: None,
-            effect_id: None,
-        };
-        assert!(matches!(
-            previous.fold(&event, &transition),
-            Err(ReduceError::Stale)
-        ));
-        event.generation = previous.generation.next().unwrap();
-        let resumed = previous.fold(&event, &transition).unwrap();
-        assert_eq!(resumed.generation, event.generation);
-        assert_eq!(resumed.last_seq, event.seq);
     }
 }

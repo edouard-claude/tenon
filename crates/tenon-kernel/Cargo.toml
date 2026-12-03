@@ -8,3 +8,4 @@ publish.workspace = true
 tenon-protocol.workspace = true
 thiserror.workspace = true
 tenon-core.workspace = true
+serde.workspace = true
