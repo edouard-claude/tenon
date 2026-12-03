@@ -12,6 +12,7 @@ permissions:
 jobs:
   rust:
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
@@ -66,9 +67,6 @@ jobs:
           path: ${{ runner.temp }}/tenon-measurements
           retention-days: 7
           if-no-files-found: ignore
-      - name: Exercise the pinned Codex app-server in an isolated Linux namespace
-        if: runner.os == 'Linux'
-        run: bash scripts/test-isolated-codex.sh target/dist/tenon --live-model
       - name: Exercise the packed binary in pinned offline Chromium
         run: |
           case "$(uname -s)/$(uname -m)" in
@@ -101,6 +99,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  isolated-codex:
+    needs: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Retrieve the matching source and test harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" > "$RUNNER_TEMP/source.tar.gz"
+          tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-distribution-ubuntu-24.04
+          path: evidence
+      - name: Verify the distribution and exercise its isolated Codex adapter
+        run: |
+          manifest=$(find evidence -name SHA256SUMS)
+          package_dir=$(dirname "$manifest")
+          python3 scripts/verify-release.py "$package_dir" --target x86_64-unknown-linux-gnu --commit "$GITHUB_SHA"
+          archive=$(find "$package_dir" -name '*.tar.gz')
+          mkdir "$RUNNER_TEMP/codex-package"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/codex-package" tenon
+          bash scripts/test-isolated-codex.sh "$RUNNER_TEMP/codex-package/tenon" --live-model
 
   verify-distribution:
     needs: rust
