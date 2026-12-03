@@ -9,9 +9,9 @@ if [[ $(uname -s) != Linux ]]; then
     exec python3 scripts/test-packed-web.py "$binary" --chrome "$browser"
 fi
 
-if [[ -x /opt/google/chrome/chrome-sandbox ]]; then
-    export CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox
-fi
+# The runner's Google Chrome SUID helper is installed without mode 4755.
+# Use the pinned browser's own namespace and seccomp sandboxes.
+unset CHROME_DEVEL_SANDBOX
 diagnostic="$RUNNER_TEMP/tenon-chromium-stderr"
 if python3 scripts/test-packed-web.py --probe-chrome --chrome "$browser" 2>"$diagnostic"; then
     exec python3 scripts/test-packed-web.py "$binary" --chrome "$browser"
