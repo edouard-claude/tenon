@@ -105,6 +105,30 @@ impl Store {
         state(&self.connection, id)
     }
 
+    /// Operator projection. Operation schema literals can contain private defaults.
+    pub fn public_plugin(&self, id: &str) -> Result<serde_json::Value, Error> {
+        let status = self.plugin_status(id)?;
+        let mut definition: serde_json::Value =
+            serde_json::from_slice(&self.read_artifact(&status.staged.revision)?)?;
+        for op in definition["operations"]
+            .as_array_mut()
+            .ok_or(Error::InvalidArtifact)?
+        {
+            op["input_schema"] = serde_json::json!({});
+            op["output_schema"] = serde_json::json!({});
+        }
+        let state = if status.staged.active {
+            "active"
+        } else if status.active.is_some() {
+            "previous_active"
+        } else {
+            "inactive"
+        };
+        Ok(
+            serde_json::json!({"id":id,"revision":status.staged.revision,"status":state,"definition":definition}),
+        )
+    }
+
     pub fn plugin_ids(&self, after: &str, limit: u8) -> Result<Vec<String>, Error> {
         let mut statement = self
             .connection

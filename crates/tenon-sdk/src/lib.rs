@@ -412,6 +412,7 @@ impl Events {
 }
 pub mod operator;
 
+pub mod integrations;
 pub mod management;
 
 pub mod workspaces;

@@ -13,11 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tenon_store::{
-    Error, Store,
-    mcp::{Definition, Registered},
-    plugins::PluginStatus,
-};
+use tenon_store::{Error, mcp::Definition, plugins::PluginStatus};
 
 #[derive(Clone, Copy)]
 enum Registry {
@@ -288,34 +284,6 @@ async fn change(
     Ok(Redirect::to(&url).into_response())
 }
 
-// A status response is an inspection projection. Operation schema literals,
-// command arguments, endpoint paths and secret references never leave the store.
-fn plugin_view(db: &Store, id: &str) -> Result<Value> {
-    let status = db.plugin_status(id).map_err(failure)?;
-    let bytes = db.read_artifact(&status.staged.revision).map_err(failure)?;
-    let mut def: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    for op in def["operations"].as_array_mut().ok_or_else(unavailable)? {
-        op["input_schema"] = json!({});
-        op["output_schema"] = json!({});
-    }
-    Ok(
-        json!({"id":id,"revision":status.staged.revision,"status":if status.staged.active {"active"} else if status.active.is_some() {"previous_active"} else {"inactive"},"definition":def}),
-    )
-}
-fn mcp_view(conn: Registered) -> Result<Value> {
-    let def = match conn.definition {
-        Definition::Stdio { .. } => json!({"transport":"stdio","command":"[redacted]"}),
-        Definition::StreamableHttp { url, .. } => {
-            let origin = url::Url::parse(&url)
-                .map(|u| u.origin().ascii_serialization())
-                .map_err(|_| unavailable())?;
-            json!({"transport":"streamable_http","url":origin})
-        }
-    };
-    Ok(
-        json!({"id":conn.info.name,"revision":conn.info.revision,"status":if conn.info.enabled {"enabled"} else {"revoked"},"definition":def}),
-    )
-}
 async fn plugin_list(
     State(api): State<Api>,
     lease: Option<Extension<Session>>,
@@ -334,7 +302,7 @@ async fn plugin_list(
                     out.push(Value::Null);
                     break;
                 }
-                let view = plugin_view(db, &id)?;
+                let view = db.public_plugin(&id).map_err(failure)?;
                 size += serde_json::to_vec(&view).map_err(|_| unavailable())?.len();
                 if size > 4 * 1024 * 1024 {
                     return Err(ApiError(
@@ -360,7 +328,9 @@ async fn plugin_json(
     Path(id): Path<String>,
 ) -> Result<Response> {
     check_name(&id)?;
-    let view = api.operator(lease, move |db| plugin_view(db, &id)).await?;
+    let view = api
+        .operator(lease, move |db| db.public_plugin(&id).map_err(failure))
+        .await?;
     Ok(([("x-tenon-redacted", "operation-schemas")], Json(view)).into_response())
 }
 async fn mcp_json(
@@ -370,9 +340,7 @@ async fn mcp_json(
 ) -> Result<Response> {
     check_name(&id)?;
     let view = api
-        .operator(lease, move |db| {
-            mcp_view(db.mcp_connection(&id).map_err(failure)?)
-        })
+        .operator(lease, move |db| db.public_mcp(&id).map_err(failure))
         .await?;
     Ok(([("x-tenon-redacted", "connection-parameters")], Json(view)).into_response())
 }

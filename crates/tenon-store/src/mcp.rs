@@ -126,6 +126,24 @@ impl Store {
             definition: serde_json::from_str(&def)?,
         })
     }
+    /// Return only the origin of an HTTP endpoint and redact local executable details.
+    pub fn public_mcp(&self, id: &str) -> Result<Value, Error> {
+        let registered = self.mcp_connection(id)?;
+        let definition = match registered.definition {
+            Definition::Stdio { .. } => {
+                serde_json::json!({"transport":"stdio","command":"[redacted]"})
+            }
+            Definition::StreamableHttp { url, .. } => {
+                let url = url::Url::parse(&url).map_err(|_| Error::InvalidArtifact)?;
+                serde_json::json!({"transport":"streamable_http","url":url.origin().ascii_serialization()})
+            }
+        };
+        Ok(
+            serde_json::json!({"id":id,"revision":registered.info.revision,
+            "status":if registered.info.enabled { "enabled" } else { "revoked" },"definition":definition}),
+        )
+    }
+
     pub fn mcp_list(&self, after: Option<&str>, limit: u8) -> Result<Vec<ConnectionInfo>, Error> {
         if limit == 0 || limit > 100 {
             return Err(Error::Invalid);

@@ -1936,6 +1936,15 @@ async fn sdk_catalog_sessions_contracts_and_workflows_match_across_transports() 
         let root = tempfile::tempdir().unwrap();
         let mut db = tenon_store::Store::open(home.path()).unwrap();
         let workspace = db.register_workspace(root.path(), "catalog").unwrap().id;
+        db.mcp_register(
+            "private",
+            &tenon_store::mcp::Definition::StreamableHttp {
+                url: "https://example.test/never-expose".into(),
+                secret_ref: Some("private_key".into()),
+            },
+            None,
+        )
+        .unwrap();
         let contract = include_bytes!("../../../examples/contracts/output.contract.json");
         let rules = include_bytes!("../../../examples/contracts/output.rules.json");
         tenon_runtime::contracts::publish(&mut db, contract, rules).unwrap();
@@ -2036,6 +2045,46 @@ async fn sdk_catalog_sessions_contracts_and_workflows_match_across_transports() 
                 .revision,
             first.revision
         );
+        let doctor = client.doctor().await.unwrap();
+        assert_eq!(doctor["journal"], "verified");
+        assert!(client.plugins(None, 1).await.unwrap().items.is_empty());
+        assert!(matches!(
+            client.plugin("absent").await,
+            Err(Error::Service { status: 404, .. })
+        ));
+        let connection = client.mcp_connection("private").await.unwrap();
+        assert_eq!(
+            connection["definition"],
+            json!({"transport":"streamable_http","url":"https://example.test"})
+        );
+        let mut schedule:tenon_sdk::integrations::ScheduleDefinition=serde_json::from_value(json!({
+            "workflow_revision":first.revision,"workspace_id":workspace,"inputs":{},"trigger":{"at":"2099-01-01T00:00:00Z"},
+            "misfire":"latest","lookback_seconds":60,"enabled":false
+        })).unwrap();
+        let head = client.create_schedule(&schedule, KEY_A).await.unwrap();
+        let id = serde_json::from_value(head.body["id"].clone()).unwrap();
+        assert_eq!(
+            client.create_schedule(&schedule, KEY_A).await.unwrap().body,
+            head.body
+        );
+        assert_eq!(client.schedule(&id).await.unwrap().body, head.body);
+        assert_eq!(
+            client.schedules(None, 1).await.unwrap().items,
+            vec![head.body]
+        );
+        schedule.enabled = true;
+        let updated = client
+            .replace_schedule(&id, &head.revision, &schedule, KEY_B)
+            .await
+            .unwrap();
+        assert_ne!(updated.revision, head.revision);
+        assert!(matches!(
+            client
+                .replace_schedule(&id, &head.revision, &schedule, KEY_C)
+                .await,
+            Err(Error::Service { status: 412, .. })
+        ));
+        assert!(client.audit(None, 1).await.is_ok());
         let first_page = client
             .list_resources(Catalog::Workflows, None, 1)
             .await

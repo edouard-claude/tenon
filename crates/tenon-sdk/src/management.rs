@@ -53,7 +53,7 @@ pub(super) fn valid_revision(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
-fn check_name(s: &str) -> Result<()> {
+pub(super) fn check_name(s: &str) -> Result<()> {
     if s.len() > 64
         || !s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         || !s
