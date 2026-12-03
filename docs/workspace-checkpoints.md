@@ -23,7 +23,7 @@ registered workspace root.
 
 ### Owner REST API
 
-Register an absolute root and label with `POST /v1/workspaces`. Read its
+Start `tenon serve --workspace-root /absolute/project` to permit HTTP registration of that directory. Repeat the flag for additional directories. The default allowlist is empty. Registration checks the canonical path and the directory identity pinned at startup. Submit the canonical root and its label with `POST /v1/workspaces`. Read its
 registered revision with `GET /v1/workspaces/{id}`. The list accepts
 `limit` and its returned opaque `cursor`. All POSTs require an
 `Idempotency-Key`. Browser sessions also require the CSRF header.

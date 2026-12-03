@@ -52,6 +52,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 struct Api(Arc<ServerState>);
 struct ServerState {
+    workspace_roots: Vec<tenon_store::workspaces::RemoteWorkspaceRoot>,
     live: tenon_runtime::worker::LiveText,
     home: std::path::PathBuf,
     store: Arc<Mutex<Store>>,
@@ -256,7 +257,18 @@ pub(super) fn serve(
     bind: Option<SocketAddr>,
     revision: Option<ConfigRevision>,
     mcp_tools: Vec<crate::runs::Enabled>,
+    workspace_roots: Vec<std::path::PathBuf>,
 ) -> Result<(), (u8, String)> {
+    let workspace_roots = workspace_roots
+        .iter()
+        .map(|path| tenon_store::workspaces::RemoteWorkspaceRoot::pin(path))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| {
+            (
+                2,
+                "workspace-root must identify an existing absolute directory".to_owned(),
+            )
+        })?;
     let path = match revision {
         Some(cfg) => cfg.path().to_owned(),
         None => tenon_runtime::settings::ensure_default(home).map_err(|e| (4, e.to_string()))?,
@@ -338,6 +350,7 @@ pub(super) fn serve(
         crate::auth::initialize(home, &principal)?;
         let store = Arc::new(Mutex::new(store));
         let api = Api(Arc::new(ServerState {
+            workspace_roots,
             home: home.to_owned(),
             store,
             port: bound.port(),

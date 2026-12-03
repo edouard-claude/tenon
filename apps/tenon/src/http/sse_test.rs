@@ -66,6 +66,7 @@ impl Fixture {
         let listener = socket.listen(16).unwrap();
         let addr = listener.local_addr().unwrap();
         let api = Api(Arc::new(ServerState {
+            workspace_roots: vec![],
             live: Default::default(),
             home: home.path().into(),
             store: Arc::new(Mutex::new(store)),

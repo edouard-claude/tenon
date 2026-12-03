@@ -47,15 +47,26 @@ impl Server {
         Self::start_config(dir, Some(config))
     }
     fn start_config(dir: tempfile::TempDir, config: Option<std::path::PathBuf>) -> Self {
+        Self::with_roots(dir, config, &[])
+    }
+    fn with_roots(
+        dir: tempfile::TempDir,
+        config: Option<std::path::PathBuf>,
+        roots: &[&std::path::Path],
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tenon"));
         command.env_remove("TENON_CONFIG");
         if let Some(config) = config {
             command.env("TENON_CONFIG", config);
         }
-        let mut child = command
+        command
             .arg("--home")
             .arg(dir.path())
-            .args(["serve", "--bind", "127.0.0.1:0"])
+            .args(["serve", "--bind", "127.0.0.1:0"]);
+        for root in roots {
+            command.arg("--workspace-root").arg(root);
+        }
+        let mut child = command
             .env(
                 "TENON_API_TOKEN",
                 CREDENTIAL.strip_prefix("Bearer ").unwrap(),
@@ -1469,9 +1480,16 @@ fn operator_integrations_bind_actions_to_revisions_and_hide_parameters() {
 
 #[test]
 fn workspace_rest_replays_snapshots_and_applies_only_the_reviewed_plan() {
-    let mut server = Server::start();
-    let host = server.addr.to_string();
     let workspace = tempfile::tempdir().unwrap();
+    let canonical = workspace.path().canonicalize().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let replaced = parent.path().canonicalize().unwrap().join("replaced");
+    std::fs::create_dir(&replaced).unwrap();
+    let mut server =
+        Server::with_roots(tempfile::tempdir().unwrap(), None, &[&canonical, &replaced]);
+    std::fs::rename(&replaced, parent.path().join("original")).unwrap();
+    std::fs::create_dir(&replaced).unwrap();
+    let host = server.addr.to_string();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("message"), "original").unwrap();
     std::fs::create_dir(workspace.path().join(".git")).unwrap();
@@ -1491,7 +1509,16 @@ fn workspace_rest_replays_snapshots_and_applies_only_the_reviewed_plan() {
         )
     };
     let key = |name: &str| format!("workspace_request_key_{name}");
-    let reg = json!({"root":workspace.path(),"label":"local"});
+    assert_eq!(
+        post(
+            "/v1/workspaces",
+            &key("changed_dir"),
+            json!({"root":replaced,"label":"replaced"})
+        )
+        .status,
+        409
+    );
+    let reg = json!({"root":canonical,"label":"local"});
     let registered = post("/v1/workspaces", &key("registration"), reg.clone());
     assert_eq!(registered.status, 201, "{}", registered.body);
     assert_eq!(
@@ -1505,7 +1532,7 @@ fn workspace_rest_replays_snapshots_and_applies_only_the_reviewed_plan() {
             json!({"root":outside.path(),"label":"other"})
         )
         .status,
-        409
+        403
     );
     let id = registered.body["id"].as_str().unwrap();
     let rev = registered.body["revision"].as_str().unwrap();

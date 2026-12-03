@@ -43,6 +43,26 @@ fn directory(path: &Path) -> Result<File, Error> {
     Ok(current.into())
 }
 
+/// Exact directory explicitly authorized by the local administrator at server startup.
+pub struct RemoteWorkspaceRoot {
+    path: PathBuf,
+    directory: File,
+}
+impl RemoteWorkspaceRoot {
+    pub fn pin(path: &Path) -> Result<Self, Error> {
+        if !path.is_absolute() {
+            return Err(Error::Workspace(
+                "workspace allowlist requires absolute paths",
+            ));
+        }
+        let path = path.canonicalize()?;
+        Ok(Self {
+            directory: directory(&path)?,
+            path,
+        })
+    }
+}
+
 impl Store {
     /// A local filesystem operation cannot supersede a previously claimed or ambiguous
     /// writer. The exclusive home lock serializes new dispatches during the caller's action.
@@ -70,13 +90,22 @@ impl Store {
         path: &Path,
         label: &str,
     ) -> Result<RegisteredWorkspace, Error> {
-        self.register_record(path, label)
+        self.register_record(path, label, None)
     }
-    fn register_record(&self, path: &Path, label: &str) -> Result<RegisteredWorkspace, Error> {
+    fn register_record(
+        &self,
+        path: &Path,
+        label: &str,
+        approved: Option<&File>,
+    ) -> Result<RegisteredWorkspace, Error> {
         if !(1..=512).contains(&label.chars().count()) {
             return Err(Error::Workspace("invalid workspace label"));
         }
-        let root = path.canonicalize()?;
+        let root = if approved.is_some() {
+            path.to_owned()
+        } else {
+            path.canonicalize()?
+        };
         if root.to_str().is_none_or(|p| p.chars().count() > 512) {
             return Err(Error::Workspace("invalid workspace path"));
         }
@@ -89,6 +118,14 @@ impl Store {
         }
         let file = directory(&root)?;
         let meta = file.metadata()?;
+        if let Some(approved) = approved {
+            let pin = approved.metadata()?;
+            if (meta.dev(), meta.ino()) != (pin.dev(), pin.ino()) {
+                return Err(Error::Workspace(
+                    "registered workspace directory has changed",
+                ));
+            }
+        }
         let (dev, ino) = (meta.dev().to_string(), meta.ino().to_string());
         let existing: Option<String> = self
             .connection
@@ -138,7 +175,12 @@ impl Store {
         path: &Path,
         label: &str,
         key: &str,
+        allowlist: &[RemoteWorkspaceRoot],
     ) -> Result<Value, RunError> {
+        let approved = allowlist
+            .iter()
+            .find(|r| r.path == path)
+            .ok_or(RunError::Denied)?;
         let auth = Authority::local(self)?;
         let hash = fingerprint(&(path, label))?;
         let tx = self.connection.unchecked_transaction()?;
@@ -146,7 +188,11 @@ impl Store {
         if let Some(value) = cached(&tx, &auth, route, key, &hash)? {
             return Ok(value);
         }
-        let value = serde_json::to_value(self.register_record(path, label)?)?;
+        let value = serde_json::to_value(self.register_record(
+            &approved.path,
+            label,
+            Some(&approved.directory),
+        )?)?;
         remember(&tx, &auth, route, key, &hash, &value)?;
         tx.commit()?;
         Ok(value)

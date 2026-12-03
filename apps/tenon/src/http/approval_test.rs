@@ -66,6 +66,7 @@ async fn pending_plugin_decisions_bind_the_visible_seal_and_sequence() {
     let id = proposal["effect"]["run_id"].as_str().unwrap();
     let path = format!("/runs/{id}");
     let api = Api(Arc::new(ServerState {
+        workspace_roots: vec![],
         live: Default::default(),
         home: home.path().into(),
         store: Arc::new(Mutex::new(store)),

@@ -128,9 +128,10 @@ async fn register(State(api): State<Api>, lease: Lease, req: Request) -> Result<
     if !body.root.is_absolute() || body.root.to_str().is_none_or(|r| r.chars().count() > 512) {
         return Err(invalid());
     }
+    let state = api.0.clone();
     let view = api
         .operator(lease, move |db| {
-            db.register_workspace_keyed(&body.root, &body.label, &key)
+            db.register_workspace_keyed(&body.root, &body.label, &key, &state.workspace_roots)
                 .map_err(request_error)
         })
         .await?;

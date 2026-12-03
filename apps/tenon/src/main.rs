@@ -141,6 +141,9 @@ enum Command {
     },
     /// Serve the local workflow HTTP API using TENON_API_TOKEN.
     Serve {
+        /// Exact canonical workspace directories that the HTTP registration endpoint may accept.
+        #[arg(long = "workspace-root")]
+        workspace_roots: Vec<PathBuf>,
         /// MCP tools to advertise on /v1/mcp. Scoped viewer credentials can only inspect.
         #[arg(long, value_enum, value_delimiter = ',', default_value = "status")]
         mcp_tools: Vec<runs::Enabled>,
@@ -572,7 +575,11 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
-        Command::Serve { bind, mcp_tools } => http::serve(&home, bind, revision, mcp_tools)?,
+        Command::Serve {
+            bind,
+            mcp_tools,
+            workspace_roots,
+        } => http::serve(&home, bind, revision, mcp_tools, workspace_roots)?,
         Command::Token { command } => auth::tokens::execute(&home, command)?,
         Command::LoginCode { origin } => {
             println!("{}", auth::issue(&home, &origin)?);
