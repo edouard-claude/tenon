@@ -21,6 +21,14 @@
         "checks": [
           "step:schemas|Run uv run --locked --script scripts/check-schemas.py"
         ]
+      },
+      {
+        "assertion": "Formatting, all workspace suites and warnings-as-errors for the Wasm UI on both native CI hosts",
+        "checks": [
+          "step:rust|Run cargo fmt --all -- --check",
+          "step:rust|Run cargo test --workspace --locked",
+          "step:rust|Run cargo clippy --target wasm32-unknown-unknown -p tenon-web --locked -- -D warnings"
+        ]
       }
     ],
     "T02": [
@@ -194,6 +202,13 @@
           "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections",
           "rust:workflow_execution/tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag"
         ]
+      },
+      {
+        "assertion": "A packaged browser graph round-trips through the CLI exporter and executes after its persisted edits",
+        "checks": [
+          "step:rust|Exercise the packed binary in pinned offline Chromium",
+          "step:rust|Exercise the packed binary in pinned offline Firefox"
+        ]
       }
     ],
     "T08": [
@@ -225,6 +240,14 @@
           "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit",
           "rust:schedules/restart_rollback_overlap_and_historical_pins"
         ]
+      },
+      {
+        "assertion": "After snapshot import, historical admissions and elapsed slots stay fenced while future slots can fire; an unknown effect keeps overlap blocked",
+        "checks": [
+          "rust:schedules/snapshot_import_fences_old_admissions_and_elapsed_slots_but_future_triggers_still_fire",
+          "rust:schedules/import_quarantines_claimed_workflow_effect_and_preserves_overlap"
+        ],
+        "reviewed_from": "c0fcaac296a6bb9130cf0d40bca7c0ec7a3038355398b2230f749d8849d70e96"
       }
     ],
     "T10": [
@@ -339,6 +362,12 @@
           "rust:tenon/http::sse_test::expired_sse_cursor_links_a_snapshot_and_keeps_authoritative_history",
           "rust:tenon/http::sse_test::stalled_tcp_subscriber_is_evicted_and_resumes_after_its_last_delivered_frame"
         ]
+      },
+      {
+        "assertion": "Self-hosted HTTPS requires TLS secrets, binds credentials to its origin and marks browser cookies Secure",
+        "checks": [
+          "rust:tls/self_hosted_requires_tls_secrets_and_binds_browser_credentials_to_https"
+        ]
       }
     ],
     "T15": [
@@ -408,6 +437,14 @@
           "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog",
           "step:clean-install-restore|Exercise the Linux clean install and restore"
         ]
+      },
+      {
+        "assertion": "A restored home fences old session workflow gates and historical scheduled work while accepting fresh admissions",
+        "checks": [
+          "rust:workflow_execution/restoring_session_workflows_ends_old_gates_and_accepts_new_admissions",
+          "rust:schedules/snapshot_import_fences_old_admissions_and_elapsed_slots_but_future_triggers_still_fire"
+        ],
+        "reviewed_from": "c0fcaac296a6bb9130cf0d40bca7c0ec7a3038355398b2230f749d8849d70e96"
       }
     ],
     "T18": [
@@ -487,7 +524,9 @@
     "rust:revision/every_journal_kind_replays_after_restart_and_rejects_malformed_payloads": "crates/tenon-store/tests/revision.rs",
     "rust:run_control/scope_limited_stdio_and_cli_operate_on_the_same_pending_run": "apps/tenon/tests/run_control.rs",
     "rust:run_service/durable_bounded_admission_and_wire_paging": "crates/tenon-store/tests/run_service.rs",
+    "rust:schedules/import_quarantines_claimed_workflow_effect_and_preserves_overlap": "crates/tenon-store/tests/schedules.rs",
     "rust:schedules/restart_rollback_overlap_and_historical_pins": "crates/tenon-store/tests/schedules.rs",
+    "rust:schedules/snapshot_import_fences_old_admissions_and_elapsed_slots_but_future_triggers_still_fire": "crates/tenon-store/tests/schedules.rs",
     "rust:sdk/embedded_and_http_admission_and_cursor_replay_match": "apps/tenon/tests/sdk.rs",
     "rust:seals/rejects_invalid_inputs_and_changed_context": "crates/tenon-effects/tests/seals.rs",
     "rust:tenon/http::runs::transport_tests::cancel_before_worker_claim_and_after_provider_acceptance_fences_late_text_over_http": "apps/tenon/src/http/runs/transport_tests.rs",
@@ -508,6 +547,7 @@
     "rust:tenon_store/keyed::tests::process_loss_before_intent_after_intent_after_claim_after_acceptance_and_after_projection": "crates/tenon-store/src/keyed/tests.rs",
     "rust:tenon_store/keyed::tests::restored_accepted_request_cannot_execute_from_backup": "crates/tenon-store/src/keyed/tests.rs",
     "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit": "crates/tenon-store/src/schedules/crash_tests.rs",
+    "rust:tls/self_hosted_requires_tls_secrets_and_binds_browser_credentials_to_https": "apps/tenon/tests/tls.rs",
     "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once": "apps/tenon/tests/tui.rs",
     "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect": "apps/tenon/tests/tui.rs",
     "rust:tui/terminal_decisions_require_the_displayed_seal_and_input": "apps/tenon/tests/tui.rs",
@@ -517,6 +557,7 @@
     "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections": "apps/tenon/tests/workflow_execution.rs",
     "rust:workflow_execution/gates_recover_bindings_and_only_matched_failure_paths_execute": "apps/tenon/tests/workflow_execution.rs",
     "rust:workflow_execution/independent_agents_overlap_within_both_dag_and_worker_capacity": "apps/tenon/tests/workflow_execution.rs",
+    "rust:workflow_execution/restoring_session_workflows_ends_old_gates_and_accepts_new_admissions": "apps/tenon/tests/workflow_execution.rs",
     "rust:workflow_execution/tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag": "apps/tenon/tests/workflow_execution.rs"
   }
 }

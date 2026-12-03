@@ -32,3 +32,16 @@ On commit `9f8626f`, the workflow itself produced an artifact with two passed, f
 T10 can consume an operator-captured live record outside Git. Supply both `--t10-live` and `--t10-distribution` to validate its package and Actions attempt. The dated record remains contextual. [Capture instructions](inference-profiles.md#candidate-evidence-outside-git)
 
 For release evaluation, pass `--strict` with the candidate's run ID, attempt and commit. It exits unsuccessfully after writing the report if any T row remains open. Normal CI retains partial reports so failures can be inspected. G1–G6 also require their own release evidence. [Release contract](../specification/RELEASE-CONTRACT.md)
+
+## Release gate evidence
+
+The per-run acceptance report supplies test observations. The release staging command verifies the additional artifacts for the same commit, Check attempt and two shipped packages before writing its gate report. [Release staging and independent verification](release.md)
+
+| Gate | Evidence used for the candidate |
+|---|---|
+| G1 | T01, including both native release builds, workspace tests, formatting, native/Wasm Clippy and schema validation. The two build inventories identify locked dependency inputs and native targets. |
+| G2 | T02–T06 and T17–T18, including real process loss, the clean Linux restore and shutdown drill, plus append latency and runtime thresholds on both hosts. |
+| G3 | T07–T09, including packaged keyboard graph edits and CLI export, parallel workflow execution, gates and contract correction, and scheduling across a crash or restore. |
+| G4 | T10–T13, including the candidate macOS MLX/OpenRouter capture, isolated Codex live receipts, independent MCP peers and component execution limits. |
+| G5 | T14–T16, including the self-hosted HTTPS test, CLI/TUI/SSE/SDK checks, clean Linux install and pinned offline Chromium and Firefox. |
+| G6 | Signed manifests and hashes for both packages, independent verification job receipts, local bundle verification, SBOMs, notices, platform compatibility and archive-specific RustSec dispositions. Public release publication is a subsequent operator action. |
