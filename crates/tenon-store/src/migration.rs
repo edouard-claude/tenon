@@ -6,8 +6,11 @@ use std::path::Path;
 use tenon_protocol::{Event, RunState, RunTransition};
 
 pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), Error> {
-    if version == 3 {
+    if version == crate::STORE_VERSION {
         return Ok(());
+    }
+    if version >= 3 {
+        crate::backup::before_migration(db, home, version)?;
     }
     if matches!(version, 1 | 2) {
         let backup = tempfile::Builder::new()
@@ -45,7 +48,11 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
         journal::verify(&tx)?;
         tx.execute_batch("DROP TABLE legacy_events; DROP TABLE runs;")?;
     }
-    tx.execute_batch("CREATE TABLE artifacts(digest TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK(size>=0), content_type TEXT NOT NULL) STRICT; PRAGMA user_version=3")?;
+    if version < 3 {
+        tx.execute_batch("CREATE TABLE artifacts(digest TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK(size>=0), content_type TEXT NOT NULL) STRICT;")?;
+    }
+    tx.execute_batch(include_str!("definitions.sql"))?;
+    tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())
 }

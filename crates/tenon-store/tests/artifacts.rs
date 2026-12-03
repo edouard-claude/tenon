@@ -156,7 +156,7 @@ fn restore_of_format_two_preserves_history_and_migrates_on_open() {
     assert_eq!(
         db.query_row("PRAGMA user_version", params![], |row| row.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     let backups: Vec<_> = fs::read_dir(&restored)
         .unwrap()
@@ -164,4 +164,41 @@ fn restore_of_format_two_preserves_history_and_migrates_on_open() {
         .filter(|file| file.file_name().to_string_lossy().starts_with("tenon-v2-"))
         .collect();
     assert_eq!(backups.len(), 1);
+}
+
+#[test]
+fn format_three_upgrade_saves_an_independent_blob_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let mut store = tenon_store::Store::open(home.path()).unwrap();
+    let blob = store.put_artifact("text/plain", b"prior content").unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(home.path().join("tenon.sqlite")).unwrap();
+    db.execute_batch("DROP TABLE workflow_layouts; DROP TABLE workflow_heads; DROP TABLE workflow_revisions; PRAGMA user_version=3;").unwrap();
+    drop(db);
+    let upgraded = tenon_store::Store::open(home.path()).unwrap();
+    assert_eq!(
+        upgraded.read_artifact(&blob.digest).unwrap(),
+        b"prior content"
+    );
+    let backup = std::fs::read_dir(home.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|entry| {
+            entry
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("tenon-v3-backup-")
+        })
+        .unwrap()
+        .join("snapshot.sqlite");
+    let restored = tempfile::tempdir().unwrap();
+    tenon_store::Store::restore(&backup, restored.path()).unwrap();
+    assert_eq!(
+        tenon_store::Store::open(restored.path())
+            .unwrap()
+            .read_artifact(&blob.digest)
+            .unwrap(),
+        b"prior content"
+    );
 }

@@ -58,7 +58,7 @@ fn publish_snapshot(
         drop(backup);
         copy.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE;")?;
         let version: i64 = copy.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !matches!(version, 2 | 3) {
+        if !(2..=crate::STORE_VERSION).contains(&version) {
             return Err(Error::Version(version));
         }
         let integrity: String = copy.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -66,7 +66,7 @@ fn publish_snapshot(
             return Err(Error::Invalid);
         }
         journal::verify(&copy)?;
-        if version == 3 {
+        if version >= 3 {
             match operation {
                 Snapshot::Pack(blobs) => pack(&mut copy, blobs)?,
                 Snapshot::Unpack(home) => {
@@ -120,4 +120,19 @@ fn packed_inventory(
         item.verify(&bytes)?;
         visit(&item, &bytes)
     })
+}
+
+pub(crate) fn before_migration(db: &Connection, home: &Path, version: i64) -> Result<(), Error> {
+    let backup = tempfile::Builder::new()
+        .prefix(&format!("tenon-v{version}-backup-"))
+        .tempdir_in(home)?;
+    let blobs = Blobs::open(home)?;
+    publish_snapshot(
+        db,
+        &backup.path().join("snapshot.sqlite"),
+        Snapshot::Pack(&blobs),
+    )?;
+    let _directory = backup.keep();
+    File::open(home)?.sync_all()?;
+    Ok(())
 }

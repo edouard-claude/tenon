@@ -54,6 +54,8 @@ pub enum Error {
     Transition(#[from] tenon_kernel::InvalidTransition),
 }
 
+const STORE_VERSION: i64 = 4;
+
 pub struct Store {
     blobs: artifact::Blobs,
     connection: Connection,
@@ -68,7 +70,7 @@ impl Store {
         let mut connection = Connection::open(home.join("tenon.sqlite"))?;
         connection.busy_timeout(Duration::from_secs(2))?;
         let version = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !(0..=3).contains(&version) {
+        if !(0..=STORE_VERSION).contains(&version) {
             return Err(Error::Version(version));
         }
         connection.execute_batch(

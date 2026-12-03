@@ -37,6 +37,13 @@ transactionally upcasting its history. Legacy admissions with an empty
 revision map reference the original envelope hash. Opening a home and
 running `doctor` both verify journal deltas and the persisted read views.
 
-Use `tenon --home HOME backup FILE` to snapshot the format 3 database, its
+Use `tenon --home HOME backup FILE` to snapshot the database, its
 journal deltas and inventoried content-addressed blobs. Restore with `tenon --home NEW_HOME restore FILE`. Both commands
 verify the staged database before publishing it and refuse to overwrite existing data.
+
+
+`tenon workflow import FILE` publishes a definition. Replacements require
+`--if-match REVISION`. Use `workflow list`, `workflow show` and `workflow export`
+to inspect revisions. Layout edits have a separate revision. Upgrading a format
+3 home creates an independent backup with its artifact inventory before adding
+the workflow tables.
