@@ -1,0 +1,35 @@
+<section class="card graph" id="graph" aria-labelledby="graph-title" data-api="/v1/workflows/{{ name }}" data-revision="{{ revision }}" data-csrf="{{ page.csrf }}">
+  <h2 id="graph-title">Workflow graph</h2>
+  <p id="graph-status" role="status">If the graph does not load, edit the definition JSON below.</p>
+  <div id="graph-controls" hidden>
+    <svg id="graph-canvas" role="img" aria-labelledby="graph-title" viewBox="0 0 640 240"></svg>
+    <fieldset>
+      <legend>Selected node</legend>
+      <label for="graph-selected">Node</label><select id="graph-selected"></select>
+      <label for="graph-x">Position X</label><input id="graph-x" type="number" min="-100000" max="100000" step="1">
+      <label for="graph-y">Position Y</label><input id="graph-y" type="number" min="-100000" max="100000" step="1">
+      <button type="button" id="graph-move">Save position</button>
+      <button type="button" id="graph-delete">Remove node</button>
+    </fieldset>
+    <fieldset>
+      <legend>Add node</legend>
+      <label for="graph-id">Node ID</label><input id="graph-id" maxlength="64">
+      <label for="graph-kind">Kind</label>
+      <select id="graph-kind"><option>agent</option><option>tool</option><option>gate</option><option>verify</option></select>
+      <label for="graph-target">Target</label><input id="graph-target" maxlength="512">
+      <button type="button" id="graph-add">Add node</button>
+    </fieldset>
+    <fieldset>
+      <legend>Connections</legend>
+      <label for="graph-from">From</label><select id="graph-from"></select>
+      <label for="graph-to">To</label><select id="graph-to"></select>
+      <label for="graph-on">When</label>
+      <select id="graph-on"><option>success</option><option>failure</option><option>always</option></select>
+      <button type="button" id="graph-connect">Connect</button>
+      <button type="button" id="graph-disconnect">Disconnect</button>
+    </fieldset>
+    <button type="submit" form="definition-form">Save definition</button>
+    <button type="button" id="graph-refresh">Redraw from JSON</button>
+  </div>
+</section>
+<script type="module" src="{{ bootstrap }}"></script>

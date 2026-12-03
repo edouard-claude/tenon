@@ -193,7 +193,7 @@ impl Api {
         let headers = request.headers();
         let auth = single(headers, &header::AUTHORIZATION)?;
         let path = request.uri().path();
-        let public = path == "/login" || path == super::web::css_path();
+        let public = path == "/login" || super::web::asset_path(path);
         let api = path.starts_with("/v1/");
         let mutation = !matches!(
             *request.method(),

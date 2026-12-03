@@ -279,3 +279,33 @@ button,.button {
     gap: 1rem;
   }
 }
+
+.graph svg {
+  width: 100%;
+  height: clamp(14rem, 38vw, 25rem);
+  display: block;
+  background: #f5f7f6;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  touch-action: pan-y;
+}
+.graph svg rect { fill: white; stroke: #64808e; stroke-width: 2; }
+.graph svg .selected rect { fill: #ddf0ed; stroke: #185f68; stroke-width: 3; }
+.graph svg text { fill: #193549; user-select: none; font: 15px system-ui, sans-serif; }
+.graph svg .kind { font-size: 12px; fill: #495e67; }
+.graph svg line { stroke: #567380; stroke-width: 2; }
+.graph svg marker path { fill: #567380; }
+.graph svg g[data-node] { cursor: pointer; }
+.graph fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem;
+  margin: 1rem 0;
+  border: 1px solid var(--line);
+  border-radius: .3rem;
+}
+.graph legend { font-weight: 650; }
+.graph fieldset label, .graph fieldset input, .graph fieldset select { margin: 0; }
+.graph fieldset input, .graph fieldset select { width: auto; max-width: 100%; font: inherit; padding: .35rem; }
+.graph fieldset input[type=number] { width: 7rem; }
