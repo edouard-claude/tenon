@@ -95,7 +95,7 @@ wall_seconds=30
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    let resolution = Adjudication {
+    let mut resolution = Adjudication {
         expected_seq: lost.last_seq,
         effect_id: claim_event.effect_id.clone().unwrap(),
         seal: claim_event.data["seal"].as_str().unwrap().into(),
@@ -110,7 +110,7 @@ wall_seconds=30
         .resume(&start.id, resolved.last_seq, &request_key())
         .unwrap();
     assert_eq!((queued.generation, queued.state), (first, RunState::Queued));
-    let Work::Dispatch(new) = claim(&mut db, &cfg_path, Some(&start.id)).unwrap() else {
+    let Work::Dispatch(mut new) = claim(&mut db, &cfg_path, Some(&start.id)).unwrap() else {
         panic!("expected fresh claim")
     };
     let (_, second) = new.fence();
@@ -124,7 +124,6 @@ wall_seconds=30
         hub.begin(&start.id, first, old.assistant_message())
             .is_none()
     );
-    drop(old_output);
     let now = db.run_view(&owner, &start.id).unwrap();
     assert_eq!(hub.visible(&now).unwrap().text, "current");
     let late = old.uncertain("delayed old callback");
@@ -133,5 +132,76 @@ wall_seconds=30
         Err(ChatError::Store(tenon_store::Error::Stale))
     ));
     assert_eq!(db.run_projection(&start.id).unwrap().last_seq, now.last_seq);
+    let stopping = RunService::new(&mut db, &owner, Some(&cfg))
+        .cancel(&start.id, now.last_seq, &request_key())
+        .unwrap();
+    assert_eq!(
+        (stopping.state, stopping.generation),
+        (RunState::Cancelling, second)
+    );
+    old_output.push("late after cancellation");
+    drop(old_output);
+    active.push("generation two completion racing cancellation");
+    assert!(hub.visible(&stopping).is_none());
+    let late = old.uncertain("late settlement after cancellation");
+    assert!(matches!(
+        old.settle(&mut db, Err(late)),
+        Err(ChatError::Store(tenon_store::Error::Stale))
+    ));
+    assert_eq!(
+        db.run_projection(&start.id).unwrap().last_seq,
+        stopping.last_seq
+    );
+    let interrupted = new.uncertain("worker observed cancellation after durable claim");
+    assert!(matches!(
+        new.settle(&mut db, Err(interrupted)),
+        Err(ChatError::Provider { code: 5, .. })
+    ));
+    let blocked = db.run_projection(&start.id).unwrap();
+    assert!(blocked.cancel_requested);
+    assert_eq!(blocked.state, Some(RunState::BlockedUnknown));
+    let events = db.events_after(&start.id, Counter::default(), 128).unwrap();
+    let last_claim = events
+        .iter()
+        .find(|e| {
+            e.generation == second && e.kind == "effect.transition" && e.data["to"] == "dispatching"
+        })
+        .unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    resolution.effect_id = last_claim.effect_id.clone().unwrap();
+    resolution.seal = last_claim.data["seal"].as_str().unwrap().into();
+    resolution.expected_seq = blocked.last_seq;
+    let resolved = db
+        .adjudicate(&owner, &start.id, &resolution, &request_key())
+        .unwrap();
+    let mut service = RunService::new(&mut db, &owner, Some(&cfg));
+    let cancelled = service
+        .resume(&start.id, resolved.last_seq, &request_key())
+        .unwrap();
+    assert_eq!(
+        (cancelled.state, cancelled.generation),
+        (RunState::Cancelled, second)
+    );
+    assert!(
+        service
+            .resume(&start.id, cancelled.last_seq, &request_key())
+            .is_err()
+    );
+    assert!(matches!(
+        claim(&mut db, &cfg_path, Some(&start.id)).unwrap(),
+        Work::Idle
+    ));
+    let late = new.uncertain("late settlement after terminal cancellation");
+    assert!(matches!(
+        new.settle(&mut db, Err(late)),
+        Err(ChatError::Store(tenon_store::Error::Stale))
+    ));
+    assert_eq!(
+        db.run_projection(&start.id).unwrap().last_seq,
+        cancelled.last_seq
+    );
     db.verify_projections().unwrap();
 }
