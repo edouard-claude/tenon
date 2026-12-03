@@ -25,6 +25,7 @@ class Browser:
     def __init__(self, binary, profile):
         to_browser, self.writer = os.pipe()
         self.reader, from_browser = os.pipe()
+        self.stderr_path = pathlib.Path(profile).parent / "chromium.stderr"
         self.messages = b""
         self.serial = 0
         self.session = None
@@ -37,7 +38,7 @@ class Browser:
                  f"--user-data-dir={profile}", "about:blank"]
         self.pid = os.posix_spawn(str(binary), [str(binary), *flags], os.environ, file_actions=[
             (os.POSIX_SPAWN_DUP2, inbound, 3), (os.POSIX_SPAWN_DUP2, outbound, 4),
-            (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)])
+            (os.POSIX_SPAWN_OPEN, 2, str(self.stderr_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)])
         for fd in (to_browser, from_browser, inbound, outbound):
             os.close(fd)
 
@@ -60,7 +61,8 @@ class Browser:
                     raise TimeoutError(method)
                 chunk = os.read(self.reader, 65536)
                 if not chunk:
-                    raise RuntimeError("browser disconnected")
+                    diagnostic = self.stderr_path.read_bytes()[-8192:].decode(errors="replace")
+                    raise RuntimeError(f"Chromium disconnected during {method}: {diagnostic}")
                 self.messages += chunk
             raw, self.messages = self.messages.split(b"\0", 1)
             message = json.loads(raw)
@@ -213,11 +215,21 @@ def exercise(binary, chrome, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=pathlib.Path)
+    parser.add_argument("binary", nargs="?", type=pathlib.Path)
+    parser.add_argument("--probe-chrome", action="store_true")
     parser.add_argument("--chrome", default=shutil.which("chromium") or shutil.which("google-chrome")
                         or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tenon-packed-") as tmp:
+        if args.probe_chrome:
+            browser = Browser(args.chrome, pathlib.Path(tmp) / "profile")
+            try:
+                browser.call("Target.createTarget", url="about:blank")
+            finally:
+                browser.close()
+            return
+        if args.binary is None:
+            parser.error("the packaged binary path is required")
         exercise(args.binary.resolve(), args.chrome, pathlib.Path(tmp))
     print("Packed browser graph, revision conflicts, verified assets and offline fallback passed.")
 
