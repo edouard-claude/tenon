@@ -25,6 +25,8 @@ python3 -B scripts/conformance.py --repository edouard-claude/tenon \
 cmp acceptance.json docs/evidence/acceptance-47094927875.json
 ```
 
-The earlier run predates the reviewed source baseline. Its test names cannot establish assertions introduced later. Use catalog revision `9a8cffb` to reproduce its archived file. [Historical record](evidence/acceptance-47090110596.json)
+An assertion can specify a later source baseline when an existing test name gains new behavior. Earlier executions of that name remain historical. The earlier run predates the reviewed source baseline. Its test names cannot establish assertions introduced later. Use catalog revision `9a8cffb` to reproduce its archived file. [Historical record](evidence/acceptance-47090110596.json)
+
+On commit `9f8626f`, the workflow itself produced an artifact with two passed, fifteen partial and one failed acceptance row. The downloaded ZIP SHA-256 was `3bf704e76ea5f990b883d6405f290df985030115160e3e2728f34f354387a06b`. Recollecting against that checkout reproduced its JSON byte for byte, including the failed macOS journal-reopen case and the successful Linux result. [GitHub job](https://github.com/edouard-claude/tenon/actions/runs/47096034849/job/144220653471)
 
 For release evaluation, pass `--strict` with the candidate's run ID, attempt and commit. It exits unsuccessfully after writing the report if any T row remains open. Normal CI retains partial reports so failures can be inspected. G1–G6 also require their own release evidence. [Release contract](../specification/RELEASE-CONTRACT.md)

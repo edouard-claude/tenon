@@ -2,6 +2,7 @@
 
 import argparse
 import collections
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -107,6 +108,15 @@ def check_results(key, jobs, cases, references):
     return {"status": aggregate([v["status"] for v in observations.values()]), "jobs": observations}
 
 
+@cache
+def lineage(repository, baseline, tested):
+    if not re.fullmatch(r"[0-9a-f]{64}", baseline):
+        raise ValueError("invalid mapping baseline")
+    if baseline == tested:
+        return "identical"
+    return json.loads(api(f"repos/{repository}/compare/{baseline}...{tested}?per_page=1"))["status"]
+
+
 def collect(repository, run_id, attempt, expected_commit=None):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository) or min(run_id, attempt) < 1:
         raise ValueError("invalid GitHub repository or run attempt")
@@ -147,11 +157,7 @@ def collect(repository, run_id, attempt, expected_commit=None):
     catalog_info = json.loads(mapping)
     catalog = catalog_info["cases"]
     baseline = catalog_info["reviewed_from"]
-    if not re.fullmatch(r"[0-9a-f]{64}", baseline):
-        raise ValueError("invalid mapping baseline")
-    comparison = "identical"
-    if baseline != run["head_sha"]:
-        comparison = json.loads(api(f"repos/{repository}/compare/{baseline}...{run['head_sha']}?per_page=1"))["status"]
+    comparison = lineage(repository, baseline, run["head_sha"])
     current_scope = comparison in ("ahead", "identical")
     if list(scope) != IDS or list(catalog) != IDS:
         raise ValueError("specification and mapping must cover exactly T01 to T18")
@@ -168,7 +174,12 @@ def collect(repository, run_id, attempt, expected_commit=None):
                             raise ValueError(f"test locator does not resolve: {key} in {path}")
                         checks[key]["source_path"] = path
             a["status"] = aggregate([checks[k]["status"] for k in a["checks"]], a.get("gap"))
-            if not current_scope and a["status"] in ("passed", "partial", "failed"):
+            within_scope = current_scope
+            if "reviewed_from" in a:
+                relation = lineage(repository, a["reviewed_from"], run["head_sha"])
+                a["tested_commit_relative_to_assertion"] = relation
+                within_scope = within_scope and relation in ("ahead", "identical")
+            if not within_scope and a["status"] in ("passed", "partial", "failed"):
                 a["status"] = "historical"
         scope[identifier]["assertions"] = assertions
         statuses = [a["status"] for a in assertions if not a.get("context_only")]

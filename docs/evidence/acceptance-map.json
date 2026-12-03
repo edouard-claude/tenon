@@ -332,13 +332,20 @@
         ]
       },
       {
-        "assertion": "Continue one CLI/TUI run from the web, both SDK transports and documented exit codes",
+        "assertion": "Browser transcript and operator terminal decisions match persisted data; SDK catalog/session/contract results match across transports",
         "checks": [
           "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text",
           "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports",
           "rust:tui/terminal_decisions_require_the_displayed_seal_and_input"
-        ],
-        "gap": "Separate fixtures do not prove all surfaces following the same run and all documented CLI exit codes."
+        ]
+      },
+      {
+        "assertion": "The same CLI run survives a dropped SDK handle and TUI detach, is cancelled in the browser, and matches both SDKs; CLI outcomes 0, 2, 3, 4 and 5",
+        "reviewed_from": "fe256d0113901e764a1659768b3c76851b42b437d2ed4cb777bf1b50ca7b892d",
+        "checks": [
+          "rust:http_workflows/remote_run_controls_replay_receipts_under_the_server_home_lock",
+          "rust:chat/truncated_stream_quarantines_and_another_turn_cannot_retry_it"
+        ]
       }
     ],
     "T16": [
@@ -394,14 +401,14 @@
         ]
       },
       {
-        "assertion": "Bound queue/capacity; restore conditional checkpoints without repeating file writes",
+        "assertion": "Overloaded admission rejects a third queued run, measures server peak RSS and cancellation latency against published thresholds, and restores conditional checkpoints without repeating writes",
         "checks": [
           "rust:run_service/durable_bounded_admission_and_wire_paging",
           "rust:worker/worker_loop_reserves_global_capacity_and_releases_it_after_settlement",
           "rust:checkpoints/snapshot_preview_conditional_apply_and_single_use",
-          "step:rust|Measure the release runtime and durable journal"
-        ],
-        "gap": "Per-candidate memory measurements and proof under overload must accompany bounded queue observations."
+          "step:rust|Measure the release runtime and durable journal",
+          "step:rust|Retain runtime measurements"
+        ]
       }
     ]
   },
@@ -414,6 +421,7 @@
     "rust:chat/fork_captures_only_checkpoints_visible_at_the_cursor": "apps/tenon/tests/chat.rs",
     "rust:chat/forks_at_exact_cursor_without_replaying_or_following_the_source": "apps/tenon/tests/chat.rs",
     "rust:chat/missing_remote_credential_denies_the_turn_before_admission": "apps/tenon/tests/chat.rs",
+    "rust:chat/truncated_stream_quarantines_and_another_turn_cannot_retry_it": "apps/tenon/tests/chat.rs",
     "rust:checkpoints/snapshot_preview_conditional_apply_and_single_use": "apps/tenon/tests/checkpoints.rs",
     "rust:cli/backs_up_and_restores_history_without_overwriting_an_existing_home": "apps/tenon/tests/cli.rs",
     "rust:cli/validates_the_spec_example_and_rejects_cycles": "apps/tenon/tests/cli.rs",
@@ -442,6 +450,7 @@
     "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text": "apps/tenon/tests/http_workflows.rs",
     "rust:http_workflows/conditional_mutations_replay_original_success_and_keep_layout_independent": "apps/tenon/tests/http_workflows.rs",
     "rust:http_workflows/loopback_authentication_and_origin_checks_precede_storage": "apps/tenon/tests/http_workflows.rs",
+    "rust:http_workflows/remote_run_controls_replay_receipts_under_the_server_home_lock": "apps/tenon/tests/http_workflows.rs",
     "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports": "apps/tenon/tests/http_workflows.rs",
     "rust:mcp_connections/sealing_checks_arguments_and_restoring_closes_the_exact_owner_grant": "apps/tenon/tests/mcp_connections.rs",
     "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog": "apps/tenon/tests/mcp_connections.rs",
