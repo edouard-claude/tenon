@@ -121,6 +121,7 @@ pub(crate) fn recover_run(
     }
     let mcp:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.mcp_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|row|row.get(0)).optional()?.flatten();
     let delegated:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.codex_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|r|r.get(0)).optional()?.flatten();
+    let command:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.command_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|r|r.get(0)).optional()?.flatten();
     let mut ambiguous =
         original == RunState::BlockedUnknown || external_runner_at_loss(db, run, projection)?;
     let mut cursor = String::new();
@@ -194,6 +195,10 @@ pub(crate) fn recover_run(
         }
         if delegated.as_deref() == Some(&seal) {
             data["receipt_ref"] = json!(crate::codex::recover(db, blobs, &seal, to, at)?);
+        }
+        if command.as_deref() == Some(&seal) {
+            data["receipt_ref"] =
+                json!(crate::commands::recovery_receipt(db, blobs, &seal, to, at)?);
         }
         append_recovery_event(db, run, &mut projection, at, "effect.transition", data)?;
     }

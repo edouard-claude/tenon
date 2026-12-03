@@ -14,6 +14,7 @@ use workflows::WorkflowCommand;
 
 mod delegation;
 mod mcp_connections;
+mod process;
 mod runs;
 mod tui;
 #[derive(Parser)]
@@ -29,6 +30,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Register and supervise a sealed, read-only local command profile.
+    Process {
+        #[command(subcommand)]
+        command: process::Command,
+    },
     /// Manage versioned settings, profiles, contracts and workflows locally or via HTTP.
     Catalog(catalog::Options),
     /// Prepare and execute a sealed read-only Codex turn in a Linux isolation profile.
@@ -334,6 +340,7 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Process { command } => process::execute(&home, command)?,
         Command::Catalog(options) => catalog::execute(options, &home, revision)?,
         Command::Delegate { command } => delegation::execute(&home, revision.as_ref(), command)?,
         Command::Tui(options) => tui::launch(options)?,

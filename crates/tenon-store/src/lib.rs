@@ -19,6 +19,7 @@ mod journal;
 mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 pub mod codex;
+pub mod commands;
 mod migration;
 pub mod plugin_effects;
 pub mod plugins;
@@ -71,8 +72,8 @@ pub enum Error {
 pub mod mcp;
 pub mod resources;
 pub mod runs;
-pub const STORE_VERSION: i64 = 11;
 pub mod uploads;
+pub const STORE_VERSION: i64 = 12;
 pub mod workspaces;
 
 pub struct Store {

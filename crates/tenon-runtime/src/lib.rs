@@ -22,4 +22,6 @@ pub mod settings;
 
 pub mod workflow_driver;
 
+pub mod process;
+mod selected_files;
 pub mod telemetry;

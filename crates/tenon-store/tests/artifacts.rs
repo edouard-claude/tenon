@@ -137,7 +137,7 @@ fn restore_of_format_two_preserves_history_and_migrates_on_open() {
     .unwrap();
     drop(Store::open(&old).unwrap());
     let db = Connection::open(old.join("tenon.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE workflow_sessions; DROP TABLE contract_heads; DROP TABLE codex_turns; DROP TABLE mcp_connections; DROP TABLE plugin_audit; DROP TABLE plugins; DROP TABLE plugin_versions; DROP TABLE workflow_children; DROP TABLE run_requests; DROP TABLE managed_sessions; DROP TABLE session_forks; DROP TABLE fires; DROP TABLE schedules; DROP TABLE schedule_revisions; DROP TABLE idempotency; DROP TABLE local_owner; DROP TABLE workspaces; DROP TABLE artifacts; PRAGMA user_version=2;")
+    db.execute_batch("DROP TABLE command_proposals; DROP TABLE command_profiles; DROP TABLE workflow_sessions; DROP TABLE contract_heads; DROP TABLE codex_turns; DROP TABLE mcp_connections; DROP TABLE plugin_audit; DROP TABLE plugins; DROP TABLE plugin_versions; DROP TABLE workflow_children; DROP TABLE run_requests; DROP TABLE managed_sessions; DROP TABLE session_forks; DROP TABLE fires; DROP TABLE schedules; DROP TABLE schedule_revisions; DROP TABLE idempotency; DROP TABLE local_owner; DROP TABLE workspaces; DROP TABLE artifacts; PRAGMA user_version=2;")
         .unwrap();
     drop(db);
     let restored = tmp.path().join("migrated");
@@ -173,7 +173,7 @@ fn format_three_upgrade_saves_an_independent_blob_snapshot() {
     let blob = store.put_artifact("text/plain", b"prior content").unwrap();
     drop(store);
     let db = rusqlite::Connection::open(home.path().join("tenon.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE workflow_sessions; DROP TABLE contract_heads; DROP TABLE codex_turns; DROP TABLE mcp_connections; DROP TABLE plugin_audit; DROP TABLE plugins; DROP TABLE plugin_versions; DROP TABLE workflow_children; DROP TABLE run_requests; DROP TABLE managed_sessions; DROP TABLE session_forks; DROP TABLE fires; DROP TABLE schedules; DROP TABLE schedule_revisions; DROP TABLE idempotency; DROP TABLE local_owner; DROP TABLE workspaces; DROP TABLE workflow_layouts; DROP TABLE workflow_heads; DROP TABLE workflow_revisions; PRAGMA user_version=3;").unwrap();
+    db.execute_batch("DROP TABLE command_proposals; DROP TABLE command_profiles; DROP TABLE workflow_sessions; DROP TABLE contract_heads; DROP TABLE codex_turns; DROP TABLE mcp_connections; DROP TABLE plugin_audit; DROP TABLE plugins; DROP TABLE plugin_versions; DROP TABLE workflow_children; DROP TABLE run_requests; DROP TABLE managed_sessions; DROP TABLE session_forks; DROP TABLE fires; DROP TABLE schedules; DROP TABLE schedule_revisions; DROP TABLE idempotency; DROP TABLE local_owner; DROP TABLE workspaces; DROP TABLE workflow_layouts; DROP TABLE workflow_heads; DROP TABLE workflow_revisions; PRAGMA user_version=3;").unwrap();
     drop(db);
     let upgraded = tenon_store::Store::open(home.path()).unwrap();
     assert_eq!(

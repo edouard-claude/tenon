@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Component, Path},
     sync::Mutex,
     time::{Duration, SystemTime},
 };
@@ -39,7 +38,7 @@ pub enum Error {
 impl Error {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Invalid => 2,
+            Self::Invalid | Self::Store(tenon_store::Error::Invalid) => 2,
             Self::Denied | Self::Confinement(_) | Self::Store(tenon_store::Error::Stale) => 3,
             Self::Unknown => 5,
             _ => 4,
@@ -66,10 +65,6 @@ struct Policy {
     wall_seconds: u32,
     files: BTreeMap<String, String>,
 }
-fn safe(path: &str) -> bool {
-    let path = Path::new(path);
-    !path.as_os_str().is_empty() && path.components().all(|c|matches!(c,Component::Normal(n) if n.to_str().is_some_and(|v|!v.starts_with('.') && !v.chars().any(char::is_control))))
-}
 pub struct Proposal<'a> {
     pub workspace: &'a WorkspaceId,
     pub profile: &'a str,
@@ -94,34 +89,7 @@ pub fn prepare(db: &mut Store, cfg: &ConfigRevision, p: Proposal<'_>) -> Result<
     {
         return Err(Error::Invalid);
     }
-    let (ws, fd) = db.open_workspace_root(p.workspace)?;
-    db.require_settled_workspace(&ws.revision)?;
-    let source = tenon_workspace::Workspace::from_directory(
-        ws.id.clone(),
-        ws.revision.clone(),
-        fd,
-        2 * 1024 * 1024,
-    )
-    .map_err(|_| Error::Denied)?;
-    let mut files = BTreeMap::new();
-    let mut total = 0;
-    for path in p.files {
-        if !safe(path) || files.contains_key(path) {
-            return Err(Error::Invalid);
-        }
-        let bytes = source
-            .checkpoint_file(path)
-            .map_err(|_| Error::Denied)?
-            .ok_or(Error::Invalid)?;
-        total += bytes.len();
-        if total > 8 * 1024 * 1024 {
-            return Err(Error::Invalid);
-        }
-        files.insert(
-            path.clone(),
-            db.put_artifact("application/octet-stream", &bytes)?.digest,
-        );
-    }
+    let (revision, files) = crate::selected_files::capture(db, p.workspace, p.files)?;
     let policy = Policy {
         container: ROOT_IMAGE.into(),
         binary: LINUX_BINARY.into(),
@@ -145,8 +113,8 @@ pub fn prepare(db: &mut Store, cfg: &ConfigRevision, p: Proposal<'_>) -> Result<
     let e = Effect {
         version: 1,
         principal: db.owner_id()?,
-        workspace_id: ws.id,
-        workspace_revision: ws.revision,
+        workspace_id: p.workspace.clone(),
+        workspace_revision: revision,
         run_id: format!("run_{}", ulid::Ulid::new())
             .parse()
             .map_err(|_| Error::Invalid)?,
@@ -256,25 +224,7 @@ pub async fn dispatch(
         {
             return Err(Error::Denied);
         }
-        for (path, artifact) in &policy.files {
-            if !safe(path) {
-                return Err(Error::Denied);
-            }
-            let file = workspace.join(path);
-            fs::create_dir_all(file.parent().ok_or(Error::Invalid)?).map_err(|_| Error::Failed)?;
-            for parent in file
-                .parent()
-                .ok_or(Error::Invalid)?
-                .ancestors()
-                .take_while(|p| p.starts_with(&workspace))
-            {
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o755))
-                    .map_err(|_| Error::Failed)?;
-            }
-            fs::write(&file, db.read_artifact(artifact)?).map_err(|_| Error::Failed)?;
-            fs::set_permissions(file, fs::Permissions::from_mode(0o444))
-                .map_err(|_| Error::Failed)?;
-        }
+        crate::selected_files::stage(&db, &policy.files, &workspace)?;
         let Operation::DelegatedTurn {
             input_ref,
             thread_id: None,

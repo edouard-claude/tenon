@@ -110,50 +110,10 @@ impl Container {
         Ok(value)
     }
     fn docker(&self) -> std::process::Command {
-        let mut c = std::process::Command::new("/usr/bin/docker");
-        c.env_clear()
-            .arg("--host")
-            .arg("unix:///var/run/docker.sock")
-            .arg("--config")
-            .arg(self.files.path());
-        c
+        local_command(self.files.path())
     }
     fn run(&self, args: &[&str]) -> Result<String, Error> {
-        let file = tempfile::tempfile().map_err(|_| Error::Transport)?;
-        let mut child = self
-            .docker()
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(file.try_clone().map_err(|_| Error::Transport)?)
-            .spawn()
-            .map_err(|_| Error::NoIsolation)?;
-        let start = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait().map_err(|_| Error::Transport)? {
-                if !status.success() {
-                    return Err(Error::NoIsolation);
-                }
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(8) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        use std::io::Seek;
-        let mut file = file;
-        file.rewind().map_err(|_| Error::Transport)?;
-        let mut result = String::new();
-        file.take(4097)
-            .read_to_string(&mut result)
-            .map_err(|_| Error::Transport)?;
-        if result.len() > 4096 {
-            return Err(Error::Limit);
-        }
-        Ok(result.trim().into())
+        control(self.files.path(), args)
     }
     fn check_companion(&self) -> Result<(), Error> {
         // Docker's inspect template receives null for unset CapAdd, PidMode and
@@ -316,4 +276,49 @@ impl Drop for Container {
     fn drop(&mut self) {
         let _ = self.run(&["rm", "--force", &self.name]);
     }
+}
+pub fn local_command(config: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new("/usr/bin/docker");
+    c.env_clear()
+        .arg("--host")
+        .arg("unix:///var/run/docker.sock")
+        .arg("--config")
+        .arg(config);
+    c
+}
+pub fn control(config: &Path, args: &[&str]) -> Result<String, Error> {
+    let file = tempfile::tempfile().map_err(|_| Error::Transport)?;
+    let mut child = local_command(config)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(file.try_clone().map_err(|_| Error::Transport)?)
+        .spawn()
+        .map_err(|_| Error::NoIsolation)?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|_| Error::Transport)? {
+            if !status.success() {
+                return Err(Error::NoIsolation);
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    use std::io::Seek;
+    let mut file = file;
+    file.rewind().map_err(|_| Error::Transport)?;
+    let mut result = String::new();
+    file.take(4097)
+        .read_to_string(&mut result)
+        .map_err(|_| Error::Transport)?;
+    if result.len() > 4096 {
+        return Err(Error::Limit);
+    }
+    Ok(result.trim().into())
 }

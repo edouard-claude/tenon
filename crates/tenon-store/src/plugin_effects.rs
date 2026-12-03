@@ -27,6 +27,7 @@ pub enum Step<'a> {
     Failed(&'a str),
     Unknown(&'a str),
     Unsent(&'a str),
+    CommandNeverStarted(&'a str),
 }
 
 fn policy(db: &Connection, id: &str, revision: &str) -> Result<Vec<u8>, Error> {
@@ -190,6 +191,9 @@ impl Store {
     ) -> Result<Option<String>, Error> {
         self.pending_tool_seal(run, "$.pinned_revisions.codex_seal")
     }
+    pub fn pending_command_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
+        self.pending_tool_seal(run, "$.pinned_revisions.command_seal")
+    }
     pub fn pending_mcp_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
         self.pending_tool_seal(run, "$.pinned_revisions.mcp_seal")
     }
@@ -290,12 +294,21 @@ pub(crate) fn apply_step(
     let e = seal.effect();
     let mcp = matches!(e.operation, Operation::Mcp { .. });
     let delegated = matches!(e.operation, Operation::DelegatedTurn { .. });
+    let command = matches!(e.operation, Operation::Process { .. });
     let (pin, adapter_pin) = match e.operation {
+        Operation::Process { .. } => ("command_seal", "command_profile"),
         Operation::Mcp { .. } => ("mcp_seal", "mcp_connection"),
         Operation::DelegatedTurn { .. } => ("codex_seal", "codex_backend"),
         _ => ("plugin_seal", "plugin"),
     };
     match &e.operation {
+        Operation::Process { command_id, .. }
+            if command_id == &e.adapter_id
+                && e.capabilities == ["process_run"]
+                && !matches!(
+                    step,
+                    Step::PrepareNode { .. } | Step::ClaimNode { .. } | Step::CloseNode
+                ) => {}
         Operation::DelegatedTurn {
             backend_profile, ..
         } if backend_profile == &e.adapter_id
@@ -322,10 +335,17 @@ pub(crate) fn apply_step(
     let state = journal::projection(tx, e.run_id.as_str())?;
     let at = now(tx)?;
     let ctx = WriterContext { tx, seal, at };
-    let external_settlement = (mcp || delegated)
+    if matches!(step, Step::CommandNeverStarted(_)) && !command {
+        return Err(Error::Invalid);
+    }
+    let external_settlement = (mcp || delegated || command)
         && matches!(
             step,
-            Step::Unsent(_) | Step::Unknown(_) | Step::Succeeded(_) | Step::Failed(_)
+            Step::Unsent(_)
+                | Step::CommandNeverStarted(_)
+                | Step::Unknown(_)
+                | Step::Succeeded(_)
+                | Step::Failed(_)
         );
     let cancel_settlement =
         external_settlement && state.state == Some(RunState::Cancelling) && state.cancel_requested;
@@ -352,7 +372,7 @@ pub(crate) fn apply_step(
             |r| r.get(0),
         )?;
         standalone = bound;
-        if (mcp || delegated) && !standalone {
+        if (mcp || delegated || command) && !standalone {
             return Err(Error::Stale);
         }
         if !standalone {
@@ -392,6 +412,14 @@ pub(crate) fn apply_step(
     }
     if checks_authority(&step) {
         match &e.operation {
+            Operation::Process { .. } => {
+                let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM command_proposals p JOIN command_profiles c ON c.name=p.command AND c.epoch=p.epoch, workspaces w, local_owner o
+                     WHERE p.seal=?1 AND c.name=?2 AND c.revision=?3 AND c.enabled=1 AND w.id=?4 AND w.revision=?5 AND o.principal=?6 AND julianday(?7)>julianday('now'))",
+                    params![seal.digest(),e.adapter_id,e.adapter_revision,e.workspace_id.as_str(),e.workspace_revision,e.principal.as_str(),e.expires_at],|r|r.get(0))?;
+                if !valid {
+                    return Err(Error::Stale);
+                }
+            }
             Operation::DelegatedTurn { .. } => {
                 let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns d,local_owner o,workspaces w WHERE d.seal=?1 AND d.run_id=?2 AND d.effect_id=?3 AND d.owner=o.principal AND o.principal=?4 AND d.workspace=w.id AND w.id=?5 AND d.workspace_revision=w.revision AND w.revision=?6 AND d.backend_revision=?7 AND d.policy_revision=?8 AND julianday(?9)>julianday('now'))",
                     params![seal.digest(),e.run_id.as_str(),e.effect_id.as_str(),e.principal.as_str(),e.workspace_id.as_str(),e.workspace_revision,e.adapter_revision,e.policy_revision,e.expires_at],|r|r.get(0))?;
@@ -557,7 +585,9 @@ pub(crate) fn apply_step(
             ctx.effect(
                 Some("dispatching"),
                 "unknown",
-                if delegated {
+                if command {
+                    "process_outcome_unknown"
+                } else if delegated {
                     "delegated_outcome_unknown"
                 } else {
                     "mcp_reply_unknown"
@@ -571,44 +601,33 @@ pub(crate) fn apply_step(
                     "running"
                 },
                 "blocked_unknown",
-                if delegated {
+                if command {
+                    "process_outcome_unknown"
+                } else if delegated {
                     "delegated_outcome_unknown"
                 } else {
                     "mcp_reply_unknown"
                 },
             )?;
         }
-        Step::Unsent(receipt) => {
-            ctx.effect(
-                Some("authorized"),
-                "unsent",
-                if delegated {
-                    "delegated_unsent"
-                } else {
-                    "mcp_predispatch_failure"
-                },
-                Some(receipt),
-            )?;
-            if cancel_settlement {
-                ctx.run(
-                    "cancelling",
-                    "cancelled",
-                    if delegated {
-                        "delegated_unsent"
-                    } else {
-                        "mcp_predispatch_failure"
-                    },
-                )?;
+        Step::Unsent(receipt) | Step::CommandNeverStarted(receipt) => {
+            let before = if matches!(step, Step::CommandNeverStarted(_)) {
+                "dispatching"
             } else {
-                ctx.run(
-                    "running",
-                    "failed",
-                    if delegated {
-                        "delegated_unsent"
-                    } else {
-                        "mcp_predispatch_failure"
-                    },
-                )?;
+                "authorized"
+            };
+            let reason = if command {
+                "process_unsent"
+            } else if delegated {
+                "delegated_unsent"
+            } else {
+                "mcp_predispatch_failure"
+            };
+            ctx.effect(Some(before), "unsent", reason, Some(receipt))?;
+            if cancel_settlement {
+                ctx.run("cancelling", "cancelled", reason)?;
+            } else {
+                ctx.run("running", "failed", reason)?;
             }
         }
         Step::Succeeded(receipt) | Step::Failed(receipt) => {
@@ -660,7 +679,7 @@ pub(crate) fn recover_restored_tools(
             .query_row(
                 "SELECT a.run_id FROM views a JOIN views r ON a.run_id=r.run_id
              WHERE a.collection='run' AND a.key='admission' AND a.run_id>?1
-             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal'),json_extract(a.value,'$.pinned_revisions.codex_seal')) IS NOT NULL
+             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal'),json_extract(a.value,'$.pinned_revisions.codex_seal'),json_extract(a.value,'$.pinned_revisions.command_seal')) IS NOT NULL
              AND r.collection='run' AND r.key=r.run_id
              AND json_extract(r.value,'$.attempt_active')=1 ORDER BY a.run_id LIMIT 1",
                 [&cursor],

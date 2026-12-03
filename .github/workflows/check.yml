@@ -123,6 +123,8 @@ jobs:
           mkdir "$RUNNER_TEMP/codex-package"
           tar -xzf "$archive" -C "$RUNNER_TEMP/codex-package" tenon
           bash scripts/test-isolated-codex.sh "$RUNNER_TEMP/codex-package/tenon" --live-model
+      - name: Exercise sealed read-only command profiles and descendant cleanup
+        run: python3 scripts/test-process.py "$RUNNER_TEMP/codex-package/tenon"
 
   verify-distribution:
     needs: rust

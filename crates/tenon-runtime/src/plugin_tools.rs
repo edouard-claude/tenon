@@ -314,6 +314,17 @@ pub fn pending_approval(
         let seal = read_seal(store, &digest).map_err(|_| RunError::Denied)?;
         let details = status(store, &digest).map_err(|_| RunError::Unavailable)?;
         (seal, details["input"].clone(), details["limits"].clone())
+    } else if let Some(digest) = store.pending_command_seal(id)? {
+        let seal = crate::process::read(store, &digest).map_err(|_| RunError::Denied)?;
+        let input =
+            serde_json::to_value(&seal.effect().operation).map_err(|_| RunError::Unavailable)?;
+        let profile: Value =
+            serde_json::from_slice(&store.read_artifact(&seal.effect().adapter_revision)?)
+                .map_err(|_| RunError::Unavailable)?;
+        let scope: Value =
+            serde_json::from_slice(&store.read_artifact(&seal.effect().policy_revision)?)
+                .map_err(|_| RunError::Unavailable)?;
+        (seal, input, json!({"profile":profile,"scope":scope}))
     } else if let Some(digest) = store.pending_delegation_seal(id)? {
         let seal = crate::delegation::read(store, &digest).map_err(|_| RunError::Denied)?;
         let Operation::DelegatedTurn { input_ref, .. } = &seal.effect().operation else {
@@ -372,6 +383,7 @@ pub fn decide_run(
     }
     let seal = read_seal(store, &request.seal)
         .or_else(|_| crate::mcp_tools::read_seal(store, &request.seal).map_err(|_| Error::Denied))
+        .or_else(|_| crate::process::read(store, &request.seal).map_err(|_| Error::Denied))
         .or_else(|_| crate::delegation::read(store, &request.seal).map_err(|_| Error::Denied))
         .map_err(|_| tenon_store::runs::RunError::Denied)?;
     store.approve_plugin_run(id, &seal, request, key)
