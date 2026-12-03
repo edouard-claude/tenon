@@ -263,6 +263,36 @@ def exercise_schedule(browser, origin, workspace, revision):
     browser.wait_for(f"!!document.querySelector('a[href={json.dumps(detail)}]')")
 
 
+def atelier_keyboard(browser, origin, session):
+    browser.wait_for("!!document.querySelector('[data-atelier-ready]')")
+    browser.evaluate("document.querySelector('#input').focus()")
+    browser.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'k',ctrlKey:true,bubbles:true,cancelable:true}))")
+    browser.wait_for("document.activeElement?.id === 'atelier-command-filter'")
+    browser.evaluate("document.activeElement.value = 'no-match-command-298832'; document.activeElement.dispatchEvent(new Event('input',{bubbles:true}))")
+    assert browser.evaluate("document.querySelectorAll('#atelier-command-list li:not([hidden])').length === 0")
+    browser.evaluate("document.activeElement.value = ''; document.activeElement.dispatchEvent(new Event('input',{bubbles:true}))")
+    browser.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))")
+    browser.wait_for("!!document.activeElement.closest('#atelier-command-list a')")
+    browser.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
+    browser.wait_for("!document.querySelector('#atelier-dialog').open && document.activeElement?.id === 'input'")
+
+    for section in ("navigation", "execution"):
+        trigger = f"[data-atelier-open={section}]"
+        panel = f"[data-atelier-panel={section}]"
+        browser.evaluate(f"document.querySelector('{trigger}').click()")
+        browser.wait_for(f"!!document.querySelector('#atelier-dialog[open] {panel}')")
+        browser.activate('#atelier-dialog [data-atelier-close]')
+        browser.wait_for(f"!document.querySelector('#atelier-dialog').open && !!document.querySelector('[data-atelier] {panel}')")
+
+    browser.evaluate("document.querySelector('#input').value='draft from this session'; document.querySelector('#input').dispatchEvent(new Event('input',{bubbles:true}))")
+    browser.navigate(origin + session)
+    browser.wait_for("document.querySelector('[data-atelier-ready]') && document.querySelector('#input').value === 'draft from this session'")
+    for flags in ("shiftKey:true", "isComposing:true", "keyCode:229"):
+        unhandled = browser.evaluate(f"document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',bubbles:true,cancelable:true,{flags}}}))")
+        assert unhandled, f"composer intercepted modified/IME Enter ({flags})"
+    assert browser.evaluate("location.pathname") == session
+
+
 def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.navigate(origin + "/sessions/-/new")
     browser.wait_for("!!document.querySelector('#workspace')")
@@ -270,8 +300,9 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.activate("main button")
     browser.wait_for("!!document.querySelector('#composer')")
     session = browser.evaluate("location.pathname")
+    atelier_keyboard(browser, origin, session)
     browser.value("#input", "Read <user> input")
-    browser.activate("#composer button")
+    browser.activate("#input")
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
     run = browser.evaluate("document.querySelector('#live-run').dataset.run")
     cursor = request("/v1/runs/" + run)[0]["last_seq"]

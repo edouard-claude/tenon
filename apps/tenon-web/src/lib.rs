@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use tenon_protocol::workflow::{Condition, Edge, Node, NodeKind, Workflow};
 
 #[cfg(target_arch = "wasm32")]
+mod atelier;
+#[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod live;

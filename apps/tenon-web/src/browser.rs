@@ -523,6 +523,9 @@ pub fn start() {
         return;
     };
     link_session_selectors(&document);
+    if let Ok(Some(shell)) = document.query_selector("[data-atelier]") {
+        crate::atelier::start(&document, shell);
+    }
     if let Some(root) = document.get_element_by_id("live-run") {
         crate::live::start(window.clone(), document.clone(), root);
     }
