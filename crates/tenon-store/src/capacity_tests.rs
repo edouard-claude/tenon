@@ -225,7 +225,16 @@ fn journal_commit_survives_process_loss_at_transaction_boundaries() {
             .unwrap();
         assert_eq!(status.code(), Some(code), "{point}");
         for _ in 0..2 {
-            let db = Store::open(home.path()).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            let db = loop {
+                match Store::open(home.path()) {
+                    Ok(db) => break db,
+                    Err(Error::Busy) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("reopen after {point}: {error}"),
+                }
+            };
             db.verify_projections().unwrap();
             let events = db.events_after(&id, Counter::default(), 2).unwrap();
             assert_eq!(events.len(), usize::from(committed), "{point}");
