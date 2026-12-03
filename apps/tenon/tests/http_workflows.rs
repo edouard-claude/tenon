@@ -2368,7 +2368,7 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
     };
     db.append(&claim, lost.generation).unwrap();
     drop(db);
-    let server = Server::start_config(home, Some(path));
+    let mut server = Server::start_config(home, Some(path));
     let origin = format!("http://{}", server.addr);
     let missing = root.path().join("must-not-be-opened.toml");
     let run_cli = |args: &[&str], token: &str, env_origin: bool| {
@@ -2414,6 +2414,53 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
         "--expected-seq",
         admitted["last_seq"].as_str().unwrap(),
     ];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = rt
+        .block_on(tenon_sdk::Client::remote(&origin, owner))
+        .unwrap();
+    {
+        let detached = client.run(id.parse().unwrap());
+        let observed = rt.block_on(detached.inspect()).unwrap();
+        assert_eq!(observed.run.session_id, session.id);
+        assert_eq!(observed.run.id.as_str(), id);
+    }
+    let mut tui = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .args(["tui", "--batch", "--origin", &origin, "--run", id])
+        .env("TENON_API_TOKEN", owner)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    tui.stdin
+        .take()
+        .unwrap()
+        .write_all(b"/inspect\n/quit\n")
+        .unwrap();
+    let terminal = tui.wait_with_output().unwrap();
+    assert!(
+        terminal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&terminal.stderr)
+    );
+    assert!(String::from_utf8_lossy(&terminal.stdout).contains(id));
+    let cookie = server.browser_session();
+    let inspected = server.browse("GET", &format!("/runs/{id}"), &cookie, &[]);
+    assert!(inspected.body.as_str().unwrap().contains("queued"));
+    let result = server.browse(
+        "POST",
+        &format!("/runs/{id}/cancel"),
+        &cookie,
+        &[
+            ("csrf", hidden(&inspected, "csrf")),
+            ("key", KEY_C),
+            ("expected_seq", admitted["last_seq"].as_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.status, 303);
     let cancelled = ok(&cancel, true);
     assert_eq!(cancelled["state"], "cancelled");
     assert_eq!(ok(&cancel, false), cancelled);
@@ -2452,6 +2499,21 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
         "cancelled"
     );
     assert!(!missing.exists());
+    let inspected = rt
+        .block_on(client.run(id.parse().unwrap()).inspect())
+        .unwrap();
+    assert_eq!(inspected.run.id.as_str(), id);
+    assert_eq!(serde_json::to_value(&inspected.run).unwrap(), cancelled);
+    let preserved = std::mem::replace(&mut server._dir, tempfile::tempdir().unwrap());
+    drop(server);
+    let local = tenon_sdk::Client::embedded_operator(preserved.path(), Some(config)).unwrap();
+    let embedded = rt
+        .block_on(local.run(id.parse().unwrap()).inspect())
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(embedded).unwrap(),
+        serde_json::to_value(inspected).unwrap()
+    );
 }
 
 #[test]
