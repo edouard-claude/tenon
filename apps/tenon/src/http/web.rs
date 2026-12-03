@@ -364,6 +364,7 @@ struct Inspector<'a> {
     next: String,
 }
 struct EventRow {
+    artifacts: Vec<(&'static str, String)>,
     sequence: u64,
     kind: String,
     at: String,
@@ -422,6 +423,7 @@ async fn inspect(
                 }
                 cursor = event.seq;
                 rows.push(EventRow {
+                    artifacts: super::artifacts::references(&event),
                     sequence: cursor.get(),
                     kind: event.kind,
                     at: event.at,

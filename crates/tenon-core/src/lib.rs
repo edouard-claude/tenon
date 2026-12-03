@@ -72,6 +72,10 @@ identifier!(EffectId, "fx_", "eff_");
 pub struct Counter(u64);
 
 impl Counter {
+    pub fn previous(self) -> Option<Self> {
+        self.0.checked_sub(1).map(Self)
+    }
+
     pub fn next(self) -> Option<Self> {
         self.0.checked_add(1).map(Self)
     }

@@ -718,6 +718,25 @@ fn browser_transcript_and_run_inspection_show_durable_text() {
     let inspect = server.browse("GET", &format!("/runs/{run}"), &cookie, &[]);
     let html = inspect.body.as_str().unwrap();
     assert!(html.contains("succeeded") && html.contains("run.transition"));
+    let url = html
+        .split("href=\"")
+        .filter_map(|rest| rest.split_once('"'))
+        .find(|(path, label)| {
+            path.contains("/artifacts/") && label.starts_with(">Download content_ref")
+        })
+        .unwrap()
+        .0;
+    let blob = server.browse("GET", url, &cookie, &[]);
+    assert_eq!(blob.status, 200);
+    assert_eq!(blob.headers["content-type"], "application/octet-stream");
+    assert!(blob.headers["content-disposition"].starts_with("attachment"));
+    assert_eq!(blob.headers["x-content-type-options"], "nosniff");
+    assert_eq!(server.browse("GET", url, "", &[]).status, 401);
+    let (prefix, _) = url.rsplit_once('/').unwrap();
+    assert_eq!(
+        server.get(&format!("{prefix}/{}", "0".repeat(64))).status,
+        404
+    );
 }
 
 #[test]

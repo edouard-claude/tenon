@@ -29,6 +29,7 @@ use tokio::{
     task::JoinSet,
 };
 
+mod artifacts;
 mod browser_auth;
 mod contracts;
 mod management;
@@ -398,6 +399,7 @@ fn router(api: Api, mcp: Router<Api>) -> Router {
         .merge(management::router())
         .merge(metrics::routes())
         .merge(contracts::routes())
+        .merge(artifacts::routes())
         .merge(workspaces::router())
         .merge(settings::routes())
         .route("/v1/workflows", get(workflows::list))

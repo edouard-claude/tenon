@@ -10,6 +10,6 @@
 <button name="granted" value="true">Approve gate</button><button name="granted" value="false">Deny gate</button></form>{% endfor %}
 {% if !id.is_empty() %}<p><a href="/v1/runs/{{ id }}/metrics">Run metrics (JSON)</a></p>{% endif %}
 <h2>Journal</h2>{% if events.is_empty() %}<p>No events on this page.</p>{% endif %}
-{% for event in events %}<details class="event"><summary><code>#{{ event.sequence }}</code> {{ event.kind }} <time>{{ event.at }}</time></summary><pre>{{ event.data }}</pre></details>{% endfor %}
+{% for event in events %}<details class="event"><summary><code>#{{ event.sequence }}</code> {{ event.kind }} <time>{{ event.at }}</time></summary><pre>{{ event.data }}</pre>{% for (field, digest) in event.artifacts %}<p><a href="/v1/runs/{{ id }}/events/{{ event.sequence }}/artifacts/{{ digest }}">Download {{ field }}</a> <code>{{ digest }}</code></p>{% endfor %}</details>{% endfor %}
 <div id="live-events"></div>
 {% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next events</a>{% endif %}{% endif %}{% endblock %}
