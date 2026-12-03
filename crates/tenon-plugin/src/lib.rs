@@ -148,6 +148,35 @@ pub struct Plugin {
     capabilities: BTreeSet<String>,
     disabled: Arc<AtomicBool>,
 }
+// Wasmtime may elide unused imports during compilation. Check the declared
+// outer ABI first, including type-only interfaces absent from the runtime linker.
+fn check_host_imports(bytes: &[u8]) -> Result<(), Error> {
+    use wasmparser::{Parser, Payload};
+    let mut depth = 0;
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload.map_err(|_| Error::Component)? {
+            Payload::Version { .. } => depth += 1,
+            Payload::End(_) => depth -= 1,
+            Payload::ComponentImportSection(imports) if depth == 1 => {
+                for import in imports {
+                    let name = import.map_err(|_| Error::Component)?.name;
+                    if !matches!(
+                        name.name,
+                        "tenon:plugin/types@1.0.0" | "tenon:plugin/host@1.0.0"
+                    ) || name.implements.is_some()
+                        || name.external_id.is_some()
+                        || name.version_suffix.is_some()
+                    {
+                        return Err(Error::Component);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Plugin {
     /// Hashes, typechecks imports and validates exports before an operator may activate it.
     pub fn stage(manifest: &[u8], bytes: &[u8], ceiling: Limits) -> Result<Self, Error> {
@@ -162,6 +191,7 @@ impl Plugin {
         if format!("{:x}", Sha256::digest(bytes)) != manifest.sha256 {
             return Err(Error::Digest);
         }
+        check_host_imports(bytes)?;
         let limits = manifest.limits;
         if limits.memory_bytes > ceiling.memory_bytes
             || limits.fuel > ceiling.fuel
