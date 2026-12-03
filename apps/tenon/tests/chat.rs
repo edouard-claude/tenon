@@ -359,3 +359,58 @@ fn fork_captures_only_checkpoints_visible_at_the_cursor() {
     assert_eq!(fork("3")["checkpoint"], "1".repeat(64));
     assert_eq!(fork("4")["checkpoint"], "2".repeat(64));
 }
+
+#[test]
+fn compaction_pins_source_refs_and_preserves_the_exported_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, worker) = fixture(tmp.path(), false, 2);
+    let home = tmp.path().join("state");
+    let text = "été ".repeat(490);
+    let first = json_output(invoke(
+        &home,
+        &config,
+        &["chat", "--agent", "writer", "--json", &text],
+    ));
+    let session = first["session"].as_str().unwrap();
+    let next = "next ".repeat(220);
+    let second = json_output(invoke(
+        &home,
+        &config,
+        &[
+            "chat",
+            "--agent",
+            "writer",
+            "--session",
+            session,
+            "--json",
+            &next,
+        ],
+    ));
+    let requests = worker.join().unwrap();
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["role"], "assistant");
+    let summary: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(summary["covered_turns"], 1);
+    assert_eq!(summary["last_assistant_excerpt"], "answer");
+    assert_eq!(messages[2]["content"], next);
+    let replay = invoke(
+        &home,
+        &config,
+        &["replay", second["run"].as_str().unwrap(), "--after", "0"],
+    );
+    assert!(replay.status.success());
+    let first_event: Value =
+        serde_json::from_slice(replay.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    let summary_ref = first_event["data"]["pinned_revisions"]["context_summary"]
+        .as_str()
+        .unwrap();
+    let record: Value =
+        serde_json::from_slice(&fs::read(home.join("artifacts").join(summary_ref)).unwrap())
+            .unwrap();
+    assert_eq!(record["sources"][0]["run"], first["run"]);
+    assert_eq!(record["summary"], summary);
+    let export = json_output(invoke(&home, &config, &["sessions", "export", session]));
+    assert_eq!(export["turns"][0]["user"], text);
+    assert_eq!(export["turns"][1]["user"], next);
+}

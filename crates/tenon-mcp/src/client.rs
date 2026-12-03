@@ -236,64 +236,8 @@ impl Peer {
     /// Collects all pages before replacing the previous descriptor set. An invalidation
     /// during discovery discards the partial snapshot and requires a fresh discovery.
     pub async fn discover(&mut self) -> Result<&BTreeMap<String, RemoteTool>, Error> {
-        let initial = self.epoch;
-        let mut next = Value::Null;
-        let mut cursors = BTreeSet::new();
-        let mut staged = BTreeMap::new();
-        let mut bytes = 0usize;
-        for _ in 0..self.limits.max_pages {
-            let args = if next.is_null() {
-                json!({})
-            } else {
-                json!({"cursor":next})
-            };
-            let page = self.exchange("tools/list", args, None).await?;
-            if self.epoch != initial {
-                return Err(Error::StaleDescriptor);
-            }
-            for descriptor in page["tools"].as_array().ok_or(Error::Protocol)? {
-                let name = descriptor["name"]
-                    .as_str()
-                    .filter(|n| !n.is_empty() && n.len() <= 128)
-                    .ok_or(Error::Protocol)?;
-                if descriptor["inputSchema"]["type"] != "object" {
-                    return Err(Error::Protocol);
-                }
-                let canonical =
-                    tenon_protocol::json::canonical(descriptor).map_err(|_| Error::Protocol)?;
-                bytes = bytes.checked_add(canonical.len()).ok_or(Error::Limit)?;
-                if bytes > self.limits.catalog_bytes || staged.len() >= self.limits.max_tools {
-                    return Err(Error::Limit);
-                }
-                let qualified_name = format!("{}:{name}", self.name);
-                let remote = RemoteTool {
-                    qualified_name: qualified_name.clone(),
-                    name: name.into(),
-                    revision: format!("{:x}", Sha256::digest(&canonical)),
-                    descriptor: descriptor.clone(),
-                };
-                if staged.insert(qualified_name, remote).is_some() {
-                    return Err(Error::Protocol);
-                }
-            }
-            match page.get("nextCursor") {
-                None => {
-                    self.catalog = staged;
-                    return Ok(&self.catalog);
-                }
-                Some(cursor) => {
-                    let cursor = cursor
-                        .as_str()
-                        .filter(|c| !c.is_empty())
-                        .ok_or(Error::Protocol)?;
-                    if !cursors.insert(cursor.to_owned()) {
-                        return Err(Error::Protocol);
-                    }
-                    next = json!(cursor);
-                }
-            }
-        }
-        Err(Error::Limit)
+        self.catalog = collect_tools(self, self.name.clone(), self.limits).await?;
+        Ok(&self.catalog)
     }
 
     /// The caller must already hold a current Gate decision for this connection,
@@ -348,4 +292,83 @@ impl Drop for Peer {
             }
         }
     }
+}
+pub(crate) trait Discovery {
+    fn page(
+        &mut self,
+        args: Value,
+    ) -> impl std::future::Future<Output = Result<Value, Error>> + Send;
+    fn epoch(&self) -> u64;
+}
+impl Discovery for Peer {
+    async fn page(&mut self, args: Value) -> Result<Value, Error> {
+        self.exchange("tools/list", args, None).await
+    }
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+pub(crate) async fn collect_tools(
+    client: &mut impl Discovery,
+    connection: String,
+    limits: Limits,
+) -> Result<BTreeMap<String, RemoteTool>, Error> {
+    let initial = client.epoch();
+    let mut next = Value::Null;
+    let mut cursors = BTreeSet::new();
+    let mut staged = BTreeMap::new();
+    let mut bytes = 0usize;
+    for _ in 0..limits.max_pages {
+        let args = if next.is_null() {
+            json!({})
+        } else {
+            json!({"cursor":next})
+        };
+        let page = client.page(args).await?;
+        if client.epoch() != initial {
+            return Err(Error::StaleDescriptor);
+        }
+        for descriptor in page["tools"].as_array().ok_or(Error::Protocol)? {
+            let name = descriptor["name"]
+                .as_str()
+                .filter(|n| !n.is_empty() && n.len() <= 128)
+                .ok_or(Error::Protocol)?;
+            if descriptor["inputSchema"]["type"] != "object" {
+                return Err(Error::Protocol);
+            }
+            let canonical =
+                tenon_protocol::json::canonical(descriptor).map_err(|_| Error::Protocol)?;
+            bytes = bytes.checked_add(canonical.len()).ok_or(Error::Limit)?;
+            if bytes > limits.catalog_bytes || staged.len() >= limits.max_tools {
+                return Err(Error::Limit);
+            }
+            let qualified_name = format!("{connection}:{name}");
+            let remote = RemoteTool {
+                qualified_name: qualified_name.clone(),
+                name: name.into(),
+                revision: format!("{:x}", Sha256::digest(&canonical)),
+                descriptor: descriptor.clone(),
+            };
+            if staged.insert(qualified_name, remote).is_some() {
+                return Err(Error::Protocol);
+            }
+        }
+        match page.get("nextCursor") {
+            None => {
+                return Ok(staged);
+            }
+            Some(cursor) => {
+                let cursor = cursor
+                    .as_str()
+                    .filter(|c| !c.is_empty())
+                    .ok_or(Error::Protocol)?;
+                if !cursors.insert(cursor.to_owned()) {
+                    return Err(Error::Protocol);
+                }
+                next = json!(cursor);
+            }
+        }
+    }
+    Err(Error::Limit)
 }

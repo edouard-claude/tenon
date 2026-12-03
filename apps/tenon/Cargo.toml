@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 tenon-mcp = { path = "../../crates/tenon-mcp" }
+tenon-plugin = { path="../../crates/tenon-plugin" }
+rustix = { version="1", features=["fs"] }
 axum = { version = "0.8", default-features = false, features = ["json", "query", "http1", "tokio"] }
 base64 = "0.22"
 hmac = "0.12"

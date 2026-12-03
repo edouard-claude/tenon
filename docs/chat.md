@@ -48,3 +48,12 @@ The versioned JSON export includes the visible user and assistant text, run IDs,
 origin sessions, states, sequence bounds and the fork's lineage. Text a user
 submitted remains part of their transcript. Provider credentials, host settings,
 local file locations, tool or approval records are outside the export format.
+
+For text chat the runtime reserves a conservative token bound from serialized
+UTF-8 bytes plus message framing. History compaction starts at 80% of the
+profile's effective input budget. It retains recent complete turns and
+summarizes the older prefix using bounded attributed excerpts. The admission
+pins a versioned summary artifact with the covered range, source sessions,
+run sequences and original content digests. Session export and fork continue
+to use the original transcript. If the current input and compacted history
+cannot fit, the command fails before provider dispatch.

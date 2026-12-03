@@ -1,8 +1,9 @@
 # Tenon
 
-Tenon is a local-first runtime for durable agent execution. This development
-version contains the Rust workspace, protocol types, run transition rules,
-an exclusive SQLite journal and static workflow validation.
+Tenon is a local-first runtime for durable agent execution. The development build includes
+a crash-recoverable SQLite journal, workspace registration, text chat with
+OpenRouter and MLX adapters, immutable workflow and schedule registries,
+a Wasmtime component host and MCP transports.
 
 The [implementation epics](specification/IMPLEMENTATION.md) define the full
 scope. The [release contract](specification/RELEASE-CONTRACT.md) and
@@ -41,7 +42,6 @@ Use `tenon --home HOME backup FILE` to snapshot the database, its
 journal deltas and inventoried content-addressed blobs. Restore with `tenon --home NEW_HOME restore FILE`. Both commands
 verify the staged database before publishing it and refuse to overwrite existing data.
 
-
 `tenon workflow import FILE` publishes a definition. Replacements require
 `--if-match REVISION`. Use `workflow list`, `workflow show` and `workflow export`
 to inspect revisions. Layout edits have a separate revision. Upgrading a format
@@ -54,3 +54,8 @@ them. `schedule tick ID` processes one bounded batch under the local owner,
 records each disposition, and queues each admitted run in the same transaction.
 Inspect committed slots with `schedule fires ID`. Use `schedule enable`,
 `disable` or `update` with the current `--if-match` revision.
+
+
+See [chat and session history](docs/chat.md) for profile selection, forks and
+context compaction. The [workflow HTTP API](docs/workflow-api.md) documents
+local authentication, conditional writes, pagination and idempotency.

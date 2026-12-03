@@ -16,6 +16,7 @@ mod journal;
 mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 mod migration;
+pub mod plugins;
 mod recovery;
 mod sessions;
 pub use recovery::RecoveryReport;
@@ -24,6 +25,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("unknown plugin revision")]
+    UnknownPlugin,
     #[error("invalid artifact metadata or artifact exceeds size limit")]
     InvalidArtifact,
     #[error("missing or corrupt artifact {0}")]

@@ -9,7 +9,7 @@ use std::{
 };
 use tenon_core::{Counter, EffectId, RunId, SessionId};
 use tenon_effects::{Effect, Idempotency, Operation, SealedEffect};
-use tenon_inference::{Endpoint, FailureClass, InferenceClient, Limits, Message, Request};
+use tenon_inference::{Endpoint, FailureClass, InferenceClient, Limits, Request};
 use tenon_protocol::{Event, RunState};
 use tenon_store::Store;
 use thiserror::Error;
@@ -63,6 +63,7 @@ struct TurnInfo {
     parent: Option<RunId>,
     agent: String,
 }
+mod context;
 mod history;
 pub use history::{HistoryTurn, SessionExport, export, fork, history};
 #[derive(Debug, Serialize)]
@@ -226,17 +227,17 @@ pub async fn chat(
         (None, Endpoint::Mlx) => None,
         _ => return Err(ChatError::Denied("unsupported credential configuration")),
     };
+    let fork = session
+        .map(|id| store.session_fork(id))
+        .transpose()?
+        .flatten();
     let history = session
-        .map(|s| history(store, s))
+        .map(|s| history::transcript_refs(store, s, fork.as_ref()))
         .transpose()?
         .unwrap_or_default();
     if history.len() >= MAX_HISTORY_TURNS {
         return Err(ChatError::Input("session turn limit exceeded"));
     }
-    let fork = session
-        .map(|id| store.session_fork(id))
-        .transpose()?
-        .flatten();
     if fork.as_ref().is_some_and(|fork| fork.agent != agent_id)
         || history.iter().any(|turn| turn.agent != agent_id)
     {
@@ -273,36 +274,19 @@ pub async fn chat(
         parent: history.last().map(|turn| turn.run.clone()),
         agent: agent_id.into(),
     };
-    let mut messages = vec![Message::System {
-        content: agent.instructions.clone(),
-    }];
-    for turn in history {
-        if turn.assistant.is_some() || turn.source_session != session {
-            messages.push(Message::User { content: turn.user });
-        }
-        if let Some(answer) = turn.assistant {
-            messages.push(Message::Assistant {
-                content: answer,
-                tool_calls: vec![],
-            });
-        }
-    }
-    messages.push(Message::User {
-        content: input.into(),
-    });
-    let context_bytes = serde_json::to_vec(&messages)?;
-    // Conservative reservation for UTF-8 text plus per-message framing, until a pinned tokenizer is available.
-    let input_bound = u32::try_from(context_bytes.len() + messages.len() * 16)
-        .map_err(|_| ChatError::Input("context too large"))?;
-    let output = agent
-        .limits
-        .max_tokens
-        .checked_sub(input_bound)
-        .filter(|v| *v > 0)
-        .ok_or(ChatError::Input("context exceeds agent token budget"))?;
-    if context_bytes.len() > MAX_CONTEXT_BYTES {
-        return Err(ChatError::Input("context byte limit exceeded"));
-    }
+    let context::Context {
+        messages,
+        encoded,
+        output,
+        summary,
+    } = context::assemble(
+        store,
+        &session,
+        &agent.instructions,
+        input,
+        &history,
+        agent.limits.max_tokens,
+    )?;
     let timeout = Duration::from_secs(agent.limits.wall_seconds.into());
     let limits = Limits {
         timeout,
@@ -312,7 +296,7 @@ pub async fn chat(
         .map_err(|e| ChatError::Input(e.reason))?;
     let deadline = Instant::now() + timeout;
     let expires = SystemTime::now() + timeout;
-    let context = store.put_artifact(JSON, &context_bytes)?;
+    let context = store.put_artifact(JSON, &encoded)?;
     let user = store.put_artifact(JSON, &serde_json::to_vec(input)?)?;
     let turn = store.put_artifact(JSON, &serde_json::to_vec(&meta)?)?;
     let run: RunId = typed_id("run")?;
@@ -365,13 +349,16 @@ pub async fn chat(
         seq: Counter::default(),
         generation: Counter::default(),
     };
-    let admission = json!({
+    let mut admission = json!({
         "from": null, "to": "queued", "reason": "chat_admitted",
         "pinned_revisions": {
             "config": revision.revision(), "agent": agent_revision,
             "adapter": adapter_revision, "chat_turn": turn.digest,
         }
     });
+    if let Some(summary) = summary {
+        admission["pinned_revisions"]["context_summary"] = json!(summary);
+    }
     let admit = audit.event("run.transition", admission)?;
     let user_event = audit.message("user", &user.digest)?;
     audit.generation = active;
