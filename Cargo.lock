@@ -1064,6 +1064,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenon-effects"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tenon-core",
+ "thiserror",
+]
+
+[[package]]
 name = "tenon-kernel"
 version = "0.1.0"
 dependencies = [
