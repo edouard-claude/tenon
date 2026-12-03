@@ -273,25 +273,38 @@ fn drive(
             tenon_runtime::workflow::advance_with_config(&mut guard, run, decision.take(), cfg)
                 .map_err(runtime_error)?
         };
-        let Some(child) = status["pending_child"].as_str() else {
+        let children: Vec<tenon_core::RunId> =
+            serde_json::from_value(status["pending_children"].clone())
+                .map_err(|_| (4, "invalid pending workflow children".into()))?;
+        if children.is_empty() {
             return print_json(&status);
-        };
-        let child = child
-            .parse()
-            .map_err(|_| (4, "invalid child identity".into()))?;
+        }
         let path = cfg
             .ok_or_else(|| (3, "workflow agent profile required".into()))?
-            .path()
-            .to_path_buf();
-        if runtime
-            .block_on(tenon_runtime::worker::run_one(
-                db.clone(),
-                path,
-                Some(child),
-            ))
-            .map_err(|e| (4, e.to_string()))?
-            .is_none()
-        {
+            .path();
+        // The DAG limits admissions; each worker additionally claims global capacity under the
+        // store mutex. Drain every task before dropping the exclusive home owner.
+        let progressed = runtime.block_on(async {
+            let mut tasks = tokio::task::JoinSet::new();
+            for child in children {
+                tasks.spawn(tenon_runtime::worker::run_one(
+                    db.clone(),
+                    path.to_owned(),
+                    Some(child),
+                ));
+            }
+            let mut progressed = false;
+            let mut error = None;
+            while let Some(result) = tasks.join_next().await {
+                match result {
+                    Ok(Ok(view)) => progressed |= view.is_some(),
+                    Ok(Err(e)) => error = Some(e.to_string()),
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            error.map_or(Ok(progressed), |e| Err((4, e)))
+        })?;
+        if !progressed {
             return print_json(&status);
         }
     }

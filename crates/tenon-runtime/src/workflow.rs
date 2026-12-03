@@ -346,7 +346,7 @@ struct Coordinator<'a> {
     revision: &'a str,
     graph: &'a Workflow,
     config: Option<&'a ConfigRevision>,
-    next_child: Option<RunId>,
+    pending_children: BTreeMap<String, Option<RunId>>,
     workspace: &'a WorkspaceId,
     engine: WorkflowExecution<'a>,
     nodes: Nodes,
@@ -594,7 +594,9 @@ impl Coordinator<'_> {
             let active = self
                 .nodes
                 .iter()
-                .find(|(_, n)| n.phase == NodePhase::Running)
+                .find(|(id, n)| {
+                    n.phase == NodePhase::Running && !self.pending_children.contains_key(*id)
+                })
                 .map(|(id, n)| ExecutionId {
                     node: id.clone(),
                     ordinal: n.ordinal,
@@ -634,8 +636,9 @@ impl Coordinator<'_> {
                     .any(|n| n.id == execution.node && matches!(n.kind, NodeKind::Agent))
                 {
                     transition(self.store, self.run, RunState::Running, "agent_node")?;
-                    if self.agent(&execution, &inputs)? {
-                        return Ok(());
+                    self.agent(&execution, &inputs)?;
+                    if self.engine.state() == ExecutionState::BlockedUnknown {
+                        break;
                     }
                     continue;
                 }
@@ -682,6 +685,7 @@ impl Coordinator<'_> {
             }
         }
         let state = match self.engine.state() {
+            ExecutionState::Running if !self.pending_children.is_empty() => RunState::Running,
             ExecutionState::AwaitingApproval => RunState::AwaitingApproval,
             ExecutionState::RunnerSucceeded
                 if self.graph.contract_revision.is_some()
@@ -757,7 +761,7 @@ pub fn advance_with_config(
         revision: &s.revision,
         graph: def.workflow(),
         config: cfg,
-        next_child: None,
+        pending_children: BTreeMap::new(),
         workspace: &s.workspace,
         engine,
         nodes,
@@ -766,8 +770,13 @@ pub fn advance_with_config(
     };
     runner.drive(decision)?;
     let p = runner.store.run_projection(run)?;
+    if p.state == Some(RunState::BlockedUnknown) {
+        runner.store.close_quarantined_queue(run)?;
+        runner.pending_children.clear();
+    }
+    let children: Vec<_> = runner.pending_children.into_values().flatten().collect();
     Ok(
-        json!({"run_id":run,"generation":p.generation,"state":p.state,"workflow_revision":s.revision,"nodes":runner.nodes,"pending_child":runner.next_child}),
+        json!({"run_id":run,"generation":p.generation,"state":p.state,"workflow_revision":s.revision,"nodes":runner.nodes,"pending_child":children.first(),"pending_children":children}),
     )
 }
 

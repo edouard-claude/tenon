@@ -123,6 +123,24 @@ impl Store {
 }
 
 impl Store {
+    /// Release queued reservations under a quarantined parent without changing an ambiguous
+    /// child's disposition or treating it as an operator cancellation.
+    pub fn close_quarantined_queue(&mut self, parent: &RunId) -> Result<(), RunError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if journal::projection(&tx, parent.as_str())?.state != Some(RunState::BlockedUnknown) {
+            return Err(RunError::Conflict("parent is not quarantined"));
+        }
+        for child in unsettled(&tx, parent)? {
+            let p = journal::projection(&tx, child.as_str())?;
+            if p.state == Some(RunState::Queued) {
+                cancel(&tx, &child, p)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
     /// Cancel children before closing a parent. Unknown provider outcomes keep both quarantined.
     pub fn quiesce_children(&mut self, parent: &RunId) -> Result<Option<RunState>, RunError> {
         let tx = self
