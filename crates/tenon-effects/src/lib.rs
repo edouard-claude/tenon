@@ -1,7 +1,7 @@
 //! Immutable effect payloads shared by planning, approval and dispatch.
 #![forbid(unsafe_code)]
 
-mod json;
+use tenon_protocol::json;
 
 use std::sync::LazyLock;
 
@@ -155,7 +155,7 @@ impl SealedEffect {
         if bytes.len() > max_bytes {
             return Err(SealError::TooLarge);
         }
-        let value = tenon_protocol::json::parse_strict(bytes)?;
+        let value = json::parse_strict(bytes)?;
         if let Err(error) = EFFECT_SCHEMA.validate(&value) {
             return Err(SealError::Schema(error.instance_path.to_string()));
         }

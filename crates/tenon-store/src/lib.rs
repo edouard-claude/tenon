@@ -216,3 +216,5 @@ fn lock_home(home: &Path) -> Result<File, Error> {
     }
     Ok(ownership)
 }
+
+pub mod definitions;

@@ -1596,7 +1596,6 @@ name = "tenon-effects"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
- "ryu-js",
  "serde",
  "serde_json",
  "sha2",
@@ -1633,6 +1632,7 @@ dependencies = [
 name = "tenon-protocol"
 version = "0.1.0"
 dependencies = [
+ "ryu-js",
  "serde",
  "serde_json",
  "tenon-core",

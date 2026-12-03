@@ -8,3 +8,4 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 tenon-core.workspace = true
+ryu-js = "0.2"

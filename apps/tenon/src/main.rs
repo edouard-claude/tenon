@@ -4,6 +4,8 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use tenon_core::RunId;
 use tenon_store::Store;
+mod workflows;
+use workflows::WorkflowCommand;
 
 #[derive(Parser)]
 #[command(version)]
@@ -66,11 +68,6 @@ enum ProfileCommand {
 
 #[derive(Subcommand)]
 enum ContractCommand {
-    Validate { path: PathBuf },
-}
-
-#[derive(Subcommand)]
-enum WorkflowCommand {
     Validate { path: PathBuf },
 }
 
@@ -183,17 +180,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             tenon_kernel::contract::validate(&definition).map_err(|e| (2, e.to_string()))?;
             println!("{}", serde_json::json!({"valid":true}));
         }
-        Command::Workflow {
-            command: WorkflowCommand::Validate { path },
-        } => {
-            let workflow = read_definition(&path)?;
-            let order =
-                tenon_kernel::workflow::order(&workflow).map_err(|error| (2, error.to_string()))?;
-            println!(
-                "{}",
-                serde_json::to_string(&order).map_err(|error| (1, error.to_string()))?
-            );
-        }
+        Command::Workflow { command } => workflows::execute(command, &home)?,
         Command::Replay { run, after } => {
             let cursor = after
                 .try_into()
@@ -215,6 +202,11 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
 fn read_definition<T: serde::de::DeserializeOwned>(
     path: &std::path::Path,
 ) -> Result<T, (u8, String)> {
+    let bytes = read_definition_bytes(path)?;
+    serde_json::from_slice(&bytes).map_err(|error| (2, error.to_string()))
+}
+
+fn read_definition_bytes(path: &std::path::Path) -> Result<Vec<u8>, (u8, String)> {
     use std::io::Read;
     const MAX_BYTES: usize = 4 * 1024 * 1024;
     let file = std::fs::File::open(path).map_err(|error| (4, error.to_string()))?;
@@ -225,7 +217,7 @@ fn read_definition<T: serde::de::DeserializeOwned>(
     if bytes.len() > MAX_BYTES {
         return Err((2, "definition exceeds 4 MiB".to_owned()));
     }
-    serde_json::from_slice(&bytes).map_err(|error| (2, error.to_string()))
+    Ok(bytes)
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<(), (u8, String)> {
