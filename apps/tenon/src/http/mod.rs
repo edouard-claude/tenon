@@ -21,7 +21,7 @@ use std::{
 };
 
 use tenon_core::PrincipalId;
-use tenon_runtime::config::Config;
+use tenon_runtime::config::ConfigRevision;
 use tenon_store::Store;
 use tokio::{
     net::TcpListener,
@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod browser_auth;
+mod runs;
 mod web;
 mod workflows;
 
@@ -49,6 +50,8 @@ struct ServerState {
     localhost: String,
     body_limit: usize,
     db_slots: Arc<Semaphore>,
+    stream_slots: Arc<Semaphore>,
+    config: Option<Arc<ConfigRevision>>,
 }
 
 struct ApiError(StatusCode, &'static str, &'static str);
@@ -61,7 +64,10 @@ impl IntoResponse for ApiError {
                 HeaderValue::from_static("Bearer realm=\"tenon\""),
             );
         }
-        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+        if matches!(
+            self.0,
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS
+        ) {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
@@ -220,8 +226,10 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
 pub(super) fn serve(
     home: &Path,
     bind: Option<SocketAddr>,
-    config: Option<&Config>,
+    revision: Option<ConfigRevision>,
 ) -> Result<(), (u8, String)> {
+    let revision = revision.map(Arc::new);
+    let config = revision.as_ref().map(|r| r.config());
     let server = config.map(|c| &c.server);
     if server.is_some_and(|s| {
         s.mode.as_deref() == Some("self_hosted") || s.tls_cert.is_some() || s.tls_key_ref.is_some()
@@ -283,7 +291,8 @@ pub(super) fn serve(
                 "public_origin must correspond to the loopback listener".into(),
             ));
         }
-        let store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+        let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+        store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         let api = Api(Arc::new(ServerState {
             store: Mutex::new(store),
@@ -295,9 +304,17 @@ pub(super) fn serve(
             localhost,
             body_limit,
             db_slots: Arc::new(Semaphore::new(8)),
+            stream_slots: Arc::new(Semaphore::new(
+                config
+                    .and_then(|c| c.limits.max_streams)
+                    .unwrap_or(8)
+                    .clamp(1, 24) as usize,
+            )),
+            config: revision.clone(),
         }));
         let app = Router::new()
             .merge(web::routes())
+            .merge(runs::router())
             .route("/v1/workflows", get(workflows::list))
             .route(
                 "/v1/workflows/{name}",
@@ -351,4 +368,61 @@ async fn listen(listener: TcpListener, app: Router) -> std::io::Result<()> {
     let _ = shutdown.send(true);
     while tasks.join_next().await.is_some() {}
     Ok(())
+}
+
+async fn json_mutation(
+    request: Request,
+    limit: usize,
+) -> Result<(String, axum::body::Bytes), ApiError> {
+    use axum::body::to_bytes;
+    use std::error::Error;
+    let key = single(
+        request.headers(),
+        &HeaderName::from_static("idempotency-key"),
+    )?
+    .ok_or_else(invalid)?;
+    if !(22..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
+        return Err(invalid());
+    }
+    let key = key.to_owned();
+    let ty = single(request.headers(), &header::CONTENT_TYPE)?.unwrap_or("");
+    if !ty
+        .split(';')
+        .next()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content_type",
+            "Use application/json",
+        ));
+    }
+
+    if single(request.headers(), &header::CONTENT_LENGTH)?
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "Request body exceeds the configured limit",
+        ));
+    }
+    let bytes = to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|error| {
+            if error
+                .source()
+                .is_some_and(|e| e.is::<http_body_util::LengthLimitError>())
+            {
+                ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "too_large",
+                    "Request body exceeds the configured limit",
+                )
+            } else {
+                invalid()
+            }
+        })?;
+    Ok((key, bytes))
 }

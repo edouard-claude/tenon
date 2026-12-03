@@ -1,16 +1,15 @@
 use super::{Api, ApiError, invalid, single, unavailable};
 use axum::{
     Json,
-    body::{Body, to_bytes},
+    body::Body,
     extract::{Path, Query, Request, State, rejection::QueryRejection},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::error::Error;
 use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
 type Result<T> = std::result::Result<T, ApiError>;
@@ -236,50 +235,11 @@ async fn put(
     check_name(&name)?;
     let is_layout = matches!(resource, WorkflowResource::Layout);
     let expected = precondition(request.headers(), is_layout)?;
-    let key = single(
-        request.headers(),
-        &HeaderName::from_static("idempotency-key"),
-    )?
-    .ok_or_else(invalid)?;
-    if !(22..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
-        return Err(invalid());
-    }
-    let key = key.to_owned();
-    let ty = single(request.headers(), &header::CONTENT_TYPE)?.unwrap_or("");
-    if !ty
-        .split(';')
-        .next()
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-    {
-        return Err(ApiError(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "content_type",
-            "Use application/json",
-        ));
-    }
-    let limit = api.0.body_limit;
-    if single(request.headers(), &header::CONTENT_LENGTH)?
-        .and_then(|s| s.parse::<u64>().ok())
-        .is_some_and(|size| size > limit as u64)
-    {
-        return Err(too_large());
-    }
     let lease = request
         .extensions()
         .get::<super::browser_auth::Session>()
         .cloned();
-    let bytes = to_bytes(request.into_body(), limit)
-        .await
-        .map_err(|error| {
-            if error
-                .source()
-                .is_some_and(|e| e.is::<http_body_util::LengthLimitError>())
-            {
-                too_large()
-            } else {
-                invalid()
-            }
-        })?;
+    let (key, bytes) = super::json_mutation(request, api.0.body_limit).await?;
     let principal = api.0.principal.clone();
     let auth = api.clone();
     api.query(move |db| {

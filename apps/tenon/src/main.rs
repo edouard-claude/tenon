@@ -354,7 +354,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
-        Command::Serve { bind } => http::serve(&home, bind, revision.as_ref().map(|r| r.config()))?,
+        Command::Serve { bind } => http::serve(&home, bind, revision)?,
         Command::Init => {
             open()?;
         }
