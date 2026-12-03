@@ -116,6 +116,8 @@ fn publish_snapshot(
                     }
                     if version >= 14 {
                         copy.execute("DELETE FROM mcp_approved_profiles", [])?;
+                    }
+                    if version >= 9 {
                         copy.execute("UPDATE mcp_connections SET enabled=0,catalog_ref=NULL,epoch=lower(hex(randomblob(16)))", [])?;
                     }
                     if version >= 13 {

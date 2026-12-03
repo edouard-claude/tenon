@@ -57,10 +57,41 @@ fn descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore() {
         )
         .is_err()
     );
-    let copy = temp.path().join("restored");
-    Store::restore(&snap, &copy).unwrap();
-    assert_eq!(
-        Store::open(&copy).unwrap().mcp_catalog("local").unwrap()["tools"],
-        first
-    );
+    let older = temp.path().join("pre-approval-backup");
+    std::fs::copy(&snap, &older).unwrap();
+    rusqlite::Connection::open(&older).unwrap().execute_batch(
+        "DROP TABLE session_profiles; DROP TABLE mcp_approved_profiles; PRAGMA user_version=13;"
+    ).unwrap();
+    for (source, dest) in [(&snap, "restored"), (&older, "restored-v13")] {
+        let copy = temp.path().join(dest);
+        Store::restore(source, &copy).unwrap();
+        let mut restored = Store::open(&copy).unwrap();
+        let history = restored
+            .read_artifact(registered.catalog_ref.as_deref().unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&history).unwrap()["tools"],
+            first
+        );
+        let info = restored.mcp_connection("local").unwrap().info;
+        assert!(!info.enabled);
+        assert_ne!(info.epoch, registered.epoch);
+        assert!(info.catalog_ref.is_none());
+        assert!(matches!(restored.mcp_catalog("local"), Err(Error::Stale)));
+        assert!(matches!(
+            restored.mcp_publish(&registered, &first),
+            Err(Error::Stale)
+        ));
+        assert!(matches!(
+            restored.mcp_reactivate("local", &info.epoch),
+            Err(Error::Stale)
+        ));
+        let granted = restored
+            .mcp_register("local", &def, Some(&info.epoch))
+            .unwrap();
+        assert!(restored.mcp_catalog("local").is_err());
+        let rediscovered = restored.mcp_publish(&granted, &first).unwrap();
+        assert_ne!(rediscovered.catalog_ref, registered.catalog_ref);
+        assert_eq!(restored.mcp_catalog("local").unwrap()["tools"], first);
+    }
 }
