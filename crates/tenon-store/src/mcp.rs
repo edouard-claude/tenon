@@ -4,6 +4,8 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+pub const MAX_SEAL_BYTES: usize = 128 * 1024;
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Definition {
@@ -146,23 +148,33 @@ impl Store {
         registered: &ConnectionInfo,
         tools: &Value,
     ) -> Result<ConnectionInfo, Error> {
-        let canonical = serde_jcs::to_vec(
-            &serde_json::json!({"connection":registered.name,"connection_revision":registered.revision,"epoch":registered.epoch,"tools":tools}),
-        )?;
+        let encode = |epoch: &str| {
+            serde_jcs::to_vec(
+                &serde_json::json!({"connection":registered.name,"connection_revision":registered.revision,"epoch":epoch,"tools":tools}),
+            )
+        };
+        let mut epoch = registered.epoch.clone();
+        let mut canonical = encode(&epoch)?;
         if canonical.len() > 8 * 1024 * 1024 || tools.as_array().is_none_or(|v| v.len() > 512) {
             return Err(Error::Invalid);
         }
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM mcp_connections WHERE name=?1 AND revision=?2 AND epoch=?3 AND enabled=1)",params![registered.name,registered.revision,registered.epoch],|r|r.get(0))?;
-        if !active {
-            return Err(Error::Stale);
+        let current:Option<String>=tx.query_row("SELECT catalog_ref FROM mcp_connections WHERE name=?1 AND revision=?2 AND epoch=?3 AND enabled=1",params![registered.name,registered.revision,registered.epoch],|r|r.get(0)).optional()?.ok_or(Error::Stale)?;
+        if let Some(previous) = current {
+            if previous == format!("{:x}", Sha256::digest(&canonical)) {
+                tx.commit()?;
+                return Ok(self.mcp_connection(&registered.name)?.info);
+            }
+            // A descriptor change followed by a reversion must never revive a previous grant.
+            epoch = ulid::Ulid::new().to_string();
+            canonical = encode(&epoch)?;
         }
         let blob = artifact::put(&tx, &self.blobs, "application/json", &canonical)?;
         tx.execute(
-            "UPDATE mcp_connections SET catalog_ref=?1 WHERE name=?2",
-            params![blob.digest, registered.name],
+            "UPDATE mcp_connections SET catalog_ref=?1,epoch=?2 WHERE name=?3",
+            params![blob.digest, epoch, registered.name],
         )?;
         tx.commit()?;
         Ok(self.mcp_connection(&registered.name)?.info)
@@ -179,4 +191,20 @@ impl Store {
         }
         Ok(catalog)
     }
+}
+
+/// Canonical evidence shared by the live coordinator, restart and restore.
+pub fn receipt(
+    seal: &tenon_effects::SealedEffect,
+    disposition: &str,
+    output_ref: Option<&str>,
+    at: &str,
+) -> Value {
+    let e = seal.effect();
+    serde_json::json!({
+        "version":1,"run_id":e.run_id,"generation":e.generation,"effect_id":e.effect_id,"principal":e.principal,
+        "workspace_id":e.workspace_id,"workspace_revision":e.workspace_revision,"seal":seal.digest(),
+        "operation":e.operation,"adapter_revision":e.adapter_revision,"policy_revision":e.policy_revision,
+        "disposition":disposition,"output_ref":output_ref,"observed_at":at
+    })
 }

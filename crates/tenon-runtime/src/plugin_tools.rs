@@ -310,16 +310,30 @@ pub fn pending_approval(
 ) -> Result<Option<Value>, tenon_store::runs::RunError> {
     use tenon_store::runs::{Authority, RunError};
     let view = store.run_view(&Authority::local(store)?, id)?;
-    let Some(digest) = store.pending_plugin_seal(id)? else {
+    let (seal, input, limits) = if let Some(digest) = store.pending_plugin_seal(id)? {
+        let seal = read_seal(store, &digest).map_err(|_| RunError::Denied)?;
+        let details = status(store, &digest).map_err(|_| RunError::Unavailable)?;
+        (seal, details["input"].clone(), details["limits"].clone())
+    } else if let Some(digest) = store.pending_mcp_seal(id)? {
+        let seal = crate::mcp_tools::read_seal(store, &digest).map_err(|_| RunError::Denied)?;
+        let Operation::Mcp { input, .. } = &seal.effect().operation else {
+            return Err(RunError::Denied);
+        };
+        let input = Value::Object(input.clone());
+        let limits = tenon_mcp::Limits::default();
+        (
+            seal,
+            input,
+            json!({"frame_bytes":limits.frame_bytes,"request_timeout_ms":limits.timeout.as_millis() as u64}),
+        )
+    } else {
         return Ok(None);
     };
-    let seal = read_seal(store, &digest).map_err(|_| RunError::Denied)?;
     if &seal.effect().run_id != id {
         return Err(RunError::Denied);
     }
-    let details = status(store, &digest).map_err(|_| RunError::Unavailable)?;
     Ok(Some(
-        json!({"approval_id":tenon_store::plugin_effects::approval_id(&seal),"expected_seq":view.last_seq,"seal":digest,"effect":details["effect"],"input":details["input"],"limits":details["limits"]}),
+        json!({"approval_id":tenon_store::plugin_effects::approval_id(&seal),"expected_seq":view.last_seq,"seal":seal.digest(),"effect":seal.effect(),"input":input,"limits":limits}),
     ))
 }
 pub fn decide_run(
@@ -328,6 +342,8 @@ pub fn decide_run(
     request: &ApproveRequest,
     key: &str,
 ) -> Result<tenon_store::runs::RunView, tenon_store::runs::RunError> {
-    let seal = read_seal(store, &request.seal).map_err(|_| tenon_store::runs::RunError::Denied)?;
+    let seal = read_seal(store, &request.seal)
+        .or_else(|_| crate::mcp_tools::read_seal(store, &request.seal).map_err(|_| Error::Denied))
+        .map_err(|_| tenon_store::runs::RunError::Denied)?;
     store.approve_plugin_run(id, &seal, request, key)
 }

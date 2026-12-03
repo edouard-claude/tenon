@@ -21,11 +21,13 @@ fn descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore() {
     let snap = temp.path().join("backup");
     db.backup(&snap).unwrap();
     let second = json!([{"name":"local.echo","revision":"b".repeat(64),"descriptor":{"name":"echo","description":"new"}}]);
-    assert_ne!(
-        db.mcp_publish(&granted, &second).unwrap().catalog_ref,
-        registered.catalog_ref
-    );
-    let revoked = db.mcp_revoke("local", &granted.epoch).unwrap();
+    let changed = db.mcp_publish(&granted, &second).unwrap();
+    assert_ne!(changed.epoch, granted.epoch);
+    assert_ne!(changed.catalog_ref, registered.catalog_ref);
+    let reverted = db.mcp_publish(&changed, &first).unwrap();
+    assert_ne!(reverted.epoch, changed.epoch);
+    assert_ne!(reverted.catalog_ref, registered.catalog_ref);
+    let revoked = db.mcp_revoke("local", &reverted.epoch).unwrap();
     assert!(db.mcp_catalog("local").is_err());
     assert!(matches!(
         db.mcp_publish(&granted, &first),

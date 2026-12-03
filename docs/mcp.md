@@ -55,3 +55,22 @@ With the Python MCP SDK 1.27.0 installed, run
 `python scripts/test-mcp-sdk.py /absolute/path/to/tenon` to exercise both
 roles against independent SDK peers over stdio and Streamable HTTP, including
 scoped token revocation and protocol-session isolation.
+
+For an upstream call, put its JSON argument object in a local file. Review the
+prepared effect and pass its exact seal to the owner commands.
+
+```sh
+tenon mcp tool prepare --workspace "$workspace" --connection example --tool echo --input arguments.json
+tenon mcp tool grant "$seal"
+tenon mcp tool dispatch "$seal"
+tenon mcp tool status "$seal"
+```
+
+Use `deny` for a pending proposal and `revoke` for an unused grant. Each grant
+pins the owner, workspace root revision, registry epoch and catalog, tool
+descriptor, arguments and expiry. Dispatch refreshes the descriptor, validates
+the arguments and commits the intent and single-use claim before submitting
+`tools/call`. A returned tool error records a failed protocol result. A lost
+reply records an unknown outcome and quarantines the run. Receipts reference
+the bounded protocol result in the artifact store. A repeat dispatch cannot
+send the call again.

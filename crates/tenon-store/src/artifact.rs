@@ -168,7 +168,7 @@ impl crate::Store {
     }
 }
 
-fn lookup(db: &Connection, digest: &str) -> Result<Option<Artifact>, Error> {
+pub(crate) fn lookup(db: &Connection, digest: &str) -> Result<Option<Artifact>, Error> {
     db.query_row(
         "SELECT digest,size,content_type FROM artifacts WHERE digest=?1",
         [digest],

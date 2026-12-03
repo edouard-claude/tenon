@@ -25,6 +25,8 @@ pub enum Step<'a> {
     Claim,
     Succeeded(&'a str),
     Failed(&'a str),
+    Unknown(&'a str),
+    Unsent(&'a str),
 }
 
 fn policy(db: &Connection, id: &str, revision: &str) -> Result<Vec<u8>, Error> {
@@ -134,7 +136,13 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let at = now(&tx)?;
-        recovery::recover_run(&tx, &seal.effect().run_id, &at, &mut Default::default())?;
+        recovery::recover_run(
+            &tx,
+            &self.blobs,
+            &seal.effect().run_id,
+            &at,
+            &mut Default::default(),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -160,9 +168,19 @@ impl Store {
         Ok(())
     }
     pub fn pending_plugin_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
-        Ok(self.connection.query_row("SELECT json_extract(a.value,'$.pinned_revisions.plugin_seal') FROM views a
+        self.pending_tool_seal(run, "$.pinned_revisions.plugin_seal")
+    }
+    pub fn pending_mcp_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
+        self.pending_tool_seal(run, "$.pinned_revisions.mcp_seal")
+    }
+    fn pending_tool_seal(
+        &self,
+        run: &tenon_core::RunId,
+        path: &str,
+    ) -> Result<Option<String>, Error> {
+        Ok(self.connection.query_row("SELECT json_extract(a.value,?2) FROM views a
             JOIN views r ON r.run_id=a.run_id AND r.collection='run' AND r.key=r.run_id
-            WHERE a.run_id=?1 AND a.collection='run' AND a.key='admission' AND json_extract(r.value,'$.state')='awaiting_approval'",[run.as_str()],|r|r.get(0)).optional()?.flatten())
+            WHERE a.run_id=?1 AND a.collection='run' AND a.key='admission' AND json_extract(r.value,'$.state')='awaiting_approval'",[run.as_str(),path],|r|r.get(0)).optional()?.flatten())
     }
     pub fn approve_plugin_run(
         &mut self,
@@ -246,18 +264,33 @@ fn checks_authority(step: &Step<'_>) -> bool {
 }
 fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Result<(), Error> {
     let e = seal.effect();
-    let Operation::Plugin {
-        component_digest, ..
-    } = &e.operation
-    else {
-        return Err(Error::Invalid);
-    };
-    if !e.capabilities.is_empty() || e.idempotency != Idempotency::Opaque {
+    let mcp = matches!(e.operation, Operation::Mcp { .. });
+    match &e.operation {
+        Operation::Mcp { connection_id, .. }
+            if connection_id == &e.adapter_id
+                && e.capabilities == ["mcp_invoke"]
+                && !matches!(
+                    step,
+                    Step::PrepareNode { .. } | Step::ClaimNode { .. } | Step::CloseNode
+                ) => {}
+        Operation::Plugin { .. }
+            if e.capabilities.is_empty() && !matches!(step, Step::Unsent(_) | Step::Unknown(_)) => {
+        }
+        _ => return Err(Error::Invalid),
+    }
+    if e.idempotency != Idempotency::Opaque {
         return Err(Error::Invalid);
     }
     let state = journal::projection(tx, e.run_id.as_str())?;
     let at = now(tx)?;
     let ctx = WriterContext { tx, seal, at };
+    let mcp_settlement = mcp
+        && matches!(
+            step,
+            Step::Unsent(_) | Step::Unknown(_) | Step::Succeeded(_) | Step::Failed(_)
+        );
+    let cancel_settlement =
+        mcp_settlement && state.state == Some(RunState::Cancelling) && state.cancel_requested;
     let mut standalone = true;
     if matches!(step, Step::Prepare) {
         if state.state.is_some() || Counter::default().next() != Some(e.generation) {
@@ -266,17 +299,28 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
     } else {
         if state.generation != e.generation
             || !state.attempt_active
-            || (state.cancel_requested && !matches!(step, Step::CloseNode))
+            || (state.cancel_requested && !cancel_settlement && !matches!(step, Step::CloseNode))
         {
             return Err(Error::Stale);
         }
         let bound: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='run'
-                 AND key='admission' AND json_extract(value,'$.pinned_revisions.plugin_seal')=?2)",
-            params![e.run_id.as_str(), seal.digest()],
+                 AND key='admission' AND json_extract(value,?3)=?2)",
+            params![
+                e.run_id.as_str(),
+                seal.digest(),
+                if mcp {
+                    "$.pinned_revisions.mcp_seal"
+                } else {
+                    "$.pinned_revisions.plugin_seal"
+                }
+            ],
             |r| r.get(0),
         )?;
         standalone = bound;
+        if mcp && !standalone {
+            return Err(Error::Stale);
+        }
         if !standalone {
             match step {
                 Step::PrepareNode {
@@ -313,36 +357,63 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
         }
     }
     if checks_authority(&step) {
-        let current: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
+        match &e.operation {
+            Operation::Mcp { .. } => {
+                let current: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,mcp_connections c
+               WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND c.name=?4 AND c.enabled=1
+               AND c.revision=?5 AND c.catalog_ref=?6 AND julianday(?7)>julianday('now'))",
+                    params![
+                        e.principal.as_str(),
+                        e.workspace_id.as_str(),
+                        e.workspace_revision,
+                        e.adapter_id,
+                        e.adapter_revision,
+                        e.policy_revision,
+                        e.expires_at
+                    ],
+                    |r| r.get(0),
+                )?;
+                if !current {
+                    return Err(Error::Stale);
+                }
+            }
+            Operation::Plugin {
+                component_digest, ..
+            } => {
+                let current: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
                  JOIN plugin_versions v ON p.id=v.id AND p.active=v.revision
                  WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND p.id=?4
                  AND p.active=?5 AND v.component_digest=?6 AND julianday(?7)>julianday('now'))",
-            params![
-                e.principal.as_str(),
-                e.workspace_id.as_str(),
-                e.workspace_revision,
-                e.adapter_id,
-                e.adapter_revision,
-                component_digest,
-                e.expires_at
-            ],
-            |r| r.get(0),
-        )?;
-        if !current
-            || format!(
-                "{:x}",
-                Sha256::digest(policy(tx, &e.adapter_id, &e.adapter_revision)?)
-            ) != e.policy_revision
-        {
-            return Err(Error::Stale);
+                    params![
+                        e.principal.as_str(),
+                        e.workspace_id.as_str(),
+                        e.workspace_revision,
+                        e.adapter_id,
+                        e.adapter_revision,
+                        component_digest,
+                        e.expires_at
+                    ],
+                    |r| r.get(0),
+                )?;
+                if !current
+                    || format!(
+                        "{:x}",
+                        Sha256::digest(policy(tx, &e.adapter_id, &e.adapter_revision)?)
+                    ) != e.policy_revision
+                {
+                    return Err(Error::Stale);
+                }
+            }
+            _ => return Err(Error::Invalid),
         }
     }
     match step {
         Step::Prepare => {
             let pins = json!({
-                "plugin_seal": seal.digest(),
-                "plugin": e.adapter_revision,
+                (if mcp {"mcp_seal"} else {"plugin_seal"}): seal.digest(),
+                (if mcp {"mcp_connection"} else {"plugin"}): e.adapter_revision,
                 "workspace": e.workspace_revision,
                 "policy": e.policy_revision
             });
@@ -440,6 +511,36 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
                 None,
             )?;
         }
+        Step::Unknown(receipt) => {
+            ctx.effect(
+                Some("dispatching"),
+                "unknown",
+                "mcp_reply_unknown",
+                Some(receipt),
+            )?;
+            ctx.run(
+                if cancel_settlement {
+                    "cancelling"
+                } else {
+                    "running"
+                },
+                "blocked_unknown",
+                "mcp_reply_unknown",
+            )?;
+        }
+        Step::Unsent(receipt) => {
+            ctx.effect(
+                Some("authorized"),
+                "unsent",
+                "mcp_predispatch_failure",
+                Some(receipt),
+            )?;
+            if cancel_settlement {
+                ctx.run("cancelling", "cancelled", "mcp_predispatch_failure")?;
+            } else {
+                ctx.run("running", "failed", "mcp_predispatch_failure")?;
+            }
+        }
         Step::Succeeded(receipt) | Step::Failed(receipt) => {
             let outcome = if matches!(step, Step::Succeeded(_)) {
                 "succeeded"
@@ -452,7 +553,9 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
                 "local_tool_receipt",
                 Some(receipt),
             )?;
-            if standalone {
+            if cancel_settlement {
+                ctx.run("cancelling", "cancelled", "local_tool_receipt")?;
+            } else if standalone {
                 ctx.run("running", outcome, "local_tool_receipt")?;
             }
         }
@@ -469,7 +572,10 @@ fn now(db: &Connection) -> Result<String, Error> {
 
 /// A restored journal is history. Revoke unclaimed grants and quarantine any
 /// claimed tool effect before the restored database becomes visible.
-pub(crate) fn recover_restored_tools(db: &mut Connection) -> Result<(), Error> {
+pub(crate) fn recover_restored_tools(
+    db: &mut Connection,
+    blobs: &crate::artifact::Blobs,
+) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let at = now(&tx)?;
     let mut cursor = String::new();
@@ -478,7 +584,7 @@ pub(crate) fn recover_restored_tools(db: &mut Connection) -> Result<(), Error> {
             .query_row(
                 "SELECT a.run_id FROM views a JOIN views r ON a.run_id=r.run_id
              WHERE a.collection='run' AND a.key='admission' AND a.run_id>?1
-             AND json_extract(a.value,'$.pinned_revisions.plugin_seal') IS NOT NULL
+             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal')) IS NOT NULL
              AND r.collection='run' AND r.key=r.run_id
              AND json_extract(r.value,'$.attempt_active')=1 ORDER BY a.run_id LIMIT 1",
                 [&cursor],
@@ -488,6 +594,7 @@ pub(crate) fn recover_restored_tools(db: &mut Connection) -> Result<(), Error> {
         let Some(id) = next else { break };
         recovery::recover_run(
             &tx,
+            blobs,
             &id.parse().map_err(|_| Error::Invalid)?,
             &at,
             &mut Default::default(),

@@ -14,3 +14,5 @@ pub mod checkpoints;
 
 pub mod contracts;
 pub mod diagnostics;
+
+pub mod mcp_tools;

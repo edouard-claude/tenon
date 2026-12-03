@@ -247,14 +247,35 @@ impl Peer {
         qualified: &str,
         revision: &str,
         arguments: Map<String, Value>,
+        cancel: Option<oneshot::Receiver<()>>,
+    ) -> Result<Value, Error> {
+        self.call_with_claim(
+            qualified,
+            revision,
+            arguments,
+            cancel,
+            |_| Ok(()),
+            || Ok(()),
+        )
+        .await
+    }
+
+    /// Recheck the descriptor and arguments before consuming the host's single-use claim.
+    pub async fn call_with_claim(
+        &mut self,
+        qualified: &str,
+        revision: &str,
+        arguments: Map<String, Value>,
         mut cancel: Option<oneshot::Receiver<()>>,
+        observe: impl FnOnce(&BTreeMap<String, RemoteTool>) -> Result<(), Error>,
+        claim: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Value, Error> {
         if cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok()) {
             return Err(Error::Cancelled);
         }
-        let tool = self
-            .discover()
-            .await?
+        let current = self.discover().await?;
+        observe(current)?;
+        let tool = current
             .get(qualified)
             .filter(|t| t.revision == revision)
             .ok_or(Error::StaleDescriptor)?;
@@ -269,6 +290,7 @@ impl Peer {
             return Err(Error::Cancelled);
         }
         let epoch = self.epoch;
+        claim()?;
         let value = self.exchange("tools/call", params, cancel).await?;
         if self.epoch != epoch {
             return Err(Error::OutcomeUnknown);

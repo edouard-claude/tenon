@@ -27,6 +27,11 @@ pub(super) struct ControlArgs {
 }
 #[derive(Subcommand)]
 pub(super) enum McpCommand {
+    /// Propose and dispatch one explicitly approved upstream tool call.
+    Tool {
+        #[command(subcommand)]
+        command: crate::mcp_connections::ToolCommand,
+    },
     /// Register and discover explicitly configured upstream peers.
     Connections {
         #[command(subcommand)]
@@ -121,6 +126,7 @@ pub(super) fn mcp(
             workspace,
             transport: _,
         } => (tools, workspace),
+        McpCommand::Tool { command } => return crate::mcp_connections::tool(home, command),
         McpCommand::Connections { command } => {
             return crate::mcp_connections::execute(home, command);
         }

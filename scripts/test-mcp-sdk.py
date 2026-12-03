@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -35,13 +36,22 @@ async def exercise(read, write, session_id):
         })
         assert result.structuredContent["state"] == "cancelled", result
 
-def discover_sdk_peers(cli, base):
+def discover_sdk_peers(cli, base, workspace, dispatch):
     fixture = base / "peer.py"
-    fixture.write_text("""import sys, socket, uvicorn
+    fixture.write_text("""import os, sys, time, socket, uvicorn
+from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 mcp = FastMCP("fixture")
 @mcp.tool()
 def echo(text: str) -> str:
+    with Path(__file__).with_suffix(".calls").open("a") as log:
+        print(text, file=log, flush=True)
+    if text == "hold":
+        time.sleep(2)
+    if text == "drop":
+        os._exit(17)
+    if text == "error":
+        raise ValueError("fixture tool failure")
     return text
 if len(sys.argv) == 1:
     mcp.run(transport="stdio")
@@ -61,7 +71,72 @@ else:
         assert len(tools) == 1 and tools[0]["descriptor"]["name"] == "echo", tools
         assert len(tools[0]["revision"]) == 64
         assert ref["epoch"] == reg["epoch"] and len(ref["catalog_ref"]) == 64
+        calls = fixture.with_suffix(".calls")
+        before = calls.read_text().splitlines() if calls.exists() else []
+        def prepare(text):
+            arguments = base / "input.json"
+            arguments.write_text(json.dumps({"text":text}))
+            return cli("mcp","tool","prepare","--workspace",workspace,"--connection",name,"--tool","echo","--input",str(arguments))["seal"]
+        def denied(seal, code=3):
+            try:
+                cli("mcp","tool","dispatch",seal)
+            except subprocess.CalledProcessError as exc:
+                assert exc.returncode == code, exc
+            else:
+                raise AssertionError("Tool unexpectedly succeeded")
+        seal = prepare("ok")
+        denied(seal)
+        cli("mcp","tool","grant",seal)
+        result = cli("mcp","tool","dispatch",seal)
+        assert result["output"]["content"][0]["text"] == "ok", result
+        saved = cli("mcp","tool","status",seal)
+        assert saved["receipt"] == result["receipt"] and saved["receipt"]["disposition"] == "succeeded"
+        assert saved["transition"]["receipt_ref"] == result["receipt_ref"] and len(saved["receipt"]["output_ref"]) == 64
+        denied(seal)
+        seal = prepare("error")
+        cli("mcp","tool","grant",seal)
+        denied(seal,4)
+        assert cli("mcp","tool","status",seal)["receipt"]["disposition"] == "failed"
+        expected = before + ["ok","error"]
+        if name == "stdio":
+            seal = prepare("drop")
+            cli("mcp","tool","grant",seal)
+            denied(seal,5)
+            denied(seal,5)
+            assert cli("mcp","tool","status",seal)["receipt"]["disposition"] == "unknown"
+            expected.append("drop")
+            seal = prepare("hold")
+            cli("mcp","tool","grant",seal)
+            worker = dispatch(seal)
+            try:
+                deadline = time.monotonic() + 8
+                while calls.read_text().splitlines()[-1] != "hold":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.02)
+            finally:
+                worker.kill()
+                worker.wait(timeout=5)
+            assert cli("mcp","tool","status",seal)["receipt"]["disposition"] == "unknown"
+            denied(seal,5)
+            expected.append("hold")
+            seal = prepare("stale")
+            cli("mcp","tool","grant",seal)
+            original = fixture.read_text()
+            fixture.write_text(original.replace("def echo(text: str)", 'def echo(text: str, extra: str="optional")'))
+            try:
+                denied(seal)
+                assert cli("mcp","tool","status",seal)["receipt"]["disposition"] == "unsent"
+            finally:
+                fixture.write_text(original)
+            reg = cli("mcp","connections","discover",name)
+            assert reg["epoch"] != ref["epoch"]
+        seal = prepare("revoked")
+        cli("mcp","tool","grant",seal)
         assert not cli("mcp","connections","revoke",name,"--expected-epoch",reg["epoch"])["enabled"]
+        denied(seal)
+        assert cli("mcp","tool","status",seal)["receipt"]["disposition"] == "unsent"
+        assert calls.read_text().splitlines() == expected
+
     check("stdio", {"transport":"stdio", "command":sys.executable, "args":[str(fixture)]})
     with subprocess.Popen([sys.executable,str(fixture),"http"],stdout=subprocess.PIPE,text=True) as upstream:
         try:
@@ -139,11 +214,13 @@ wall_seconds=10""")
             finally:
                 server.terminate()
                 server.wait(timeout=10)
-        discover_sdk_peers(cli, base)
+        def dispatch(seal):
+            return subprocess.Popen([binary,*args,"mcp","tool","dispatch",seal],stdout=subprocess.DEVNULL)
+        discover_sdk_peers(cli, base, ws["id"], dispatch)
 
 
 if __name__ == "__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("binary",type=lambda s:str(Path(s).resolve(strict=True)))
     args=parser.parse_args()
-    asyncio.run(asyncio.wait_for(main(args.binary),timeout=45))
+    asyncio.run(asyncio.wait_for(main(args.binary),timeout=120))

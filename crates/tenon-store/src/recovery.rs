@@ -32,7 +32,7 @@ impl Store {
             let tx = self
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            recover_run(&tx, &run, at, &mut report)?;
+            recover_run(&tx, &self.blobs, &run, at, &mut report)?;
             tx.commit()?;
             cursor = id;
         }
@@ -67,13 +67,15 @@ impl Store {
 }
 
 pub(crate) fn recover_run(
-    db: &Connection,
+    db: &rusqlite::Transaction<'_>,
+    blobs: &crate::artifact::Blobs,
     run: &RunId,
     at: &str,
     report: &mut RecoveryReport,
 ) -> Result<(), Error> {
     let mut projection = journal::projection(db, run.as_str())?;
     let original = projection.state.ok_or(Error::Invalid)?;
+    let mcp:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.mcp_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|row|row.get(0)).optional()?.flatten();
     let mut ambiguous =
         original == RunState::BlockedUnknown || external_runner_at_loss(db, run, projection)?;
     let mut cursor = String::new();
@@ -99,16 +101,25 @@ pub(crate) fn recover_run(
             report.unsent_effects += 1;
             "unsent"
         };
-        append_recovery_event(
-            db,
-            run,
-            &mut projection,
-            at,
-            "effect.transition",
-            json!({
-                "from": from, "to": to, "reason": "runtime_lost", "effect_id": id, "seal": seal,
-            }),
-        )?;
+        let mut data =
+            json!({"from":from,"to":to,"reason":"runtime_lost","effect_id":id,"seal":seal});
+        if mcp.as_deref() == Some(&seal) {
+            let item = crate::artifact::lookup(db, &seal)?.ok_or(Error::ArtifactNotFound)?;
+            let effect = tenon_effects::SealedEffect::verify_json(
+                &blobs.read(&item)?,
+                &seal,
+                crate::mcp::MAX_SEAL_BYTES,
+            )
+            .map_err(|_| Error::Invalid)?;
+            if &effect.effect().run_id != run || effect.effect().effect_id.as_str() != id {
+                return Err(Error::Invalid);
+            }
+            let receipt = crate::mcp::receipt(&effect, to, None, at);
+            let artifact =
+                crate::artifact::put(db, blobs, "application/json", &serde_jcs::to_vec(&receipt)?)?;
+            data["receipt_ref"] = json!(artifact.digest);
+        }
+        append_recovery_event(db, run, &mut projection, at, "effect.transition", data)?;
     }
     let next = if ambiguous {
         report.quarantined += 1;

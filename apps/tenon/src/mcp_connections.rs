@@ -1,12 +1,7 @@
 use clap::Subcommand;
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf};
-use tenon_mcp::{
-    Connection, Limits, Peer, RemoteTool,
-    http::{HttpConnection, HttpPeer},
-};
-use tenon_store::{Store, mcp::Definition};
-
+use std::path::PathBuf;
+use tenon_runtime::mcp_tools;
+use tenon_store::Store;
 #[derive(Subcommand)]
 pub(super) enum Commands {
     Register {
@@ -41,60 +36,6 @@ fn error(e: tenon_store::Error) -> (u8, String) {
         tenon_store::Error::Invalid => (2, "invalid MCP registration or missing catalog".into()),
         tenon_store::Error::Stale => (3, "connection revoked or registration changed".into()),
         _ => (4, "MCP registry unavailable".into()),
-    }
-}
-fn catalog(entries: &BTreeMap<String, RemoteTool>) -> Value {
-    Value::Array(entries.values().map(|entry|json!({"name":entry.qualified_name,"revision":entry.revision,"descriptor":entry.descriptor})).collect())
-}
-async fn discover(name: &str, definition: Definition) -> Result<Value, (u8, String)> {
-    let limits = Limits::default();
-    let failed = |e: tenon_mcp::Error| (4, e.to_string());
-    match definition {
-        Definition::Stdio { command, args } => {
-            let cwd = tempfile::tempdir()
-                .map_err(|_| (4, "cannot create isolated MCP working directory".into()))?;
-            let mut peer = Peer::connect(Connection {
-                name: name.into(),
-                executable: command.into(),
-                cwd: cwd.path().into(),
-                args: args.into_iter().map(Into::into).collect(),
-                environment: BTreeMap::new(),
-                limits,
-            })
-            .await
-            .map_err(failed)?;
-            let result = peer.discover().await.map(catalog);
-            let shutdown = peer.shutdown().await;
-            let tools = result.map_err(failed)?;
-            shutdown.map_err(failed)?;
-            Ok(tools)
-        }
-        Definition::StreamableHttp { url, secret_ref } => {
-            let bearer = match secret_ref {
-                Some(reference) => {
-                    std::env::var(format!("TENON_SECRET_{}", reference.to_ascii_uppercase()))
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| (3, "missing MCP credential".into()))?
-                }
-                None => String::new(),
-            };
-            let mut peer = HttpPeer::connect(HttpConnection {
-                name: name.into(),
-                endpoint: url
-                    .parse()
-                    .map_err(|_| (2, "invalid MCP endpoint".into()))?,
-                bearer,
-                limits,
-            })
-            .await
-            .map_err(failed)?;
-            let result = peer.discover().await.map(catalog);
-            let shutdown = peer.shutdown().await;
-            let tools = result.map_err(failed)?;
-            shutdown.map_err(failed)?;
-            Ok(tools)
-        }
     }
 }
 pub(super) fn execute(home: &std::path::Path, command: Commands) -> Result<(), (u8, String)> {
@@ -136,9 +77,74 @@ pub(super) fn execute(home: &std::path::Path, command: Commands) -> Result<(), (
                 .enable_all()
                 .build()
                 .map_err(|_| (4, "cannot initialize MCP runtime".into()))?;
-            let tools = runtime.block_on(discover(&name, peer.definition))?;
+            let tools = runtime
+                .block_on(mcp_tools::discover(&name, peer.definition))
+                .map_err(|e| (e.exit_code(), e.to_string()))?;
             let mut db = Store::open(home).map_err(error)?;
             crate::print_json(&db.mcp_publish(&peer.info, &tools).map_err(error)?)
         }
     }
+}
+#[derive(Subcommand)]
+pub(super) enum ToolCommand {
+    Prepare {
+        #[arg(long)]
+        workspace: tenon_core::WorkspaceId,
+        #[arg(long)]
+        connection: String,
+        #[arg(long)]
+        tool: String,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = 300)]
+        ttl_seconds: u32,
+    },
+    Grant {
+        seal: String,
+    },
+    Deny {
+        seal: String,
+    },
+    Revoke {
+        seal: String,
+    },
+    Status {
+        seal: String,
+    },
+    Dispatch {
+        seal: String,
+    },
+}
+pub(super) fn tool(home: &std::path::Path, command: ToolCommand) -> Result<(), (u8, String)> {
+    use tenon_runtime::plugin_tools::Decision;
+    let mut db = Store::open(home).map_err(error)?;
+    if let ToolCommand::Status { seal } | ToolCommand::Dispatch { seal } = &command {
+        mcp_tools::recover_abandoned_dispatch(&mut db, seal)
+            .map_err(|e| (e.exit_code(), e.to_string()))?;
+    }
+    let value = match command {
+        ToolCommand::Prepare {
+            workspace,
+            connection,
+            tool,
+            input,
+            ttl_seconds,
+        } => {
+            let bytes = crate::read_definition_bytes(&input)?;
+            mcp_tools::prepare(&mut db, &workspace, &connection, &tool, &bytes, ttl_seconds)
+        }
+        ToolCommand::Grant { seal } => mcp_tools::decide(&mut db, &seal, Decision::Grant),
+        ToolCommand::Deny { seal } => mcp_tools::decide(&mut db, &seal, Decision::Deny),
+        ToolCommand::Revoke { seal } => mcp_tools::decide(&mut db, &seal, Decision::Revoke),
+        ToolCommand::Status { seal } => mcp_tools::status(&db, &seal),
+        ToolCommand::Dispatch { seal } => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| (4, "cannot initialize MCP runtime".into()))?;
+            runtime.block_on(mcp_tools::dispatch(&std::sync::Mutex::new(db), &seal))
+        }
+    }
+    .map_err(|e| (e.exit_code(), e.to_string()))?;
+    crate::print_json(&value)
 }

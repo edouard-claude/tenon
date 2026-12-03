@@ -114,7 +114,13 @@ impl Store {
                 let tx = self
                     .connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
-                crate::recovery::recover_run(&tx, &child, &now(&tx)?, &mut Default::default())?;
+                crate::recovery::recover_run(
+                    &tx,
+                    &self.blobs,
+                    &child,
+                    &now(&tx)?,
+                    &mut Default::default(),
+                )?;
                 tx.commit()?;
             }
         }
@@ -163,7 +169,10 @@ impl Store {
 }
 
 /// Snapshot restore must never turn historical child requests into live provider work.
-pub(crate) fn close_restored_children(db: &mut Connection) -> Result<(), Error> {
+pub(crate) fn close_restored_children(
+    db: &mut Connection,
+    blobs: &crate::artifact::Blobs,
+) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let at = now(&tx).map_err(|_| Error::Invalid)?;
     let mut cursor = String::new();
@@ -184,7 +193,7 @@ pub(crate) fn close_restored_children(db: &mut Connection) -> Result<(), Error> 
         let parent: RunId = parent.parse().map_err(|_| Error::Invalid)?;
         let p = journal::projection(&tx, child.as_str())?;
         if matches!(p.state, Some(RunState::Running | RunState::Cancelling)) {
-            crate::recovery::recover_run(&tx, &child, &at, &mut Default::default())?;
+            crate::recovery::recover_run(&tx, blobs, &child, &at, &mut Default::default())?;
         }
         let p = journal::projection(&tx, child.as_str())?;
         if p.state == Some(RunState::BlockedUnknown) {
