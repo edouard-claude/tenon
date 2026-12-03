@@ -13,8 +13,14 @@ pub(super) fn validate_profile<'a>(
     let cfg = cfg.ok_or(Error::Denied)?.config();
     let agent = cfg.agents.get(id).ok_or(Error::Unsupported)?;
     let model = cfg.models.get(&agent.model).ok_or(Error::Unsupported)?;
-    if !matches!(model.kind, Provider::Mlx)
-        || model.secret_ref.is_some()
+    let selected_provider = match model.kind {
+        Provider::Mlx => model.secret_ref.is_none(),
+        Provider::Openrouter => {
+            model.secret_ref.is_some() && agent.capabilities.contains("inference_request")
+        }
+        Provider::Codex => false,
+    };
+    if !selected_provider
         || !agent.tools.is_empty()
         || agent
             .capabilities

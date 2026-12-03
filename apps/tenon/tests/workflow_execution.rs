@@ -971,6 +971,52 @@ wall_seconds=12
 }
 
 #[test]
+fn remote_inference_child_requires_an_explicit_cloud_profile_and_grant() {
+    use tenon_runtime::{config::ConfigRevision, workflow};
+    let dir = tempfile::tempdir().unwrap();
+    let graph = json!({"version":1,"id":"review","max_parallel":1,"nodes":[{"id":"read","kind":"agent","target":"reader","inputs":{"text":{"literal":"review"}}}],"edges":[]});
+    let (home, workspace, revision) = setup(dir.path(), &graph);
+    let path = dir.path().join("profiles.toml");
+    let config = "version=1\n[models.cloud]\nkind='openrouter'\nmodel='fixture/test'\nendpoint='https://openrouter.ai/api/v1'\nsecret_ref='workflow_test'\n[agents.reader]\nmodel='cloud'\ninstructions='review'\n[agents.reader.limits]\nmax_tokens=512\nmax_turns=1\nwall_seconds=20\n";
+    fs::write(&path, config).unwrap();
+    let initial = ConfigRevision::load(&path).unwrap();
+    let workspace = workspace.parse().unwrap();
+    let mut db = tenon_store::Store::open(&home).unwrap();
+    assert!(matches!(
+        workflow::admit_with_config(
+            &mut db,
+            "review",
+            &revision,
+            &workspace,
+            json!({}),
+            Some(&initial)
+        ),
+        Err(workflow::Error::Unsupported)
+    ));
+    fs::write(
+        &path,
+        config.replace(
+            "instructions='review'",
+            "instructions='review'\ncapabilities=['inference_request']",
+        ),
+    )
+    .unwrap();
+    let explicit = ConfigRevision::load(&path).unwrap();
+    let run = workflow::admit_with_config(
+        &mut db,
+        "review",
+        &revision,
+        &workspace,
+        json!({}),
+        Some(&explicit),
+    )
+    .unwrap();
+    workflow::advance_with_config(&mut db, &run, None, Some(&explicit)).unwrap();
+    let child = db.workflow_child(&run, "read", 1).unwrap().unwrap();
+    assert_eq!(child.state, tenon_protocol::RunState::Queued);
+}
+
+#[test]
 fn a_replaced_agent_profile_quiesces_a_waiting_workflow_without_dispatch() {
     use tenon_runtime::{config::ConfigRevision, workflow};
     let dir = tempfile::tempdir().unwrap();
