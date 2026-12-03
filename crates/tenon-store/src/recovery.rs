@@ -49,7 +49,7 @@ impl Store {
     }
 }
 
-fn recover_run(
+pub(crate) fn recover_run(
     db: &Connection,
     run: &RunId,
     at: &str,

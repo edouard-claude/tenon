@@ -70,6 +70,9 @@ fn publish_snapshot(
             match operation {
                 Snapshot::Pack(blobs) => pack(&mut copy, blobs)?,
                 Snapshot::Unpack(home) => {
+                    if version >= 7 {
+                        crate::plugin_effects::recover_restored_tools(&mut copy)?;
+                    }
                     let blobs = Blobs::open(home)?;
                     packed_inventory(&copy, |item, bytes| blobs.install(item, bytes))?;
                     copy.execute_batch("DROP TABLE backup_artifacts; VACUUM;")?;

@@ -16,6 +16,7 @@ mod journal;
 mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 mod migration;
+pub mod plugin_effects;
 pub mod plugins;
 mod recovery;
 mod sessions;
