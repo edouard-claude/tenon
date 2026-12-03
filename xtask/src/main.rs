@@ -1,3 +1,4 @@
+mod evidence;
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -43,6 +44,7 @@ fn main() -> Result<()> {
         ["dist", "--dev"] => true,
         _ => return Err("usage: cargo xtask dist [--dev]".into()),
     };
+    let started = std::time::Instant::now();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace");
@@ -77,7 +79,15 @@ fn main() -> Result<()> {
         }
         cmd
     };
-    success(build("tenon-web").args(["--target", WASM_TARGET]))?;
+    let dist = target.join("dist");
+    fs::create_dir_all(&dist)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dist.join(".pack.lock"))?;
+    lock.lock()?;
+    let wasm_inputs = evidence::capture(build("tenon-web").args(["--target", WASM_TARGET]))?;
     let stage = tempfile::Builder::new()
         .prefix("tenon-assets-")
         .tempdir_in(&target)?;
@@ -116,14 +126,32 @@ fn main() -> Result<()> {
         stage.path().join("manifest"),
         format!("{bootstrap}\n{module}\n{wasm}\n"),
     )?;
-    success(build("tenon").env("TENON_WEB_ASSETS", stage.path()))?;
-    let dist = target.join("dist");
-    fs::create_dir_all(&dist)?;
+    let native_inputs = evidence::capture(build("tenon").env("TENON_WEB_ASSETS", stage.path()))?;
     let binary = format!("tenon{}", env::consts::EXE_SUFFIX);
     let output = dist.join(&binary);
-    let staged = tempfile::NamedTempFile::new_in(dist)?;
-    fs::copy(target.join(profile).join(binary), staged.path())?;
+    let staged = tempfile::NamedTempFile::new_in(&dist)?;
+    fs::copy(
+        native_inputs
+            .executable
+            .as_ref()
+            .ok_or("Cargo did not emit the Tenon executable")?,
+        staged.path(),
+    )?;
     staged.persist(&output)?;
-    println!("{} ({profile}, embedded WASM)", output.display());
+    let package = evidence::package(evidence::Build {
+        root,
+        dist: &dist,
+        binary: &output,
+        profile,
+        cargo: &cargo,
+        native: &native_inputs,
+        wasm: &wasm_inputs,
+        elapsed: started.elapsed(),
+    })?;
+    println!(
+        "{} ({profile}, embedded WASM)\nDistribution evidence: {}",
+        output.display(),
+        package.display()
+    );
     Ok(())
 }
