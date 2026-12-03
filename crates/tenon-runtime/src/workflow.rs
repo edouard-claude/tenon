@@ -200,6 +200,19 @@ pub fn admit_with_config(
     inputs: Value,
     cfg: Option<&ConfigRevision>,
 ) -> Result<RunId, Error> {
+    let e = admission_event(store, id, revision, workspace, inputs, cfg)?;
+    store.append(&e, Counter::default())?;
+    Ok(e.run_id)
+}
+
+fn admission_event(
+    store: &mut Store,
+    id: &str,
+    revision: &str,
+    workspace: &WorkspaceId,
+    inputs: Value,
+    cfg: Option<&ConfigRevision>,
+) -> Result<Event, Error> {
     let scope = Scope {
         config: cfg.map(|c| c.revision().to_owned()),
         principal: store.owner_id()?,
@@ -227,9 +240,53 @@ pub fn admit_with_config(
         e.data.get_mut("pinned_revisions").ok_or(Error::Stale)?["config"] = json!(config)
     }
     e.caused_by = Some(workspace.as_str().into());
-    store.append(&e, zero)?;
-    Ok(run)
+    Ok(e)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLaunch {
+    pub revision: String,
+    pub session_id: tenon_core::SessionId,
+    pub inputs: serde_json::Map<String, Value>,
+}
+
+pub fn admit_in_session(
+    store: &mut Store,
+    name: &str,
+    request: SessionLaunch,
+    key: &str,
+    cfg: Option<&ConfigRevision>,
+) -> Result<tenon_store::runs::RunView, Error> {
+    let workspace = store.workflow_session_workspace(&request.session_id)?;
+    let operation = format!("/v1/workflows/{name}/run");
+    let fingerprint = store.workflow_request_fingerprint(
+        &operation,
+        &request.session_id,
+        &request.revision,
+        &request.inputs,
+    )?;
+    if let Some(saved) = store.previous_workflow_run(&operation, key, &fingerprint)? {
+        return Ok(saved);
+    }
+    let event = admission_event(
+        store,
+        name,
+        &request.revision,
+        &workspace,
+        Value::Object(request.inputs),
+        cfg,
+    )?;
+    Ok(store.commit_workflow_session(
+        &event,
+        &request.session_id,
+        &operation,
+        key,
+        &fingerprint,
+        cfg.and_then(|c| c.config().limits.max_queued)
+            .unwrap_or(128),
+    )?)
+}
+
 fn scope(store: &Store, run: &RunId, admission: &Event) -> Result<Scope, Error> {
     if let Some(digest) = admission.data["pinned_revisions"]["workflow_launch"].as_str() {
         let scope: Scope = serde_json::from_value(get(store, digest)?)?;

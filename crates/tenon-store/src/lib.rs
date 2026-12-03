@@ -69,8 +69,9 @@ pub enum Error {
 }
 
 pub mod mcp;
+pub mod resources;
 pub mod runs;
-pub const STORE_VERSION: i64 = 10;
+pub const STORE_VERSION: i64 = 11;
 pub mod workspaces;
 
 pub struct Store {

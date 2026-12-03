@@ -1299,3 +1299,105 @@ fn workspace_rest_replays_snapshots_and_applies_only_the_reviewed_plan() {
         "after restore"
     );
 }
+
+#[test]
+fn named_contracts_bind_verifiers_and_preserve_keyed_responses() {
+    let dir = tempfile::tempdir().unwrap();
+    let contract = include_bytes!("../../../examples/contracts/output.contract.json");
+    let rules = include_bytes!("../../../examples/contracts/output.rules.json");
+    let mut store = tenon_store::Store::open(dir.path()).unwrap();
+    let published = tenon_runtime::contracts::publish(&mut store, contract, rules).unwrap();
+    drop(store);
+    let server = Server::start_with(dir);
+    let endpoint = "/v1/contracts/output";
+    let mut document: Value = serde_json::from_slice(contract).unwrap();
+    let first = server.put(endpoint, ("If-None-Match", "*"), KEY_A, &document);
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(first.body["revision"], published["contract_revision"]);
+    let original = document.clone();
+    document["max_corrections"] = json!(3);
+    let updated = server.put(
+        endpoint,
+        ("If-Match", &first.headers["etag"]),
+        KEY_B,
+        &document,
+    );
+    assert_eq!(updated.status, 200);
+    assert_ne!(updated.headers["etag"], first.headers["etag"]);
+    assert_eq!(
+        server
+            .put(endpoint, ("If-None-Match", "*"), KEY_A, &original)
+            .body,
+        first.body
+    );
+    assert_eq!(server.get(endpoint).body, updated.body);
+    assert_eq!(
+        server.get("/v1/contracts").body["items"],
+        json!([updated.body])
+    );
+    assert_eq!(
+        server
+            .put(
+                endpoint,
+                ("If-Match", &first.headers["etag"]),
+                KEY_C,
+                &document
+            )
+            .status,
+        412
+    );
+}
+
+#[test]
+fn workflow_launch_binds_session_and_admits_once_before_background_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = tenon_store::Store::open(dir.path())
+        .unwrap()
+        .register_workspace(root.path(), "fixture")
+        .unwrap();
+    let server = Server::start_with(dir);
+    let post = |path: &str, key: &str, data: &Value| {
+        server.raw(
+            "POST",
+            path,
+            &server.addr.to_string(),
+            &[
+                ("Authorization", CREDENTIAL),
+                ("Idempotency-Key", key),
+                ("Content-Type", "application/json"),
+            ],
+            &serde_json::to_vec(data).unwrap(),
+        )
+    };
+    let graph = json!({"version":1,"id":"review","max_parallel":1,"nodes":[{"id":"gate","kind":"gate","target":"Approve?","inputs":{}}],"edges":[]});
+    let definition = server.put(WF, ("If-None-Match", "*"), KEY_A, &graph);
+    let session = post("/v1/sessions", KEY_B, &json!({"workspace_id":workspace.id})).body;
+    let launch =
+        json!({"session_id":session["id"],"revision":definition.body["revision"],"inputs":{}});
+    let first = post("/v1/workflows/review/run", KEY_C, &launch);
+    assert_eq!(first.status, 202, "{}", first.body);
+    assert_eq!(first.body["state"], "queued");
+    assert_eq!(first.body["session_id"], session["id"]);
+    let id = first.body["id"].as_str().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = server.get(&format!("/v1/runs/{id}")).body;
+        if status["state"] == "awaiting_approval" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    assert_eq!(
+        post("/v1/workflows/review/run", KEY_C, &launch).body,
+        first.body
+    );
+    assert_eq!(
+        server.get(&format!("/v1/runs/{id}/inspect")).body["pinned_revisions"]["workflow"],
+        definition.body["revision"]
+    );
+    let audit = server.get("/v1/audit?limit=1").body;
+    assert_eq!(audit["items"][0]["run_id"], id);
+    assert!(audit["next_cursor"].is_string());
+}

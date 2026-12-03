@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod browser_auth;
+mod contracts;
 mod management;
 mod mcp;
 mod operator;
@@ -348,6 +349,12 @@ pub(super) fn serve(
         });
         let mcp = mcp::routes(&api, &origin, mcp_tools)?;
         let (stop_scheduler, stopped) = watch::channel(false);
+        let workflows = scheduler::managed_workflows(
+            api.0.store.clone(),
+            revision.clone(),
+            config.and_then(|c| c.limits.max_runs).unwrap_or(1),
+            stopped.clone(),
+        );
         let scheduler = scheduler::spawn(
             api.0.store.clone(),
             config.and_then(|c| c.limits.max_runs).unwrap_or(1),
@@ -359,6 +366,7 @@ pub(super) fn serve(
         let result = listen(listener, app, tls.map(|profile| profile.acceptor)).await;
         stop_scheduler.send_replace(true);
         let _ = scheduler.await;
+        let _ = workflows.await;
         if let Some(worker) = worker {
             worker.abort();
             let _ = worker.await;
@@ -377,6 +385,7 @@ fn router(api: Api, mcp: Router<Api>) -> Router {
         .merge(runs::router())
         .merge(operator::router())
         .merge(management::router())
+        .merge(contracts::routes())
         .merge(workspaces::router())
         .route("/v1/workflows", get(workflows::list))
         .route(

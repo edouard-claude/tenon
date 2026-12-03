@@ -186,6 +186,16 @@ fn identity(db: &Connection, id: &RunId) -> Result<Identity, RunError> {
             config_revision: Some(config_revision),
         });
     }
+    let workflow:Option<(String,String)>=db.query_row(
+        "SELECT l.session_id,s.workspace FROM workflow_sessions l JOIN managed_sessions s ON s.id=l.session_id WHERE l.run_id=?1",
+        [id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    if let Some((session, workspace)) = workflow {
+        return Ok(Identity {
+            session: parse_id(session)?,
+            workspace: Some(workspace),
+            config_revision: None,
+        });
+    }
     // Older journals have session links only on messages. Isolate non-conversational runs in a deterministic session.
     let message:Option<String>=db.query_row("SELECT json_extract(value,'$.session_id') FROM views WHERE run_id=?1 AND collection='message' ORDER BY key LIMIT 1",
         [id.as_str()],|r|r.get(0)).optional()?;
@@ -300,7 +310,7 @@ fn transition(
     journal::append(db, p, &event)?;
     Ok(())
 }
-fn queue_available(db: &Connection, max: u32) -> Result<(), RunError> {
+pub(crate) fn queue_available(db: &Connection, max: u32) -> Result<(), RunError> {
     let queued:i64=db.query_row("SELECT count(*) FROM views WHERE collection='run' AND key=run_id AND json_extract(value,'$.state')='queued'",[],|r|r.get(0))?;
     if queued >= i64::from(max) {
         return Err(RunError::Capacity);

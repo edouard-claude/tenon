@@ -22,6 +22,8 @@ type Result<T> = std::result::Result<T, ApiError>;
 
 pub(super) fn router() -> Router<Api> {
     Router::new()
+        .route("/v1/workflows/{name}/run", axum::routing::post(launch))
+        .route("/v1/runs/{id}/inspect", get(inspect))
         .route("/v1/doctor", get(doctor))
         .route("/v1/audit", get(audit))
         .route("/v1/schedules", get(list).post(create))
@@ -150,4 +152,43 @@ async fn mutate(api: Api, replace: Option<(ScheduleId, String)>, req: Request) -
         )
     })
     .await
+}
+
+async fn launch(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    req: Request,
+) -> Result<Response> {
+    super::workflows::check_name(&name)?;
+    let lease = req.extensions().get::<Session>().cloned().map(Extension);
+    let (key, body) = json_mutation(req, api.0.body_limit).await?;
+    let raw = tenon_protocol::json::parse_strict(&body).map_err(|_| invalid())?;
+    let request = serde_json::from_value(raw).map_err(|_| invalid())?;
+    let config = api.0.config.clone();
+    let view = api
+        .operator(lease, move |db| {
+            tenon_runtime::workflow::admit_in_session(db, &name, request, &key, config.as_deref())
+                .map_err(|e| match e {
+                    tenon_runtime::workflow::Error::Run(e) => super::runs::failure(e),
+                    tenon_runtime::workflow::Error::Definition(e) => super::workflows::failure(e),
+                    tenon_runtime::workflow::Error::Denied => super::denied(),
+                    tenon_runtime::workflow::Error::Store(_) => unavailable(),
+                    _ => invalid(),
+                })
+        })
+        .await?;
+    Ok(super::runs::accepted(view))
+}
+
+async fn inspect(
+    State(api): State<Api>,
+    Path(id): Path<tenon_core::RunId>,
+    lease: Option<Extension<Session>>,
+) -> Result<Json<Value>> {
+    api.operator(lease,move|db|{
+        let scope=tenon_runtime::runs::Authority::local(db).map_err(super::runs::failure)?;
+        let view=db.run_view(&scope,&id).map_err(super::runs::failure)?;
+        let admission=db.events_after(&id,tenon_core::Counter::default(),1).map_err(|_|unavailable())?.pop().ok_or_else(unavailable)?;
+        Ok(Json(json!({"run":view,"pinned_revisions":admission.data.get("pinned_revisions"),"admitted_at":admission.at})))
+    }).await
 }

@@ -152,6 +152,23 @@ pub fn publish(store: &mut Store, definition: &[u8], predicates: &[u8]) -> Resul
     )?;
     Ok(json!({"contract_revision":envelope.digest,"verifier_revision":rule.digest}))
 }
+/// Validate a named contract against an installed immutable verifier, then materialize its CAS revision.
+pub fn publish_with_registered_rules(
+    store: &mut Store,
+    definition: &[u8],
+) -> Result<String, Error> {
+    let contract: Contract = serde_json::from_value(decode(definition)?)?;
+    let predicates = store
+        .read_artifact_with_limit(&contract.verifier_revision, MAX as u32)?
+        .ok_or(Error::Definition)?;
+    let checked = check(definition, &predicates)?;
+    Ok(store
+        .put_artifact(
+            "application/json",
+            &wire::canonical(&serde_json::to_value(checked.contract)?)?,
+        )?
+        .digest)
+}
 pub(crate) fn load(store: &Store, revision: &str) -> Result<Registered, Error> {
     let bytes = store.read_artifact(revision)?;
     let c: Contract = serde_json::from_value(decode(&bytes)?)?;

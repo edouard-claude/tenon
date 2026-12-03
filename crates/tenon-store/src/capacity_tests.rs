@@ -119,7 +119,7 @@ fn interrupted_upgrade_preserves_previous_schema_and_can_be_retried() {
     let event = admission();
     db.append(&event, Counter::default()).unwrap();
     db.connection
-        .execute_batch("DROP TABLE codex_turns; PRAGMA user_version=9;")
+        .execute_batch("DROP TABLE workflow_sessions; DROP TABLE contract_heads; DROP TABLE codex_turns; PRAGMA user_version=9;")
         .unwrap();
     drop(db);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
