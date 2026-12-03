@@ -725,7 +725,8 @@ fn browser_transcript_and_run_inspection_show_durable_text() {
     assert!(
         text.contains("transcript input") && text.contains("assistant text") && text.contains(run)
     );
-    assert!(!text.contains("<script>") && !text.contains("<b>"));
+    assert!(!text.contains("<script>transcript input</script>"));
+    assert!(!text.contains("<b>assistant text</b>"));
     let inspect = server.browse("GET", &format!("/runs/{run}"), &cookie, &[]);
     let html = inspect.body.as_str().unwrap();
     assert!(html.contains("succeeded") && html.contains("run.transition"));

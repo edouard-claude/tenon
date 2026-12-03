@@ -78,21 +78,23 @@ impl Feed {
     async fn get(&self, path: &str) -> Result<Value> {
         let response = JsFuture::from(self.window.fetch_with_str(path))
             .await
-            .map_err(|_| "The connection was interrupted. Refresh to load the saved snapshot.")?
+            .map_err(
+                |_| "Connexion interrompue. Actualisez pour charger le dernier état enregistré.",
+            )?
             .dyn_into::<Response>()
-            .map_err(|_| "Unreadable response.")?;
+            .map_err(|_| "Réponse illisible.")?;
         if !response.ok() {
             return Err(format!(
-                "Snapshot unavailable (HTTP {}). Refresh to retry.",
+                "État indisponible (HTTP {}). Actualisez pour réessayer.",
                 response.status()
             ));
         }
-        let value = JsFuture::from(response.text().map_err(|_| "Unreadable snapshot.")?)
+        let value = JsFuture::from(response.text().map_err(|_| "État enregistré illisible.")?)
             .await
-            .map_err(|_| "Snapshot download was interrupted.")?
+            .map_err(|_| "Chargement de l’état interrompu.")?
             .as_string()
-            .ok_or("Invalid snapshot.")?;
-        serde_json::from_str(&value).map_err(|_| "Invalid JSON snapshot.".into())
+            .ok_or("État enregistré invalide.")?;
+        serde_json::from_str(&value).map_err(|_| "État JSON invalide.".into())
     }
     fn transcript(self: &Rc<Self>) {
         if self.element("live-answer").is_none() {
@@ -329,12 +331,12 @@ impl Feed {
         let details = self
             .document
             .create_element("details")
-            .map_err(|_| "Could not show event.")?;
+            .map_err(|_| "Affichage de l’événement impossible.")?;
         details.set_class_name("event");
         let summary = self
             .document
             .create_element("summary")
-            .map_err(|_| "Could not show event.")?;
+            .map_err(|_| "Affichage de l’événement impossible.")?;
         summary.set_text_content(Some(&format!(
             "#{} {} {}",
             event.seq.get(),
@@ -344,24 +346,28 @@ impl Feed {
         let pre = self
             .document
             .create_element("pre")
-            .map_err(|_| "Could not show event.")?;
+            .map_err(|_| "Affichage de l’événement impossible.")?;
         pre.set_text_content(Some(
-            &serde_json::to_string_pretty(&event.data).map_err(|_| "Invalid event body.")?,
+            &serde_json::to_string_pretty(&event.data)
+                .map_err(|_| "Contenu de l’événement invalide.")?,
         ));
         details
             .append_child(&summary)
-            .map_err(|_| "Could not show event.")?;
+            .map_err(|_| "Affichage de l’événement impossible.")?;
         details
             .append_child(&pre)
-            .map_err(|_| "Could not show event.")?;
+            .map_err(|_| "Affichage de l’événement impossible.")?;
         list.append_child(&details)
-            .map_err(|_| "Could not show event.")?;
+            .map_err(|_| "Affichage de l’événement impossible.")?;
         Ok(())
     }
     fn event(self: &Rc<Self>, frame: MessageEvent) -> Result<()> {
-        let raw = frame.data().as_string().ok_or("Invalid event data.")?;
+        let raw = frame
+            .data()
+            .as_string()
+            .ok_or("Données de l’événement invalides.")?;
         if frame.type_() == "message.preview" {
-            let preview: Preview = serde_json::from_str(&raw).map_err(|_| "Invalid preview.")?;
+            let preview: Preview = serde_json::from_str(&raw).map_err(|_| "Aperçu invalide.")?;
             if !self.closed.get()
                 && !self.final_seen.get()
                 && preview.generation.get() == self.generation.get()
@@ -371,27 +377,28 @@ impl Feed {
                 self.text(
                     "live-status",
                     if preview.truncated {
-                        "Partial preview reached its display limit. Waiting for the saved reply."
+                        "Limite d’affichage atteinte. En attente de la réponse complète."
                     } else {
-                        "Streaming response…"
+                        "Réponse en cours…"
                     },
                 );
             }
             return Ok(());
         }
-        let event: Event = serde_json::from_str(&raw).map_err(|_| "Invalid journal frame.")?;
+        let event: Event =
+            serde_json::from_str(&raw).map_err(|_| "Événement du journal invalide.")?;
         let seq = event.seq.get();
         if event.run_id.as_str() != self.run
             || event.kind != frame.type_()
             || frame.last_event_id() != seq.to_string()
         {
-            return Err("Journal identity mismatch. Refresh the snapshot.".into());
+            return Err("L’identifiant du journal a changé. Actualisez la page.".into());
         }
         if seq <= self.cursor.get() {
             return Ok(());
         }
         if self.cursor.get().checked_add(1) != Some(seq) {
-            return Err("A journal event is missing. Refresh to load the saved snapshot.".into());
+            return Err("Un événement manque dans le journal. Actualisez la page.".into());
         }
         self.cursor.set(seq);
         self.text("summary-seq", &seq.to_string());
@@ -421,7 +428,7 @@ impl Feed {
                 .data
                 .get("to")
                 .and_then(Value::as_str)
-                .ok_or("Invalid run transition.")?;
+                .ok_or("Transition d’exécution invalide.")?;
             self.state.replace(state.into());
             self.text("summary-state", state);
             self.text("live-state", state);
@@ -439,7 +446,7 @@ impl Feed {
             }
             if matches!(state, "succeeded" | "failed" | "cancelled") {
                 self.close();
-                self.text("live-status", "Saved run snapshot.");
+                self.text("live-status", "État de l’exécution enregistré.");
                 self.transcript();
             }
         }
@@ -450,15 +457,18 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
     if root.get_attribute("data-observe").as_deref() != Some("true") {
         return Ok(());
     }
-    let attr = |name: &str| root.get_attribute(name).ok_or("Missing stream attributes.");
+    let attr = |name: &str| {
+        root.get_attribute(name)
+            .ok_or("Attributs du flux manquants.")
+    };
     let run = attr("data-run")?;
     let session = attr("data-session")?;
     let cursor = attr("data-seq")?
         .parse()
-        .map_err(|_| "Invalid event cursor.")?;
+        .map_err(|_| "Position invalide dans le journal.")?;
     // EventSource automatically sends Last-Event-ID on reconnect. Only durable frames carry one.
     let source = EventSource::new(&format!("/v1/runs/{run}/events?after={cursor}"))
-        .map_err(|_| "Could not open the journal stream.")?;
+        .map_err(|_| "Ouverture du journal impossible.")?;
     let feed = Rc::new(Feed {
         document,
         window,
@@ -469,7 +479,7 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
         generation: Cell::new(
             attr("data-generation")?
                 .parse()
-                .map_err(|_| "Invalid generation.")?,
+                .map_err(|_| "Génération invalide.")?,
         ),
         state: RefCell::new(attr("data-state")?),
         closed: Cell::new(false),
@@ -489,12 +499,13 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
     for kind in DURABLE.iter().copied().chain(["message.preview"]) {
         feed.source
             .add_event_listener_with_callback(kind, on_event.as_ref().unchecked_ref())
-            .map_err(|_| "Cannot observe journal events.")?;
+            .map_err(|_| "Suivi du journal indisponible.")?;
     }
     on_event.forget();
     let f = feed.clone();
-    let on_open =
-        Closure::<dyn FnMut()>::new(move || f.text("live-status", "Connected to the run journal."));
+    let on_open = Closure::<dyn FnMut()>::new(move || {
+        f.text("live-status", "Connecté au journal d’exécution.")
+    });
     feed.source
         .set_onopen(Some(on_open.as_ref().unchecked_ref()));
     on_open.forget();
@@ -506,13 +517,13 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
         if f.source.ready_state() == EventSource::CLOSED {
             f.text(
                 "live-status",
-                "Stream closed. Refresh to verify your session and run state.",
+                "Flux fermé. Actualisez pour vérifier l’état de la session et de l’exécution.",
             );
         } else {
             f.text(
                 "live-status",
                 &format!(
-                    "Connection interrupted. Reconnecting after event {}.",
+                    "Connexion interrompue. Reprise après l’événement {}.",
                     f.cursor.get()
                 ),
             );
