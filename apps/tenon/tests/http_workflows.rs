@@ -1114,3 +1114,188 @@ fn operator_integrations_bind_actions_to_revisions_and_hide_parameters() {
         }
     }
 }
+
+#[test]
+fn workspace_rest_replays_snapshots_and_applies_only_the_reviewed_plan() {
+    let mut server = Server::start();
+    let host = server.addr.to_string();
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("message"), "original").unwrap();
+    std::fs::create_dir(workspace.path().join(".git")).unwrap();
+    std::fs::write(workspace.path().join(".git/private"), "metadata").unwrap();
+    std::fs::write(outside.path().join("secret"), "outside only").unwrap();
+    let post = |path: &str, key: &str, body: Value| {
+        server.raw(
+            "POST",
+            path,
+            &host,
+            &[
+                ("Authorization", CREDENTIAL),
+                ("Content-Type", "application/json"),
+                ("Idempotency-Key", key),
+            ],
+            &serde_json::to_vec(&body).unwrap(),
+        )
+    };
+    let key = |name: &str| format!("workspace_request_key_{name}");
+    let reg = json!({"root":workspace.path(),"label":"local"});
+    let registered = post("/v1/workspaces", &key("registration"), reg.clone());
+    assert_eq!(registered.status, 201, "{}", registered.body);
+    assert_eq!(
+        registered.body,
+        post("/v1/workspaces", &key("registration"), reg).body
+    );
+    assert_eq!(
+        post(
+            "/v1/workspaces",
+            &key("registration"),
+            json!({"root":outside.path(),"label":"other"})
+        )
+        .status,
+        409
+    );
+    let id = registered.body["id"].as_str().unwrap();
+    let rev = registered.body["revision"].as_str().unwrap();
+    let root = format!("/v1/workspaces/{id}");
+    let checkpoint = format!("{root}/checkpoint");
+    let restore = format!("{root}/restore");
+    let changes = format!("{root}/diff");
+    assert_eq!(server.get(&root).headers["etag"], format!("\"{rev}\""));
+    assert_eq!(
+        server.get("/v1/workspaces?limit=1").body["items"][0],
+        registered.body
+    );
+    assert_eq!(server.get(&changes).status, 404);
+    let capture = post(
+        &checkpoint,
+        &key("capture"),
+        json!({"label":"revision one"}),
+    );
+    assert_eq!(capture.status, 201, "{}", capture.body);
+    assert_eq!(capture.body["files"], 1);
+    let digest = capture.body["checkpoint"].as_str().unwrap();
+    std::fs::write(workspace.path().join("message"), "changed").unwrap();
+    assert_eq!(
+        post(
+            &checkpoint,
+            &key("capture"),
+            json!({"label":"revision one"})
+        )
+        .body,
+        capture.body
+    );
+    assert_eq!(
+        post(&checkpoint, &key("capture"), json!({"label":"other"})).status,
+        409
+    );
+    assert_eq!(server.get(&changes).body["changes"][0]["path"], "message");
+    let body = |mode: &str, expected: &str| json!({"mode":mode,"checkpoint":digest,"expected_revision":expected});
+    assert_eq!(
+        post(
+            &restore,
+            &key("bad_preview"),
+            body("preview", &"0".repeat(64))
+        )
+        .status,
+        409
+    );
+    assert_eq!(
+        post(&restore, &key("bad_execute"), body("execute", rev)).status,
+        409
+    );
+    let preview = post(&restore, &key("preview"), body("preview", rev));
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let plan = preview.body["plan"].as_str().unwrap();
+    assert_eq!(
+        post(&restore, &key("preview"), body("preview", rev)).body,
+        preview.body
+    );
+    assert_eq!(
+        post(&restore, &key("preview"), body("execute", plan)).status,
+        409
+    );
+    let applied = post(&restore, &key("execute"), body("execute", plan));
+    assert_eq!(applied.status, 200, "{}", applied.body);
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("message")).unwrap(),
+        "original"
+    );
+    std::fs::write(workspace.path().join("message"), "after restore").unwrap();
+    assert_eq!(
+        post(&restore, &key("execute"), body("execute", plan)).body,
+        applied.body
+    );
+    assert_eq!(
+        post(&restore, &key("another_execute"), body("execute", plan)).status,
+        409
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("message")).unwrap(),
+        "after restore"
+    );
+    std::os::unix::fs::symlink(
+        outside.path().join("secret"),
+        workspace.path().join("pointer"),
+    )
+    .unwrap();
+    let linked = post(&checkpoint, &key("no_links"), json!({}));
+    assert_eq!(linked.status, 422);
+    assert!(!linked.body.to_string().contains("outside only"));
+    std::fs::remove_file(workspace.path().join("pointer")).unwrap();
+    for n in 0..128 {
+        std::fs::write(workspace.path().join(format!("file-{n}")), b"").unwrap();
+    }
+    assert_eq!(post(&checkpoint, &key("bounded"), json!({})).status, 413);
+    let scoped = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .arg("--home")
+        .arg(server._dir.path())
+        .args([
+            "token",
+            "issue",
+            "--workspace",
+            id,
+            "--role",
+            "operator",
+            "--origin",
+            &format!("http://{host}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(scoped.status.success());
+    let creds: Value = serde_json::from_slice(&scoped.stdout).unwrap();
+    let token = format!("Bearer {}", creds["token"].as_str().unwrap());
+    assert_eq!(
+        server
+            .raw("GET", &root, &host, &[("Authorization", &token)], &[])
+            .status,
+        403
+    );
+    assert_eq!(
+        server
+            .raw("POST", &restore, &host, &[("Authorization", &token)], &[])
+            .status,
+        403
+    );
+
+    let home = std::mem::replace(&mut server._dir, tempfile::tempdir().unwrap());
+    drop(server);
+    let restarted = Server::start_with(home);
+    let again = restarted.raw(
+        "POST",
+        &restore,
+        &restarted.addr.to_string(),
+        &[
+            ("Authorization", CREDENTIAL),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", &key("execute")),
+        ],
+        &serde_json::to_vec(&body("execute", plan)).unwrap(),
+    );
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(again.body, applied.body);
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("message")).unwrap(),
+        "after restore"
+    );
+}

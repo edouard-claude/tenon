@@ -1,13 +1,16 @@
+use crate::runs::{Authority, RunError, cached, fingerprint, remember};
 use crate::{Error, Store};
 use rusqlite::{OptionalExtension, params};
 use rustix::fs::{Mode, OFlags};
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+use tenon_core::RunId;
 use tenon_core::{PrincipalId, WorkspaceId};
 
 #[derive(Serialize)]
@@ -67,6 +70,9 @@ impl Store {
         path: &Path,
         label: &str,
     ) -> Result<RegisteredWorkspace, Error> {
+        self.register_record(path, label)
+    }
+    fn register_record(&self, path: &Path, label: &str) -> Result<RegisteredWorkspace, Error> {
         if !(1..=512).contains(&label.chars().count()) {
             return Err(Error::Workspace("invalid workspace label"));
         }
@@ -125,6 +131,84 @@ impl Store {
             definition,
             status: "registered",
         })
+    }
+
+    pub fn register_workspace_keyed(
+        &self,
+        path: &Path,
+        label: &str,
+        key: &str,
+    ) -> Result<Value, RunError> {
+        let auth = Authority::local(self)?;
+        let hash = fingerprint(&(path, label))?;
+        let tx = self.connection.unchecked_transaction()?;
+        let route = "/v1/workspaces";
+        if let Some(value) = cached(&tx, &auth, route, key, &hash)? {
+            return Ok(value);
+        }
+        let value = serde_json::to_value(self.register_record(path, label)?)?;
+        remember(&tx, &auth, route, key, &hash, &value)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    /// Persist the command identity before any filesystem snapshot or restore.
+    /// Journal run identities derived from this value survive a crash before a reply.
+    pub fn workspace_request(
+        &self,
+        id: &WorkspaceId,
+        action: &str,
+        key: &str,
+        body: &impl Serialize,
+    ) -> Result<RunId, RunError> {
+        let auth = Authority::local(self)?;
+        let route = format!("/v1/workspaces/{}/{action}", id.as_str());
+        let hash = fingerprint(body)?;
+        let tx = self.connection.unchecked_transaction()?;
+        if let Some(run) = cached(&tx, &auth, &route, key, &hash)? {
+            return Ok(run);
+        }
+        let run: RunId = format!("run_{}", ulid::Ulid::new())
+            .parse()
+            .map_err(|_| Error::Invalid)?;
+        remember(&tx, &auth, &route, key, &hash, &run)?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    pub fn checkpoint_source(
+        &self,
+        id: &WorkspaceId,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<RunId>, Error> {
+        self.connection.query_row("SELECT e.run_id FROM events e WHERE json_extract(e.envelope,'$.kind')='workspace.checkpoint' AND json_extract(e.envelope,'$.data.workspace_id')=?1 AND (?2 IS NULL OR json_extract(e.envelope,'$.data.checkpoint')=?2) ORDER BY e.rowid DESC LIMIT 1",params![id.as_str(),checkpoint],|r|r.get::<_,String>(0)).optional()?.map(|s|s.parse().map_err(|_|Error::Invalid)).transpose()
+    }
+
+    pub fn restore_plan_run(&self, plan: &str) -> Result<Option<RunId>, Error> {
+        self.connection.query_row("SELECT run_id FROM views WHERE collection='run' AND key='admission' AND json_extract(value,'$.pinned_revisions.restore_plan')=?1 LIMIT 1",[plan],|r|r.get::<_,String>(0)).optional()?.map(|s|s.parse().map_err(|_|Error::Invalid)).transpose()
+    }
+
+    pub fn workspace_revision(&self, id: &WorkspaceId) -> Result<String, Error> {
+        self.connection
+            .query_row(
+                "SELECT revision FROM workspaces WHERE id=?1",
+                [id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Workspace("unknown workspace"))
+    }
+
+    /// List registered definitions without opening potentially stale roots.
+    pub fn workspace_records(
+        &self,
+        after: Option<&WorkspaceId>,
+        limit: usize,
+    ) -> Result<Vec<Value>, Error> {
+        let mut stmt = self.connection.prepare(
+            "SELECT id,revision,root,label FROM workspaces WHERE id>?1 ORDER BY id LIMIT ?2",
+        )?;
+        stmt.query_map(params![after.map_or("",WorkspaceId::as_str),limit.min(101) as i64],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,String>(1)?,"definition":{"root":r.get::<_,String>(2)?,"label":r.get::<_,String>(3)?},"status":"registered"})))?.collect::<Result<_,_>>().map_err(Error::from)
     }
 
     pub fn workspace_ids(

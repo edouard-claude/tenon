@@ -20,3 +20,29 @@ interruption to see completed writes and unresolved effects. A successful
 restore records filesystem results independently of any external provider or
 tool outcome. These commands require exclusive Tenon home ownership and the
 registered workspace root.
+
+### Owner REST API
+
+Register an absolute root and label with `POST /v1/workspaces`. Read its
+registered revision with `GET /v1/workspaces/{id}`. The list accepts
+`limit` and its returned opaque `cursor`. All POSTs require an
+`Idempotency-Key`. Browser sessions also require the CSRF header.
+
+`POST /v1/workspaces/{id}/checkpoint` with `{}` or an optional string
+`label` snapshots regular files below the registered directory handle.
+The inventory allows 128 files, 4,096 directory entries and 32 levels.
+It excludes protected VCS/hook metadata and temporary write names.
+Links, special entries, filesystem crossings and oversized inventories
+reject the checkpoint. Explicit CLI file selections remain available.
+The response identifies the run, checkpoint digest and workspace revision.
+`GET /v1/workspaces/{id}/diff` compares the latest checkpoint, or a
+specific source via `?source_run=RUN_ID`.
+
+For `POST /v1/workspaces/{id}/restore`, provide the checkpoint digest,
+`"mode":"preview"` and the registered workspace digest as
+`expected_revision`. Review the returned changes and `plan` digest.
+Submit `"mode":"execute"` with a new key, the same checkpoint and that
+exact plan digest as `expected_revision`. Execution checks the pinned
+workspace, operator, file observations and plan expiry. Retrying the
+successful execute request with its original key returns the original
+receipt without rewriting any files.

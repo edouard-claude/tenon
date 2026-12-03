@@ -38,6 +38,7 @@ mod scheduler;
 mod tls;
 mod web;
 mod workflows;
+mod workspaces;
 
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
 const CONNECTION_LIMIT: usize = 32;
@@ -376,6 +377,7 @@ fn router(api: Api, mcp: Router<Api>) -> Router {
         .merge(runs::router())
         .merge(operator::router())
         .merge(management::router())
+        .merge(workspaces::router())
         .route("/v1/workflows", get(workflows::list))
         .route(
             "/v1/workflows/{name}",

@@ -12,7 +12,8 @@ use tenon_core::{Counter, PrincipalId, RunId, WorkspaceId};
 use tenon_effects::{Effect, Idempotency, Operation, SealedEffect};
 use tenon_protocol::{Event, RunState};
 use tenon_store::{MAX_ARTIFACT_BYTES, Store};
-use tenon_workspace::{Workspace, WorkspaceError};
+use tenon_workspace::Workspace;
+pub use tenon_workspace::WorkspaceError;
 use thiserror::Error;
 use ulid::Ulid;
 
@@ -138,7 +139,7 @@ impl Journal {
     }
 }
 pub fn checkpoint(store: &mut Store, id: &WorkspaceId, paths: &[String]) -> Result<Checkpoint> {
-    checkpoint_at(store, id, paths, new_run())
+    checkpoint_at(store, id, paths, new_run(), false)
 }
 
 /// Replay a browser submission against its original manifest, including after the files change.
@@ -183,16 +184,17 @@ pub fn checkpoint_keyed(
             files: manifest.files.len(),
         });
     }
-    checkpoint_at(store, id, paths, run)
+    checkpoint_at(store, id, paths, run, false)
 }
 fn checkpoint_at(
     store: &mut Store,
     id: &WorkspaceId,
     paths: &[String],
     run: RunId,
+    allow_empty: bool,
 ) -> Result<Checkpoint> {
     let paths: BTreeSet<_> = paths.iter().collect();
-    if paths.is_empty() || paths.len() > FILES {
+    if (paths.is_empty() && !allow_empty) || paths.len() > FILES {
         return Err(Error::Invalid("select between 1 and 128 regular files"));
     }
     let (ws, revision) = root(store, id)?;
@@ -375,11 +377,41 @@ pub fn text_diff(store: &Store, id: &WorkspaceId, source: &RunId, path: &str) ->
     }
     Ok(output)
 }
+/// The caller provides a previously reserved, durable request identity.
+pub fn checkpoint_registered(
+    store: &mut Store,
+    id: &WorkspaceId,
+    run: RunId,
+) -> Result<Checkpoint> {
+    let projection = store.run_projection(&run)?;
+    if projection.state == Some(RunState::Succeeded) {
+        let checkpoint = store
+            .last_run_checkpoint(&run, projection.last_seq)?
+            .ok_or(Error::Conflict)?;
+        let snap: Manifest = serde_json::from_slice(&store.read_artifact(&checkpoint)?)?;
+        if snap.workspace != *id {
+            return Err(Error::Conflict);
+        }
+        return Ok(Checkpoint {
+            run,
+            checkpoint,
+            files: snap.files.len(),
+        });
+    }
+    if projection.state.is_some() {
+        return Err(Error::Conflict);
+    }
+    let (ws, _) = root(store, id)?;
+    checkpoint_at(store, id, &ws.checkpoint_paths(FILES)?, run, true)
+}
+
 pub fn preview(store: &mut Store, id: &WorkspaceId, source: &RunId) -> Result<Preview> {
+    preview_at(store, id, source, new_run())
+}
+fn preview_at(store: &mut Store, id: &WorkspaceId, source: &RunId, run: RunId) -> Result<Preview> {
     let (ws, revision) = root(store, id)?;
     let (manifest, checkpoint) = manifest(store, id, source, &revision)?;
     let changes = changes(&ws, &manifest)?;
-    let run = new_run();
     let principal = store.owner_id()?;
     let expires = time(SystemTime::now() + Duration::from_secs(300));
     let mut seals = Vec::new();
@@ -437,6 +469,15 @@ pub fn preview(store: &mut Store, id: &WorkspaceId, source: &RunId) -> Result<Pr
 /// The operator explicitly authorizes the exact reviewed plan. Any previously consumed plan,
 /// stale observation or fenced generation is ineligible. The journal records each file separately.
 pub fn apply(store: &mut Store, id: &WorkspaceId, run: &RunId, plan_ref: &str) -> Result<Preview> {
+    apply_with_grant(store, id, run, plan_ref, "explicit_restore_grant")
+}
+fn apply_with_grant(
+    store: &mut Store,
+    id: &WorkspaceId,
+    run: &RunId,
+    plan_ref: &str,
+    grant: &str,
+) -> Result<Preview> {
     let state = store.run_projection(run)?;
     if state.state != Some(RunState::AwaitingApproval) || state.cancel_requested {
         return Err(Error::Conflict);
@@ -486,7 +527,7 @@ pub fn apply(store: &mut Store, id: &WorkspaceId, run: &RunId, plan_ref: &str) -
         generation: state.generation,
         seq: state.last_seq,
     };
-    let approved = journal.transition("awaiting_approval", "running", "explicit_restore_grant")?;
+    let approved = journal.transition("awaiting_approval", "running", grant)?;
     store.append(&approved, state.generation)?;
     for (seal, change) in sealed.iter().zip(&plan.changes) {
         let e = seal.effect();
@@ -545,4 +586,78 @@ pub fn apply(store: &mut Store, id: &WorkspaceId, run: &RunId, plan_ref: &str) -
         plan: plan_ref.into(),
         changes: plan.changes,
     })
+}
+
+/// Preview pins the workspace revision. Execute pins the approved preview digest.
+pub fn restore_registered(
+    store: &mut Store,
+    id: &WorkspaceId,
+    checkpoint: &str,
+    expected: &str,
+    execute: bool,
+    request: RunId,
+) -> Result<Preview> {
+    if !execute {
+        let events = store.events_after(&request, Counter::default(), 1)?;
+        if let Some(admission) = events.first() {
+            let digest = admission
+                .data
+                .get("pinned_revisions")
+                .and_then(|v| v["restore_plan"].as_str())
+                .ok_or(Error::Conflict)?;
+            let plan: Plan = serde_json::from_slice(&store.read_artifact(digest)?)?;
+            if plan.workspace != *id || plan.revision != expected || plan.checkpoint != checkpoint {
+                return Err(Error::Conflict);
+            }
+            return Ok(Preview {
+                run: request,
+                plan: digest.to_owned(),
+                changes: plan.changes,
+            });
+        }
+        if store.open_workspace_root(id)?.0.revision != expected {
+            return Err(Error::Conflict);
+        }
+        let source = store
+            .checkpoint_source(id, Some(checkpoint))?
+            .ok_or(Error::Invalid("checkpoint not found in workspace"))?;
+        if store
+            .last_run_checkpoint(&source, store.run_projection(&source)?.last_seq)?
+            .as_deref()
+            != Some(checkpoint)
+        {
+            return Err(Error::Conflict);
+        }
+        return preview_at(store, id, &source, request);
+    }
+    let run = store.restore_plan_run(expected)?.ok_or(Error::Conflict)?;
+    let plan: Plan = serde_json::from_slice(&store.read_artifact(expected)?)?;
+    if plan.workspace != *id
+        || plan.checkpoint != checkpoint
+        || plan.principal != store.owner_id()?
+    {
+        return Err(Error::Conflict);
+    }
+    let state = store.run_projection(&run)?;
+    let grant = format!("restore_grant_{}", request.as_str().to_ascii_lowercase());
+    if state.state == Some(RunState::Succeeded) {
+        let events = store.events_after(&run, Counter::default(), 4)?;
+        if events
+            .get(3)
+            .and_then(|e| e.data.get("reason"))
+            .and_then(Value::as_str)
+            != Some(grant.as_str())
+        {
+            return Err(Error::Conflict);
+        }
+        return Ok(Preview {
+            run,
+            plan: expected.to_owned(),
+            changes: plan.changes,
+        });
+    }
+    if state.state == Some(RunState::BlockedUnknown) {
+        return Err(Error::Unknown(run.as_str().into()));
+    }
+    apply_with_grant(store, id, &run, expected, &grant)
 }

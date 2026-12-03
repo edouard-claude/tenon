@@ -136,6 +136,75 @@ impl Workspace {
         }
     }
 
+    /// Inventory within the pinned root. Metadata directories are excluded by the
+    /// same policy as reads. Inaccessible links, mounts and special entries fail closed.
+    pub fn checkpoint_paths(&self, limit: usize) -> Result<Vec<String>, WorkspaceError> {
+        let mut paths = Vec::new();
+        let mut remaining = 4096;
+        self.collect_paths(&self.root, "", 0, limit, &mut remaining, &mut paths)?;
+        paths.sort_unstable();
+        Ok(paths)
+    }
+
+    fn collect_paths(
+        &self,
+        dir: &File,
+        prefix: &str,
+        depth: usize,
+        limit: usize,
+        remaining: &mut usize,
+        paths: &mut Vec<String>,
+    ) -> Result<(), WorkspaceError> {
+        for entry in fs::Dir::read_from(dir)? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| WorkspaceError::Path)?;
+            if matches!(name, "." | "..") {
+                continue;
+            }
+            *remaining = remaining.checked_sub(1).ok_or(WorkspaceError::TooLarge)?;
+            if protected_name(name)
+                || name
+                    .get(..TEMP_PREFIX.len())
+                    .is_some_and(|v| v.eq_ignore_ascii_case(TEMP_PREFIX))
+            {
+                continue;
+            }
+            let path = if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if path.len() > 4096 || depth >= 32 {
+                return Err(WorkspaceError::TooLarge);
+            }
+            let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            self.check_identity(dir, &stat)?;
+            match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile if stat.st_nlink == 1 => {
+                    if paths.len() >= limit {
+                        return Err(WorkspaceError::TooLarge);
+                    }
+                    paths.push(path);
+                }
+                FileType::Directory => {
+                    let child =
+                        open_child(dir, name, OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty())?;
+                    let opened = fs::fstat(&child)?;
+                    if (opened.st_dev, opened.st_ino) != (stat.st_dev, stat.st_ino) {
+                        return Err(WorkspaceError::Conflict);
+                    }
+                    reject_bare_repository(&child)?;
+                    self.collect_paths(&child, &path, depth + 1, limit, remaining, paths)?;
+                }
+                _ => return Err(WorkspaceError::Path),
+            }
+        }
+        Ok(())
+    }
+
     pub fn execute(
         &mut self,
         seal: &SealedEffect,
