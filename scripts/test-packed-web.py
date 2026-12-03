@@ -151,14 +151,24 @@ wall_seconds=45
     def cli(*args):
         return json.loads(subprocess.check_output([binary, "--home", home, *args]))
     workspace = cli("workspace", "register", project, "--label", "Browser test")["id"]
-    plugin = cli("plugin", "install", ROOT / "examples/plugins/echo")
-    cli("plugin", "enable", "echo", "--revision", plugin["revision"])
-    proposal = cli("plugin", "prepare", "echo", "--workspace", workspace, "--revision", plugin["revision"],
-                   "--operation", "echo", "--input-json", '{"message":"inspect <input>"}')
-    return config, provider, workspace, proposal
+    return config, provider, workspace
 
 
-def chat_browser(browser, origin, provider, workspace, proposal, request):
+def frame(stream):
+    fields = {}
+    for raw in stream:
+        line = raw.decode().rstrip("\r\n")
+        if not line:
+            if fields:
+                return fields
+            continue
+        name, _, value = line.partition(":")
+        if name:
+            fields[name] = value.lstrip()
+    return fields
+
+
+def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.call("Page.navigate", url=origin + "/sessions/-/new")
     browser.wait_for("!!document.querySelector('#workspace')")
     browser.value("#workspace", workspace)
@@ -169,6 +179,11 @@ def chat_browser(browser, origin, provider, workspace, proposal, request):
     browser.activate("#composer button")
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
     run = browser.evaluate("document.querySelector('#live-run').dataset.run")
+    cursor = request("/v1/runs/" + run)[0]["last_seq"]
+    with open_events(run, cursor) as stream:
+        partial = frame(stream)
+        assert partial["event"] == "message.preview" and "id" not in partial, partial
+        preview_id = json.loads(partial["data"])["message_id"]
     assert not browser.evaluate("!!document.querySelector('#live-answer partial')")
     # Switching views detaches the subscriber; the worker keeps its fenced run.
     browser.call("Page.navigate", url=origin + "/runs/" + run)
@@ -180,6 +195,14 @@ def chat_browser(browser, origin, provider, workspace, proposal, request):
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial> saved <output>' && document.querySelector('#live-state').textContent === 'succeeded'")
     assert browser.evaluate("document.querySelector('#live-user').textContent") == "Read <user> input"
     assert not browser.evaluate("!!document.querySelector('#live-answer output')")
+    with open_events(run, cursor) as stream:
+        replay = []
+        while packet := frame(stream):
+            replay.append(packet)
+    assert [int(packet["id"]) for packet in replay] == list(range(int(cursor)+1, int(replay[-1]["id"])+1))
+    assert any(json.loads(packet["data"])["data"].get("message_id") == preview_id
+               for packet in replay if packet["event"] == "message.finalized")
+    assert json.loads(replay[-1]["data"])["data"]["to"] == "succeeded"
     # Reopen the finalized inspector, then exercise an explicit cancellation on a fresh run.
     browser.call("Page.navigate", url=origin + "/runs/" + run)
     browser.wait_for("document.querySelector('#summary-state')?.textContent==='succeeded'")
@@ -195,14 +218,7 @@ def chat_browser(browser, origin, provider, workspace, proposal, request):
     browser.wait_for("location.pathname.startsWith('/runs/') && ['cancelling','blocked_unknown','cancelled'].includes(document.querySelector('#summary-state')?.textContent)")
     assert request("/v1/runs/" + cancelled)[0]["state"] in ("cancelling", "blocked_unknown", "cancelled")
     provider.finalize.set()
-    approval_run = proposal["effect"]["run_id"]
-    browser.call("Page.navigate", url=origin + "/runs/" + approval_run)
-    browser.wait_for("document.querySelector('#approval')?.hidden===false")
-    assert "inspect <input>" in browser.evaluate("document.querySelector('#approval-description').textContent")
-    assert browser.evaluate("document.querySelector('#approval-digest').textContent") == proposal["seal"]
-    browser.activate("#approval-form button[value=deny]")
-    browser.wait_for("document.querySelector('#approval')?.hidden===true")
-    assert request("/v1/runs/" + approval_run + "/approval")[0]["pending"] is None
+
 
 
 def exercise(binary, chrome, directory):
@@ -210,7 +226,7 @@ def exercise(binary, chrome, directory):
     home = directory / "home"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with contextlib.ExitStack() as cleanup:
-        config, provider, workspace, proposal = setup_chat(binary, home, directory, cleanup)
+        config, provider, workspace = setup_chat(binary, home, directory, cleanup)
         server = subprocess.Popen([binary, "--home", home, "--config", config, "serve", "--bind", "127.0.0.1:0"],
                                   stderr=subprocess.PIPE, text=True,
                                   env={**os.environ, "TENON_API_TOKEN": token})
@@ -294,7 +310,12 @@ def exercise(binary, chrome, directory):
         browser.wait_for("document.querySelector('#graph-status').textContent.includes('changed')")
         assert request(route + "/layout")[0]["positions"]["review"] == {"x": 180, "y": 120}
 
-        chat_browser(browser, origin, provider, workspace, proposal, request)
+        def open_events(run, cursor):
+            # The reconnect header supersedes the initial query cursor.
+            req = urllib.request.Request(origin + "/v1/runs/" + run + "/events?after=0",
+                                         headers={"Last-Event-ID": cursor, "Authorization": "Bearer " + token})
+            return opener.open(req, timeout=5)
+        chat_browser(browser, origin, provider, workspace, request, open_events)
 
         # Block the actual WASM request and check the progressively rendered form.
         browser.call("Network.enable")

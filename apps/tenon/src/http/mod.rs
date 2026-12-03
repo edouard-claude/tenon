@@ -332,22 +332,7 @@ pub(super) fn serve(
                 api.0.live.clone(),
             )
         });
-        let app = Router::new()
-            .merge(web::routes())
-            .merge(runs::router())
-            .merge(operator::router())
-            .route("/v1/workflows", get(workflows::list))
-            .route(
-                "/v1/workflows/{name}",
-                get(workflows::show).put(workflows::put_definition),
-            )
-            .route(
-                "/v1/workflows/{name}/layout",
-                get(workflows::layout).put(workflows::put_layout),
-            )
-            .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found", "Unknown resource") })
-            .layer(middleware::from_fn_with_state(api.clone(), guard))
-            .with_state(api);
+        let app = router(api);
         eprintln!("Listening on http://{bound}");
         let result = listen(listener, app).await;
         if let Some(worker) = worker {
@@ -356,6 +341,28 @@ pub(super) fn serve(
         }
         result.map_err(|e| (4, e.to_string()))
     })
+}
+
+#[cfg(test)]
+mod approval_test;
+
+fn router(api: Api) -> Router {
+    Router::new()
+        .merge(web::routes())
+        .merge(runs::router())
+        .merge(operator::router())
+        .route("/v1/workflows", get(workflows::list))
+        .route(
+            "/v1/workflows/{name}",
+            get(workflows::show).put(workflows::put_definition),
+        )
+        .route(
+            "/v1/workflows/{name}/layout",
+            get(workflows::layout).put(workflows::put_layout),
+        )
+        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found", "Unknown resource") })
+        .layer(middleware::from_fn_with_state(api.clone(), guard))
+        .with_state(api)
 }
 
 async fn listen(listener: TcpListener, app: Router) -> std::io::Result<()> {
