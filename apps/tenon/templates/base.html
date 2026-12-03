@@ -3,6 +3,6 @@
 <title>{{ page.title }} · Tenon</title><link rel="stylesheet" href="{{ page.css }}"></head><body>
 <a class="skip" href="#content">Skip to content</a>
 <header><a class="brand" href="/"><span aria-hidden="true" class="mark"></span>Tenon</a>
-{% if !page.csrf.is_empty() %}<nav aria-label="Console"><a href="/sessions"{% if page.area == "sessions" %} aria-current="page"{% endif %}>Sessions</a><a href="/runs"{% if page.area == "runs" %} aria-current="page"{% endif %}>Run inspector</a><a href="/workflows"{% if page.area == "workflows" %} aria-current="page"{% endif %}>Workflows</a></nav>
+{% if !page.csrf.is_empty() %}<nav aria-label="Console"><a href="/sessions"{% if page.area == "sessions" %} aria-current="page"{% endif %}>Sessions</a><a href="/runs"{% if page.area == "runs" %} aria-current="page"{% endif %}>Run inspector</a><a href="/workflows"{% if page.area == "workflows" %} aria-current="page"{% endif %}>Workflows</a><a href="/schedules"{% if page.area == "schedules" %} aria-current="page"{% endif %}>Schedules</a></nav>
 <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="quiet">Sign out</button></form>{% endif %}</header>
 <main id="content" tabindex="-1"><h1>{{ page.title }}</h1>{% block content %}{% endblock %}</main></body></html>

@@ -235,6 +235,34 @@ def frame(stream):
     return fields
 
 
+def exercise_schedule(browser, origin, workspace, revision):
+    browser.navigate(origin + "/schedules/-/new")
+    browser.wait_for("!!document.querySelector('#schedule-definition')")
+    definition = {
+        "workflow_revision": revision, "workspace_id": workspace,
+        "trigger": {"at": "2099-01-01T12:00:00Z"}, "inputs": {"proposal": "review"},
+        "misfire": "latest", "lookback_seconds": 60, "enabled": False,
+    }
+    browser.value("#schedule-definition", json.dumps(definition))
+    browser.activate("button[value=save]")
+    browser.wait_for("!!document.querySelector('button[value=enable]')")
+    detail = browser.evaluate("location.pathname")
+    assert detail.startswith("/schedules/sch_")
+    prior = browser.evaluate("document.querySelector('input[name=revision]').value")
+    browser.activate("button[value=enable]")
+    browser.wait_for("!!document.querySelector('button[value=disable]')")
+    assert browser.evaluate("JSON.parse(document.querySelector('#schedule-definition').value).enabled")
+    browser.value("input[name=revision]", prior)
+    browser.activate("button[value=disable]")
+    browser.wait_for("document.body.textContent.includes('stale_revision')")
+    browser.navigate(origin + detail)
+    browser.wait_for("!!document.querySelector('button[value=disable]')")
+    browser.activate("button[value=disable]")
+    browser.wait_for("!!document.querySelector('button[value=enable]')")
+    browser.navigate(origin + "/schedules")
+    browser.wait_for(f"!!document.querySelector('a[href={json.dumps(detail)}]')")
+
+
 def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.navigate(origin + "/sessions/-/new")
     browser.wait_for("!!document.querySelector('#workspace')")
@@ -326,6 +354,7 @@ def exercise(binary, browser_factory, directory):
         browser.value("#token", code)
         browser.activate("form button")
         browser.wait_for("location.pathname === '/sessions'")
+        exercise_schedule(browser, origin, workspace, old["revision"])
         editor = origin + "/workflows/review"
 
         def open_graph():

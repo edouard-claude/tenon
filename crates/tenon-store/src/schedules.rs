@@ -121,7 +121,7 @@ pub enum FireStatus {
     Denied,
 }
 impl FireStatus {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Admitted => "admitted",
             Self::Misfire => "misfire",
@@ -267,15 +267,31 @@ impl Store {
         let id: ScheduleId = format!("sch_{}", ulid::Ulid::new())
             .parse()
             .map_err(|_| ScheduleStoreError::Inconsistent)?;
+        self.create_schedule_once(&id, definition, principal, now)
+    }
+
+    /// A browser form keeps its assigned identity when a submission is retried.
+    pub fn create_schedule_once(
+        &mut self,
+        id: &ScheduleId,
+        definition: &ScheduleDefinition,
+        principal: &PrincipalId,
+        now: DateTime<Utc>,
+    ) -> Result<ScheduleView, ScheduleStoreError> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let revision = publish(&tx, &id, definition)?;
+        let revision = publish(&tx, id, definition)?;
         tx.execute(
-            "INSERT INTO schedules(id,revision,principal,cursor_utc) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO schedules(id,revision,principal,cursor_utc) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(id) DO NOTHING",
             params![id.as_str(), revision, principal.as_str(), now.to_rfc3339()],
         )?;
-        let view = head(&tx, &id)?.view;
+        let current = head(&tx, id)?;
+        if current.principal != *principal || current.view.revision != revision {
+            return Err(ScheduleStoreError::Precondition);
+        }
+        let view = current.view;
         tx.commit()?;
         Ok(view)
     }

@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block content %}
+{% if !revision.is_empty() %}
+<p><code>{{ id }}</code></p>
+<form action="/schedules/{{ id }}" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="revision" value="{{ revision }}">
+{% if enabled %}<button name="action" value="disable">Pause schedule</button>{% else %}<button name="action" value="enable">Enable schedule</button>{% endif %}</form>
+{% endif %}
+<form action="/schedules/{{ id }}" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="revision" value="{{ revision }}">
+<label for="schedule-definition">Schedule definition (JSON)</label>
+<textarea id="schedule-definition" name="document" rows="18" spellcheck="false" required>{{ document }}</textarea>
+<button name="action" value="save">Save schedule</button></form>
+{% if !revision.is_empty() %}<h2>Fire history</h2>
+{% if fires.is_empty() %}<p>No recorded fires.</p>{% else %}
+<table><thead><tr><th scope="col">Scheduled time (UTC)</th><th scope="col">Disposition</th><th scope="col">Run</th></tr></thead><tbody>
+{% for fire in fires %}<tr><td>{{ fire.time }}</td><td>{{ fire.disposition }}</td><td><code>{{ fire.run }}</code></td></tr>{% endfor %}
+</tbody></table>{% endif %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next page</a>{% endif %}{% endif %}
+{% endblock %}
