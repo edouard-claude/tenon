@@ -100,3 +100,55 @@ fn online_backup_while_owner_appends_restores_a_consistent_prefix() {
     assert!(prefix > 0);
     backup.verify_projections().unwrap();
 }
+
+#[test]
+fn interrupted_upgrade_preserves_previous_schema_and_can_be_retried() {
+    const ENV: &str = "TENON_TEST_CRASH_DURING_V9_UPGRADE";
+    if let Some(home) = std::env::var_os(ENV) {
+        let home = std::path::Path::new(&home);
+        let mut connection = rusqlite::Connection::open(home.join("tenon.sqlite")).unwrap();
+        connection
+            .commit_hook(Some(|| -> bool { std::process::exit(79) }))
+            .unwrap();
+        super::migration::initialize(&mut connection, home, 9).unwrap();
+        panic!("upgrade did not reach COMMIT");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let event = admission();
+    db.append(&event, Counter::default()).unwrap();
+    db.connection
+        .execute_batch("DROP TABLE codex_turns; PRAGMA user_version=9;")
+        .unwrap();
+    drop(db);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "capacity_tests::interrupted_upgrade_preserves_previous_schema_and_can_be_retried",
+        ])
+        .env(ENV, dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(child.code(), Some(79));
+    let old = rusqlite::Connection::open(dir.path().join("tenon.sqlite")).unwrap();
+    let version: i64 = old
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+    let tables: i64 = old
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='codex_turns'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0);
+    drop(old);
+    let db = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        db.run_projection(&event.run_id).unwrap().last_seq,
+        event.seq
+    );
+    db.verify_projections().unwrap();
+}
