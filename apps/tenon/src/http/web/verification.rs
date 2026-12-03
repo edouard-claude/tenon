@@ -132,7 +132,7 @@ async fn report(
         })
         .await?;
     html(&Evidence {
-        page: page("Verification evidence", "runs", &session.csrf),
+        page: page("Verification evidence", "runs", &session),
         run,
         report: serde_json::to_string_pretty(&data["report"]).map_err(|_| unavailable())?,
         proofs: serde_json::to_string_pretty(&data["evidence"]).map_err(|_| unavailable())?,

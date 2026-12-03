@@ -21,6 +21,7 @@ pub(super) struct Session {
     key: DigestKey,
     pub(super) csrf: String,
     expires: Instant,
+    pub(super) navigation: super::web::Navigation,
 }
 
 #[derive(Default)]
@@ -59,6 +60,7 @@ fn issue(
         key,
         csrf: random()?,
         expires: now + ttl,
+        navigation: Default::default(),
     };
     table.insert(key, entry.clone());
     Ok((secret, entry))
@@ -289,6 +291,23 @@ impl Api {
     }
 }
 
+pub(super) fn mcp_stream_headers(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key("mcp-session-id")
+        || headers.contains_key("mcp-protocol-version")
+        || headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|value| {
+                value.split(',').any(|media| {
+                    media
+                        .split(';')
+                        .next()
+                        .is_some_and(|ty| ty.trim().eq_ignore_ascii_case("text/event-stream"))
+                })
+            })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,21 +324,4 @@ mod tests {
             Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, ..))
         ));
     }
-}
-
-pub(super) fn mcp_stream_headers(headers: &axum::http::HeaderMap) -> bool {
-    headers.contains_key("mcp-session-id")
-        || headers.contains_key("mcp-protocol-version")
-        || headers
-            .get_all(header::ACCEPT)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .any(|value| {
-                value.split(',').any(|media| {
-                    media
-                        .split(';')
-                        .next()
-                        .is_some_and(|ty| ty.trim().eq_ignore_ascii_case("text/event-stream"))
-                })
-            })
 }

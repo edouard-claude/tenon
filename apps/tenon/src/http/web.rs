@@ -35,7 +35,11 @@ include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 pub(super) fn asset_path(path: &str) -> bool {
     path == css_path() || EMBEDDED.iter().any(|(p, _, _)| *p == path)
 }
-const CSS: &str = include_str!("console.css");
+const CSS: &str = concat!(
+    include_str!("console.css"),
+    "\n",
+    include_str!("atelier.css")
+);
 pub(super) fn css_path() -> &'static str {
     static PATH: LazyLock<String> =
         LazyLock::new(|| format!("/assets/console-{:x}.css", Sha256::digest(CSS)));
@@ -93,15 +97,61 @@ struct Page<'a> {
     area: &'static str,
     csrf: &'a str,
     css: &'static str,
+    bootstrap: &'static str,
+    nav: Navigation,
 }
-fn page<'a>(title: &'a str, area: &'static str, csrf: &'a str) -> Page<'a> {
+#[derive(Clone, Default)]
+pub(super) struct Navigation {
+    history: Vec<tenon_store::atelier::AtelierSession>,
+    workspace: String,
+    current: String,
+}
+
+pub(super) async fn load_navigation(api: &Api, req: &mut Request) -> Result<()> {
+    if req.extensions().get::<Session>().is_none() {
+        return Ok(());
+    }
+    let selected = req
+        .uri()
+        .path()
+        .strip_prefix("/sessions/")
+        .and_then(|s| s.split('/').next())
+        .and_then(|s| s.parse::<SessionId>().ok());
+    let nav = api
+        .query(move |store| {
+            let history = store.recent_atelier_sessions().map_err(|_| unavailable())?;
+            let workspace = if let Some(ref id) = selected {
+                store
+                    .atelier_session(id)
+                    .map_err(|_| unavailable())?
+                    .map(|s| s.workspace)
+            } else {
+                None
+            };
+            Ok(Navigation {
+                history,
+                workspace: workspace.unwrap_or_else(|| "Espaces de travail".into()),
+                current: selected.map_or_else(String::new, |v| v.as_str().to_owned()),
+            })
+        })
+        .await?;
+    if let Some(lease) = req.extensions_mut().get_mut::<Session>() {
+        lease.navigation = nav;
+    }
+    Ok(())
+}
+
+fn page<'a>(title: &'a str, area: &'static str, session: &'a Session) -> Page<'a> {
     Page {
         title,
         area,
-        csrf,
+        csrf: &session.csrf,
         css: css_path(),
+        nav: session.navigation.clone(),
+        bootstrap: BOOTSTRAP,
     }
 }
+
 fn html(template: &impl Template) -> Result<Response> {
     template
         .render()
@@ -135,7 +185,14 @@ struct Login<'a> {
 fn login_page(api: &Api, headers: &HeaderMap, error: &str, status: StatusCode) -> Result<Response> {
     let (cookie, nonce) = api.login_form(headers)?;
     let mut response = html(&Login {
-        page: page("Sign in", "login", ""),
+        page: Page {
+            title: "Connexion",
+            area: "login",
+            csrf: "",
+            css: css_path(),
+            bootstrap: "",
+            nav: Default::default(),
+        },
         nonce,
         error,
     })?;
@@ -160,7 +217,7 @@ async fn exchange(State(api): State<Api>, request: Request) -> Result<Response> 
         Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => login_page(
             &api,
             &headers,
-            "Sign-in failed. Enter a fresh one-time login code and try again.",
+            "Connexion refusée. Saisissez un nouveau code à usage unique.",
             e.0,
         ),
         other => other,
@@ -207,30 +264,39 @@ async fn sessions(
         .after
         .map(|s| s.parse::<SessionId>().map_err(|_| invalid()))
         .transpose()?;
-    let mut ids = api
+    let (items, next) = api
         .query(move |store| {
-            store
+            let mut ids = store
                 .list_chat_sessions(after.as_ref(), 51)
-                .map_err(|_| unavailable())
+                .map_err(|_| unavailable())?;
+            let next = if ids.len() == 51 {
+                ids.pop();
+                format!("/sessions?after={}", ids[49].as_str())
+            } else {
+                String::new()
+            };
+            let items = ids
+                .into_iter()
+                .map(|id| {
+                    let row = store.atelier_session(&id).map_err(|_| unavailable())?;
+                    let (name, detail) = row.map_or_else(
+                        || (id.as_str().to_owned(), String::new()),
+                        |s| (s.title, s.workspace),
+                    );
+                    Ok(Row {
+                        url: format!("/sessions/{}", id.as_str()),
+                        name,
+                        detail,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((items, next))
         })
         .await?;
-    let next = if ids.len() == 51 {
-        ids.pop();
-        format!("/sessions?after={}", ids[49].as_str())
-    } else {
-        String::new()
-    };
     html(&Index {
-        page: page("Sessions", "sessions", &session.csrf),
-        empty: "No chat sessions have been recorded.",
-        items: ids
-            .into_iter()
-            .map(|id| Row {
-                url: format!("/sessions/{}", id.as_str()),
-                name: id.as_str().into(),
-                detail: String::new(),
-            })
-            .collect(),
+        page: page("Sessions", "sessions", &session),
+        empty: "Aucune session pour le moment.",
+        items,
         next,
     })
 }
@@ -335,7 +401,7 @@ async fn history(
         stream.answer = row.assistant.unwrap_or_default();
     }
     html(&History {
-        page: page("Session history", "sessions", &session.csrf),
+        page: page("Session history", "sessions", &session),
         bootstrap: BOOTSTRAP,
         id: id.as_str().into(),
         turns,
@@ -382,7 +448,7 @@ async fn lookup(
         return Ok(Redirect::to(&format!("/runs/{}", run.as_str())).into_response());
     }
     html(&Inspector {
-        page: page("Run inspector", "runs", &session.csrf),
+        page: page("Run inspector", "runs", &session),
         bootstrap: BOOTSTRAP,
         stream: None,
         id: String::new(),
@@ -490,7 +556,7 @@ async fn inspect(
         })
         .await?;
     html(&Inspector {
-        page: page("Run inspector", "runs", &session.csrf),
+        page: page("Run inspector", "runs", &session),
         bootstrap: BOOTSTRAP,
         stream,
         id,
@@ -542,7 +608,7 @@ async fn workflow_index(
         })
         .await?;
     html(&Index {
-        page: page("Workflows", "workflows", &session.csrf),
+        page: page("Workflows", "workflows", &session),
         items,
         next,
         empty: "No workflow definitions have been imported.",
@@ -584,7 +650,7 @@ fn editor_page(session: &Session, changes: &Changes, error: &str) -> Result<Resp
     };
     html(&Editor {
         bootstrap: BOOTSTRAP,
-        page: page(&title, "workflows", &session.csrf),
+        page: page(&title, "workflows", session),
         name: &changes.name,
         definition: &changes.definition,
         revision: &changes.revision,

@@ -34,7 +34,7 @@ async fn list(
         String::new()
     };
     html(&Index {
-        page: page("Contracts", "contracts", &session.csrf),
+        page: page("Contracts", "contracts", &session),
         empty: "No contracts have been published.",
         items: names
             .into_iter()
@@ -69,7 +69,7 @@ struct Editor<'a> {
 }
 fn editor(session: &Session, data: &Changes, error: &str) -> Result<Response> {
     html(&Editor {
-        page: page("Execution contract", "contracts", &session.csrf),
+        page: page("Execution contract", "contracts", session),
         data,
         error,
     })

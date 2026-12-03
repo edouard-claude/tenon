@@ -64,7 +64,7 @@ fn render(
             } else {
                 "profiles"
             },
-            &session.csrf,
+            session,
         ),
         action,
         group: group.into(),

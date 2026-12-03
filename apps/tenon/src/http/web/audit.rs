@@ -50,7 +50,7 @@ async fn audit(
         })
         .collect::<Result<Vec<_>>>()?;
     html(&Index {
-        page: page("Audit log", "audit", &session.csrf),
+        page: page("Audit log", "audit", &session),
         empty: "No journal events.",
         items,
         next,
@@ -87,7 +87,7 @@ async fn approvals(
         })
         .collect();
     html(&Index {
-        page: page("Pending approvals", "approvals", &session.csrf),
+        page: page("Pending approvals", "approvals", &session),
         empty: "No runs are awaiting approval.",
         items,
         next,

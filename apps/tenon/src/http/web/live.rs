@@ -89,7 +89,7 @@ pub(super) async fn new_session(
         .query(|db| db.workspace_ids(None, 100).map_err(|_| unavailable()))
         .await?;
     html(&NewSession {
-        page: page("New session", "sessions", &session.csrf),
+        page: page("New session", "sessions", &session),
         workspaces: ids.into_iter().map(|id| id.as_str().into()).collect(),
         key: random()?,
     })
@@ -103,7 +103,7 @@ struct ActionError<'a> {
 }
 pub(super) fn present(error: ApiError, session: &Session, back: &str) -> Result<Response> {
     let mut response = html(&ActionError {
-        page: page("Action unavailable", "sessions", &session.csrf),
+        page: page("Action unavailable", "sessions", session),
         message: error.2,
         back,
     })?;

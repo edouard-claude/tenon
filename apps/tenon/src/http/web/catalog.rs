@@ -49,7 +49,7 @@ async fn workspaces(
         String::new()
     };
     html(&Index {
-        page: page("Workspaces", "workspaces", &session.csrf),
+        page: page("Workspaces", "workspaces", &session),
         empty: "No workspaces are registered.",
         items: records
             .into_iter()
@@ -134,7 +134,7 @@ async fn workspace(
         String::new()
     };
     html(&WorkspacePage {
-        page: page(&row.definition.label, "workspaces", &session.csrf),
+        page: page(&row.definition.label, "workspaces", &session),
         id: row.id.as_str(),
         revision: &row.revision,
         checkpoints,
@@ -188,7 +188,7 @@ async fn capture(
         Ok(value) => value,
         Err(error) => {
             let mut response = html(&CaptureError {
-                page: page("Checkpoint unavailable", "workspaces", &session.csrf),
+                page: page("Checkpoint unavailable", "workspaces", &session),
                 message: error.2,
                 back: format!("/workspaces/{}", resource.as_str()),
             })?;
@@ -261,7 +261,7 @@ async fn diff(
         })
         .await?;
     html(&Diff {
-        page: page("Checkpoint diff", "workspaces", &session.csrf),
+        page: page("Checkpoint diff", "workspaces", &session),
         workspace: row.id.as_str(),
         label: &row.definition.label,
         run: run.as_str(),
@@ -333,7 +333,7 @@ fn profiles(api: &Api, s: &Session, q: After, agents: bool) -> Result<Response> 
         String::new()
     };
     html(&Profiles {
-        page: page(title, "profiles", &s.csrf),
+        page: page(title, "profiles", s),
         group,
         items: entries
             .into_iter()
@@ -362,7 +362,7 @@ async fn agent(
     let cfg = api.config().ok_or_else(not_found)?;
     let agent = cfg.config().agents.get(&id).ok_or_else(not_found)?;
     html(&AgentProfile {
-        page: page(&id, "profiles", &s.csrf),
+        page: page(&id, "profiles", &s),
         agent,
         revision: cfg.revision(),
     })
@@ -388,7 +388,7 @@ async fn model(
     let m = cfg.config().models.get(&id).ok_or_else(not_found)?;
     let (status, action) = tenon_runtime::diagnostics::model_status(m);
     html(&ModelProfile {
-        page: page(&id, "profiles", &s.csrf),
+        page: page(&id, "profiles", &s),
         provider: provider(m.kind),
         model: &m.model,
         tools: m.tools,

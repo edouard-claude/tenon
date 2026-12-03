@@ -18,6 +18,7 @@ pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
 mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
+pub mod atelier;
 pub mod codex;
 pub mod commands;
 pub mod keyed;

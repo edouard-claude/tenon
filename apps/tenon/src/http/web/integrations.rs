@@ -113,7 +113,7 @@ async fn index(
         Registry::Mcp => ("MCP connections", "No MCP connections registered."),
     };
     html(&Index {
-        page: page(title, reg.area(), &session.csrf),
+        page: page(title, reg.area(), &session),
         items: rows,
         empty,
         next,
@@ -216,7 +216,7 @@ async fn show(
         })
         .await?;
     html(&Detail {
-        page: page(&id, reg.area(), &session.csrf),
+        page: page(&id, reg.area(), &session),
         status,
         fields,
         epoch,

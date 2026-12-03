@@ -197,7 +197,17 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
     let mut response = match api.authenticate(&mut req).await {
         Err(error) => error.into_response(),
         Ok(Some(redirect)) => redirect,
-        Ok(None) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(None) => match tokio::time::timeout(REQUEST_TIMEOUT, async {
+            if !api_path
+                && !asset
+                && let Err(err) = web::load_navigation(&api, &mut req).await
+            {
+                return err.into_response();
+            }
+            next.run(req).await
+        })
+        .await
+        {
             Ok(response) => response,
             Err(_) => ApiError(
                 StatusCode::REQUEST_TIMEOUT,

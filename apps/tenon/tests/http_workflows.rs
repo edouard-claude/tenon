@@ -535,7 +535,7 @@ fn browser_auth_csrf_edits_conflict_and_logout() {
     assert!(css.headers["cache-control"].contains("immutable"));
     assert!(css.headers["content-type"].starts_with("text/css"));
     assert!(form.headers["content-security-policy"].contains("form-action 'self'"));
-    assert!(markup.contains("Skip to content"));
+    assert!(markup.contains("Aller au contenu"));
     let raw = serde_json::to_string(&definition("review")).unwrap();
     let origin = format!("http://{host}");
     let upload = format!(

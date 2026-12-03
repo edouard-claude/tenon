@@ -1,19 +1,38 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ page.title }} · Tenon</title><link rel="stylesheet" href="{{ page.css }}"></head><body>
-<a class="skip" href="#content">Skip to content</a>
-<header><a class="brand" href="/"><span aria-hidden="true" class="mark"></span>Tenon</a>
-{% if !page.csrf.is_empty() %}<nav aria-label="Console"><a href="/sessions"{% if page.area == "sessions" %} aria-current="page"{% endif %}>Sessions</a>
-<a href="/runs"{% if page.area == "runs" %} aria-current="page"{% endif %}>Run inspector</a>
-<a href="/workflows"{% if page.area == "workflows" %} aria-current="page"{% endif %}>Workflows</a>
-<a href="/contracts"{% if page.area == "contracts" %} aria-current="page"{% endif %}>Contracts</a>
-<a href="/workspaces"{% if page.area == "workspaces" %} aria-current="page"{% endif %}>Workspaces</a>
-<a href="/agents"{% if page.area == "profiles" %} aria-current="page"{% endif %}>Profiles</a>
-<a href="/schedules"{% if page.area == "schedules" %} aria-current="page"{% endif %}>Schedules</a>
-<a href="/plugins"{% if page.area == "plugins" %} aria-current="page"{% endif %}>Plugins</a>
-<a href="/mcp-connections"{% if page.area == "mcp" %} aria-current="page"{% endif %}>MCP</a>
-<a href="/approvals"{% if page.area == "approvals" %} aria-current="page"{% endif %}>Approvals</a>
-<a href="/audit"{% if page.area == "audit" %} aria-current="page"{% endif %}>Audit</a>
-<a href="/settings"{% if page.area == "settings" %} aria-current="page"{% endif %}>Settings</a></nav>
-<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="quiet">Sign out</button></form>{% endif %}</header>
-<main id="content" tabindex="-1"><h1>{{ page.title }}</h1>{% block content %}{% endblock %}</main></body></html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ page.title }} · Tenon</title><link rel="stylesheet" href="{{ page.css }}">
+</head>
+<body>
+<a class="skip" href="#content" aria-label="Aller au contenu">Aller au contenu</a>
+<div class="{% if page.csrf.is_empty() %}login-shell{% else %}app{% endif %}"{% if !page.csrf.is_empty() %} data-atelier{% endif %}>
+{% if !page.csrf.is_empty() %}
+<div class="mobilebar"><a href="#navigation" data-atelier-open="navigation">☰ Menu</a><b>tenon</b>{% if page.area == "conversation" %}<a href="#execution" data-atelier-open="execution">Exécution</a>{% endif %}</div>
+<aside class="left" id="navigation" data-atelier-panel="navigation" aria-label="Navigation">
+  <a class="no-script-return" href="#content">Retour au contenu</a>
+  <a class="brand" href="/sessions" aria-label="Tenon"><span aria-hidden="true" class="mark"></span>tenon</a>
+  <a class="project" href="/workspaces" data-atelier-command><span>{{ page.nav.workspace }}</span><span aria-hidden="true">⌄</span></a>
+  <a class="new" href="/sessions/-/new" data-atelier-command><span aria-hidden="true">＋</span>Nouvelle session</a>
+  <nav class="nav" aria-label="Console">
+    <a href="/sessions" data-atelier-command{% if page.area == "sessions" %} aria-current="page"{% endif %}><span class="nav-icon ico-chat" aria-hidden="true"></span>Sessions</a>
+    <a href="/workflows" data-atelier-command{% if page.area == "workflows" %} aria-current="page"{% endif %}><span class="nav-icon ico-workflows" aria-hidden="true">◇</span>Workflows</a>
+    <a href="/agents" data-atelier-command{% if page.area == "profiles" %} aria-current="page"{% endif %}><span class="nav-icon ico-agent" aria-hidden="true">∷</span>Agents</a>
+  </nav>
+  <nav class="history" aria-label="Historique"><p>Historique</p>
+  {% for row in page.nav.history %}<a href="/sessions/{{ row.id.as_str() }}" data-atelier-command{% if row.id.as_str() == page.nav.current %} aria-current="page"{% endif %}><span class="nav-icon ico-chat" aria-hidden="true"></span><span>{{ row.title }}</span></a>{% endfor %}
+  {% if page.nav.history.is_empty() %}<small>Aucune session récente.</small>{% endif %}</nav>
+  <div class="runtime"><details><summary><i class="led"></i>Runtime local</summary><nav class="utilities" aria-label="Outils">
+    <a data-atelier-command href="/runs">Inspecteur</a><a data-atelier-command href="/approvals">Approbations</a>
+    <a data-atelier-command href="/audit">Journal</a><a data-atelier-command href="/contracts">Contrats</a>
+    <a data-atelier-command href="/schedules">Planification</a><a data-atelier-command href="/models">Modèles</a>
+    <a data-atelier-command href="/plugins">Plugins</a><a data-atelier-command href="/mcp-connections">Connexions MCP</a>
+    <a data-atelier-command href="/settings">Paramètres</a>
+    <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button>Déconnexion</button></form>
+  </nav></details><button class="command-key" type="button" data-atelier-open="commands" aria-label="Rechercher une commande" hidden>⌘ K</button></div>
+</aside>
+{% else %}<div class="login-brand"><span class="mark" aria-hidden="true"></span>tenon</div>{% endif %}
+{% block shell %}<main id="content" class="screen" tabindex="-1"><h1>{{ page.title }}</h1>{% block content %}{% endblock %}</main>{% endblock %}
+</div>
+{% if !page.bootstrap.is_empty() %}<script type="module" src="{{ page.bootstrap }}"></script>{% endif %}
+</body></html>

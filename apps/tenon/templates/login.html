@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block content %}
-<form class="card narrow" method="post" action="/login"><label for="token">One-time login code</label>
-<p id="hint">Run <code>tenon login-code --origin ORIGIN</code> with this server’s home and browser origin. The code expires in five minutes.</p>
-<input type="hidden" name="csrf" value="{{ nonce }}"><input id="token" type="password" name="token" autocomplete="off" required maxlength="512" aria-describedby="hint">
+<form class="card narrow" method="post" action="/login"><label for="token">Code de connexion à usage unique</label>
+<p id="hint">Dans le terminal de cette instance, exécutez <code>tenon login-code --origin ORIGIN</code>. Le code expire après cinq minutes.</p>
+<input type="hidden" name="csrf" value="{{ nonce }}"><input id="token" type="password" name="token" autocomplete="one-time-code" required maxlength="512" aria-describedby="hint">
 {% if !error.is_empty() %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<button>Sign in</button></form>{% endblock %}
+<button>Se connecter</button></form>{% endblock %}

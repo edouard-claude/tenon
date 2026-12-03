@@ -75,7 +75,7 @@ async fn index(
         })
         .collect();
     html(&Index {
-        page: page("Schedules", "schedules", &session.csrf),
+        page: page("Schedules", "schedules", &session),
         empty: "No schedules registered.",
         items,
         next: result
@@ -104,7 +104,7 @@ struct Fire {
 async fn new_schedule(Extension(session): Extension<Session>) -> Result<Response> {
     let initial = serde_json::json!({"workflow_revision":"","workspace_id":"","trigger":{"cron":"0 9 * * 1-5","timezone":"UTC"},"inputs":{},"misfire":"latest","lookback_seconds":300,"enabled":false});
     html(&Editor {
-        page: page("New schedule", "schedules", &session.csrf),
+        page: page("New schedule", "schedules", &session),
         id: format!("sch_{}", ulid::Ulid::new()),
         revision: String::new(),
         document: serde_json::to_string_pretty(&initial).map_err(|_| unavailable())?,
@@ -157,7 +157,7 @@ async fn detail(
         })
         .collect();
     html(&Editor {
-        page: page("Schedule", "schedules", &session.csrf),
+        page: page("Schedule", "schedules", &session),
         id: view.id.as_str().to_owned(),
         revision: view.revision,
         document: serde_json::to_string_pretty(&view.definition).map_err(|_| unavailable())?,
