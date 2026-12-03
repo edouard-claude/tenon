@@ -85,11 +85,6 @@ impl Fixture {
         let root = tmp.path().join("files");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("readme"), "fixture text").unwrap();
-        let ws = Store::open(&home)
-            .unwrap()
-            .register_workspace(&root, "sample")
-            .unwrap()
-            .id;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let config = tmp.path().join("tenon.toml");
@@ -117,6 +112,27 @@ wall_seconds=10
             ),
         )
         .unwrap();
+        let registration = cli(
+            &home,
+            &config,
+            &[
+                "workspace",
+                "register",
+                root.to_str().unwrap(),
+                "--label",
+                "sample",
+            ],
+        );
+        assert!(
+            registration.status.success(),
+            "{}",
+            String::from_utf8_lossy(&registration.stderr)
+        );
+        let ws = serde_json::from_slice::<Value>(&registration.stdout).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
         Self {
             _tmp: tmp,
             home,
