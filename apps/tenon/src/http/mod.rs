@@ -39,6 +39,7 @@ mod operator;
 mod runs;
 mod scheduler;
 mod settings;
+mod socket;
 mod tls;
 mod web;
 mod workflows;
@@ -401,6 +402,8 @@ pub(super) fn serve(
 
 #[cfg(test)]
 mod approval_test;
+#[cfg(test)]
+mod sse_test;
 
 fn router(api: Api, mcp: Router<Api>) -> Router {
     Router::new()
@@ -532,7 +535,8 @@ async fn serve_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .header_read_timeout(Duration::from_secs(10))
         .max_headers(64)
         .max_buf_size(32768);
-    let connection = builder.serve_connection(TokioIo::new(socket), service);
+    let connection =
+        builder.serve_connection(TokioIo::new(socket::BoundedWriter::new(socket)), service);
     tokio::pin!(connection);
     tokio::select! {
         _=&mut connection=>{},

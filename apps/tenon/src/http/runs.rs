@@ -199,6 +199,10 @@ struct Cursor {
     after: Option<String>,
 }
 
+// HTTP catch-up is bounded independently of the authoritative SQLite journal.
+pub(super) const REPLAY_WINDOW: u64 = 256;
+const PAGE_SIZE: u16 = 16;
+
 struct Subscription {
     lease: Caller,
     api: Api,
@@ -208,31 +212,49 @@ struct Subscription {
     preview: Option<tenon_runtime::worker::Preview>,
     delivered_preview: Option<(Counter, usize, bool)>,
     at_end: bool,
+    caught_up: bool,
     _slot: OwnedSemaphorePermit,
 }
 
 impl Subscription {
-    async fn refill(&mut self) -> Result<()> {
+    async fn refill(&mut self) -> Result<bool> {
         let id = self.id.clone();
         let cursor = self.cursor;
         let lease = self.lease.clone();
         // Both reads share the exclusive journal owner. Polling the committed cursor closes
         // the catch-up/live race without a second unbounded per-subscriber channel.
         let live = self.api.0.live.clone();
-        let (page, view, preview) = self
+        let batch = self
             .api
             .run_service(lease, move |s| {
-                let page = s.events(&id, cursor, 16)?;
                 let view = s.status(&id)?;
+                if view.last_seq.get().saturating_sub(cursor.get()) > REPLAY_WINDOW {
+                    return Ok(None);
+                }
+                let page = s.events(&id, cursor, PAGE_SIZE)?;
+                let mut previous = cursor;
+                for event in &page {
+                    if previous.next() != Some(event.seq) {
+                        return Ok(None);
+                    }
+                    previous = event.seq;
+                }
+                if page.len() < usize::from(PAGE_SIZE) && previous != view.last_seq {
+                    return Ok(None);
+                }
                 let preview = if page.is_empty() && view.state == RunState::Running {
                     live.visible(&view).filter(|p| !p.text.is_empty())
                 } else {
                     None
                 };
-                Ok((page, view, preview))
+                Ok(Some((page, view, preview)))
             })
             .await?;
-        self.at_end = page.last().map_or(cursor, |e| e.seq) == view.last_seq
+        let Some((page, view, preview)) = batch else {
+            return Ok(false);
+        };
+        self.caught_up = page.last().map_or(cursor, |e| e.seq) == view.last_seq;
+        self.at_end = self.caught_up
             && matches!(
                 view.state,
                 RunState::Failed | RunState::Succeeded | RunState::Cancelled
@@ -240,7 +262,7 @@ impl Subscription {
         self.preview = preview
             .filter(|p| Some((p.generation, p.text.len(), p.truncated)) != self.delivered_preview);
         self.pending = page.into();
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -277,9 +299,18 @@ async fn events(
         preview: None,
         delivered_preview: None,
         at_end: false,
+        caught_up: false,
         _slot: slot,
     };
-    subscription.refill().await?;
+    if !subscription.refill().await? {
+        let snapshot = format!("/v1/runs/{}", subscription.id.as_str());
+        let link = axum::http::HeaderValue::from_str(&format!("<{snapshot}>; rel=\"snapshot\""))
+            .map_err(|_| super::unavailable())?;
+        return Ok((StatusCode::GONE, [(header::LINK, link)], Json(serde_json::json!({
+            "code":"cursor_expired", "message":"Fetch the run snapshot and resume at its last_seq",
+            "request_id":format!("req_{}",ulid::Ulid::new()), "details":{"snapshot": snapshot}
+        }))).into_response());
+    }
     let stream = stream::unfold(subscription, |mut sub| async move {
         loop {
             if let Some(lease) = &sub.lease.session {
@@ -337,8 +368,12 @@ async fn events(
             if sub.at_end {
                 return None;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            sub.refill().await.ok()?;
+            if sub.caught_up {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if !sub.refill().await.ok()? {
+                return None;
+            }
         }
     });
     Ok(Sse::new(stream)

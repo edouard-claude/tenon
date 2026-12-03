@@ -417,6 +417,15 @@
               }
             }
           },
+          "410": {
+            "description": "Cursor outside the retained SSE window. Fetch details.snapshot and reconnect after its last_seq.",
+            "headers": {
+              "Link": {"description": "Relative authenticated run snapshot, rel=snapshot", "schema": {"type": "string"}}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Error"}}
+            }
+          },
           "default": {
             "description": "Typed error",
             "content": {

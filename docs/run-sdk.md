@@ -16,8 +16,18 @@ observed `expected_seq` as a decimal string.
 Subscribe to `GET /v1/runs/{id}/events` for committed events. On reconnect
 pass the last delivered sequence in Last-Event-ID or the initial `after`
 query parameter. Heartbeat comments carry no sequence. A cursor beyond the
-journal receives HTTP 409. After terminal replay the stream closes.
-Disconnecting releases the subscription.
+journal receives HTTP 409. The HTTP stream retains a catch-up window of 256
+committed events per run. If the cursor is older, the server returns HTTP 410
+`cursor_expired` with a relative snapshot URL in `details.snapshot` and a
+`Link` header with `rel="snapshot"`. Fetch that authenticated URL, replace the
+local projection, and subscribe with its `last_seq`. If a live reader falls
+outside the window, its stream closes and reopening checks the cursor again.
+The complete authoritative sequence remains available through `tenon replay`.
+
+After terminal replay the stream closes. A continuously blocked transport
+write times out after five seconds and releases the subscription. Reconnect
+from the last fully delivered durable event. The server also bounds each HTTP
+connection to 60 seconds, including healthy streams.
 
 The Rust crate `tenon-sdk` offers embedded and remote clients. A single
 embedded client owns the home lock. Clone that client to share its runtime.
