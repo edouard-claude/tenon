@@ -1,4 +1,5 @@
 //! Durable execution of immutable local workflow revisions.
+mod tools;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +31,8 @@ pub enum Error {
     Definition(#[from] tenon_store::definitions::DefinitionError),
     #[error(transparent)]
     Schedule(#[from] tenon_store::schedules::ScheduleStoreError),
+    #[error(transparent)]
+    Plugin(#[from] crate::plugin_tools::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -68,10 +71,15 @@ fn validate(scope: &Scope, def: &Workflow, store: &Store) -> Result<(), Error> {
     {
         return Err(Error::Denied);
     }
-    if def.contract_revision.is_some()
-        || def.nodes.iter().any(|n| !matches!(n.kind, NodeKind::Gate))
-    {
+    if def.contract_revision.is_some() {
         return Err(Error::Unsupported);
+    }
+    for n in &def.nodes {
+        match n.kind {
+            NodeKind::Gate => {}
+            NodeKind::Tool => tools::validate_target(store, &n.target)?,
+            _ => return Err(Error::Unsupported),
+        }
     }
     if def.nodes.iter().any(|node| node.inputs.len() > 16) {
         return Err(Error::Limit);
@@ -216,6 +224,7 @@ struct Progress {
     phase: NodePhase,
     ordinal: u8,
     output_ref: Option<String>,
+    tool_seal: Option<String>,
     started_at: Option<DateTime<Utc>>,
 }
 type Nodes = BTreeMap<String, Progress>;
@@ -253,7 +262,16 @@ fn history(store: &Store, run: &RunId, revision: &str) -> Result<Nodes, Error> {
                 Progress {
                     phase,
                     ordinal,
-                    output_ref: n.output_ref,
+                    tool_seal: if n.reason == "tool_approval_required" {
+                        n.output_ref.clone()
+                    } else {
+                        None
+                    },
+                    output_ref: if n.reason == "tool_approval_required" {
+                        None
+                    } else {
+                        n.output_ref
+                    },
                     started_at,
                 },
             );
@@ -272,9 +290,11 @@ struct Coordinator<'a> {
     run: &'a RunId,
     revision: &'a str,
     graph: &'a Workflow,
+    workspace: &'a WorkspaceId,
     engine: WorkflowExecution<'a>,
     nodes: Nodes,
     deadline: DateTime<Utc>,
+    clock_anchor: (DateTime<Utc>, std::time::Instant),
 }
 
 impl Coordinator<'_> {
@@ -303,6 +323,7 @@ impl Coordinator<'_> {
                 phase,
                 ordinal,
                 output_ref,
+                tool_seal: None,
                 started_at,
             },
         );
@@ -341,19 +362,32 @@ impl Coordinator<'_> {
             output,
         )
     }
+    fn now(&self) -> DateTime<Utc> {
+        let elapsed = chrono::Duration::from_std(self.clock_anchor.1.elapsed())
+            .unwrap_or(chrono::Duration::MAX);
+        self.clock_anchor
+            .0
+            .checked_add_signed(elapsed)
+            .unwrap_or(DateTime::<Utc>::MAX_UTC)
+            .max(timestamp())
+    }
+    fn remaining(&self, id: &str) -> chrono::Duration {
+        let deadline = self
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.timeout_seconds)
+            .zip(self.nodes.get(id).and_then(|p| p.started_at))
+            .map(|(seconds, start)| {
+                self.deadline
+                    .min(start + chrono::Duration::seconds(i64::from(seconds)))
+            })
+            .unwrap_or(self.deadline);
+        deadline - self.now()
+    }
     fn expired(&self, id: &str) -> bool {
-        let now = timestamp();
-        now >= self.deadline
-            || self
-                .graph
-                .nodes
-                .iter()
-                .find(|n| n.id == id)
-                .and_then(|n| n.timeout_seconds)
-                .zip(self.nodes.get(id).and_then(|p| p.started_at))
-                .is_some_and(|(seconds, start)| {
-                    now >= start + chrono::Duration::seconds(i64::from(seconds))
-                })
+        self.remaining(id) <= chrono::Duration::zero()
     }
     fn drive(&mut self, decision: Option<GateDecision<'_>>) -> Result<(), Error> {
         let p = self.store.run_projection(self.run)?;
@@ -362,7 +396,8 @@ impl Coordinator<'_> {
             && (p.generation != d.generation
                 || !matches!(state, RunState::Running | RunState::AwaitingApproval)
                 || self.engine.node_phase(d.node) != Some(NodePhase::WaitingGate)
-                || self.nodes[d.node].ordinal != d.ordinal)
+                || self.nodes[d.node].ordinal != d.ordinal
+                || self.nodes[d.node].tool_seal.is_some())
         {
             return Err(Error::Stale);
         }
@@ -375,6 +410,42 @@ impl Coordinator<'_> {
                 transition(self.store, self.run, RunState::Running, "workflow_claim")?;
             }
             RunState::Running | RunState::AwaitingApproval => {}
+            RunState::BlockedUnknown => {
+                self.poll_tools(true)?;
+                return Ok(());
+            }
+            RunState::Cancelling => {
+                self.poll_tools(true)?;
+                if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
+                    return Ok(());
+                }
+                let unsettled: Vec<_> = self
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        !matches!(
+                            self.engine.node_phase(&n.id),
+                            Some(
+                                NodePhase::Succeeded
+                                    | NodePhase::Failed
+                                    | NodePhase::Skipped
+                                    | NodePhase::Cancelled
+                            )
+                        )
+                    })
+                    .map(|n| (n.id.clone(), self.nodes.get(&n.id).map_or(0, |v| v.ordinal)))
+                    .collect();
+                for (id, ordinal) in unsettled {
+                    self.node(&id, NodePhase::Cancelled, ordinal, "cancel_requested", None)?
+                }
+                return transition(
+                    self.store,
+                    self.run,
+                    RunState::Cancelled,
+                    "workflow_quiescent",
+                );
+            }
             _ => return Ok(()),
         }
         if let Some(d) = decision {
@@ -393,17 +464,53 @@ impl Coordinator<'_> {
                 )?
             }
         }
+        self.poll_tools(false)?;
+        if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
+            return Ok(());
+        }
         let expired: Vec<_> = self
             .nodes
             .iter()
-            .filter(|(id, p)| p.phase == NodePhase::WaitingGate && self.expired(id))
+            .filter(|(id, p)| {
+                p.phase == NodePhase::WaitingGate && p.tool_seal.is_none() && self.expired(id)
+            })
             .map(|(id, p)| (id.clone(), p.ordinal))
             .collect();
         for (id, ordinal) in expired {
             self.settle_gate(&id, ordinal, false, "node_deadline")?
         }
         loop {
-            if timestamp() >= self.deadline {
+            if self.now() >= self.deadline {
+                self.poll_tools(true)?;
+                if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
+                    return Ok(());
+                }
+                let remaining: Vec<_> = self
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        !matches!(
+                            self.engine.node_phase(&n.id),
+                            Some(
+                                NodePhase::Succeeded
+                                    | NodePhase::Failed
+                                    | NodePhase::Skipped
+                                    | NodePhase::Cancelled
+                            )
+                        )
+                    })
+                    .map(|n| (n.id.clone(), self.nodes.get(&n.id).map_or(0, |v| v.ordinal)))
+                    .collect();
+                for (id, ordinal) in remaining {
+                    self.node(
+                        &id,
+                        NodePhase::Cancelled,
+                        ordinal,
+                        "workflow_deadline",
+                        None,
+                    )?
+                }
                 transition(self.store, self.run, RunState::Failed, "workflow_deadline")?;
                 return Ok(());
             }
@@ -433,6 +540,15 @@ impl Coordinator<'_> {
                         "binding_limit",
                         None,
                     )?;
+                    continue;
+                }
+                if self
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == execution.node && matches!(n.kind, NodeKind::Tool))
+                {
+                    self.prepare_tool(&execution, &inputs)?;
                     continue;
                 }
                 self.engine.wait_for_gate(&execution)?;
@@ -526,13 +642,60 @@ pub fn advance(
         run,
         revision: &s.revision,
         graph: def.workflow(),
+        workspace: &s.workspace,
         engine,
         nodes,
         deadline,
+        clock_anchor: (timestamp(), std::time::Instant::now()),
     };
     runner.drive(decision)?;
     let p = runner.store.run_projection(run)?;
     Ok(
         json!({"run_id":run,"generation":p.generation,"state":p.state,"workflow_revision":s.revision,"nodes":runner.nodes}),
+    )
+}
+
+/// Read a pinned node's prompt, resolved bindings and committed result without
+/// executing the graph. Pending ancestors may leave an input unresolved.
+pub fn inspect(store: &Store, run: &RunId, id: &str) -> Result<Value, Error> {
+    let first = store
+        .events_after(run, Counter::default(), 1)?
+        .into_iter()
+        .next()
+        .ok_or(Error::Stale)?;
+    let scope = scope(store, run, &first)?;
+    if scope.principal != store.owner_id()? {
+        return Err(Error::Denied);
+    }
+    let def = definition(store, &scope)?;
+    let node = def
+        .workflow()
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .ok_or(Error::Stale)?;
+    let nodes = history(store, run, &scope.revision)?;
+    let mut ancestors = BTreeMap::new();
+    for binding in node.inputs.values() {
+        if let tenon_protocol::workflow::Binding::Output { node: source, .. } = binding
+            && !ancestors.contains_key(source)
+            && let Some(reference) = nodes.get(source).and_then(|p| p.output_ref.as_deref())
+        {
+            ancestors.insert(source.clone(), get(store, reference)?);
+        }
+    }
+    let inputs: Result<BTreeMap<_, _>, _> = node
+        .inputs
+        .iter()
+        .map(|(key, b)| Ok((key, b.resolve(&scope.inputs, &ancestors)?)))
+        .collect::<Result<_, tenon_protocol::workflow::BindingMissing>>();
+    let progress = nodes.get(id);
+    let result = progress
+        .and_then(|p| p.output_ref.as_deref())
+        .map(|reference| get(store, reference))
+        .transpose()?;
+    Ok(
+        json!({"run_id":run,"workflow_revision":scope.revision,"generation":store.run_projection(run)?.generation,
+        "node":id,"kind":node.kind,"target":node.target,"progress":progress,"bindings":inputs.ok(),"output":result}),
     )
 }

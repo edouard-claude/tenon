@@ -18,6 +18,11 @@ pub(super) enum WorkflowCommand {
         #[arg(long, default_value = "{}")]
         inputs: String,
     },
+    /// Inspect a node's frozen bindings, gate prompt and committed output.
+    Inspect {
+        run: tenon_core::RunId,
+        node: String,
+    },
     /// Resume a manually admitted or scheduled workflow from its durable journal.
     Advance { run: tenon_core::RunId },
     /// Decide one waiting DAG gate for the displayed generation and node ordinal.
@@ -131,6 +136,9 @@ pub(super) fn execute(command: WorkflowCommand, home: &Path) -> Result<(), (u8, 
                 &tenon_runtime::workflow::advance(&mut store, &run, None).map_err(runtime_error)?,
             )
         }
+        WorkflowCommand::Inspect { run, node } => print_json(
+            &tenon_runtime::workflow::inspect(&store()?, &run, &node).map_err(runtime_error)?,
+        ),
         WorkflowCommand::Advance { run } => print_json(
             &tenon_runtime::workflow::advance(&mut store()?, &run, None).map_err(runtime_error)?,
         ),
