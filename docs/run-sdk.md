@@ -100,3 +100,20 @@ previously stored evidence. The reference is SHA-256 over RFC 8785 canonical
 JSON. An adjudication commits its evidence, receipt and actor attribution in one
 transaction. The last resolved effect moves a quiescent run to interrupted.
 Resuming execution remains a separate command.
+
+## Operator resources
+
+A home owner can inspect or publish settings, agents, models, named contracts, workflows and layouts through the same Rust methods in embedded and HTTP modes. `Client::resource` returns a `Snapshot` with the representation and its revision. Pass that revision to `put_resource` for replacement or `None` to require absence. Reuse the key and original condition to replay the same write. A named contract must reference verifier rules already installed by the operator.
+
+`Client::list_resources` pages through sessions and named resources. Use the returned opaque cursor with the same backend and collection. `export_session` returns the durable transcript. `fork_session` takes the source run and its exact event sequence. `start_workflow` takes a name, pinned revision, managed session and object of inputs. Its run handle supports the same status, journal, cancellation and wait methods as an agent run.
+
+`Client::embedded` drives text and session workflow runs while its runtime is alive. `Client::embedded_operator` opens the home for administration without starting background workers. A local `catalog run` queues the workflow for a subsequent worker-owning client or server. The remote catalog attaches to the current server using `TENON_API_TOKEN`.
+
+```sh
+tenon catalog list agents --limit 10
+tenon catalog get models/local
+tenon catalog put models/reviewer model.json --create --idempotency-key "$KEY"
+tenon catalog put agents/local agent.json --if-match "$REVISION" --idempotency-key "$KEY"
+tenon catalog put contracts/review contract.json --create --idempotency-key "$KEY"
+tenon catalog --server http://127.0.0.1:7337 run review --revision "$REVISION" --session "$SESSION" --inputs '{"proposal":"Review this change."}'
+```

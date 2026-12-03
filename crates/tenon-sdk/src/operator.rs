@@ -1,11 +1,11 @@
 //! Native client for an independently owned Tenon server. Dropping the client detaches the terminal.
-use super::{Backend, Client, Counter, Error, Remote, Result, RunId, RunView, SessionId};
+use super::{Backend, Client, Counter, Remote, Result, RunId, RunView, SessionId};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use tenon_runtime::plugin_tools::ApproveRequest;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 pub struct Page {
     pub items: Vec<Value>,
     pub next_cursor: Option<String>,
@@ -15,13 +15,17 @@ pub enum Catalog {
     Sessions,
     Models,
     Agents,
+    Contracts,
+    Workflows,
 }
 impl Catalog {
-    fn path(self) -> &'static str {
+    pub(super) fn path(self) -> &'static str {
         match self {
             Self::Sessions => "sessions",
             Self::Models => "models",
             Self::Agents => "agents",
+            Self::Contracts => "contracts",
+            Self::Workflows => "workflows",
         }
     }
 }
@@ -39,30 +43,14 @@ impl Operator {
         })
     }
     pub async fn list(&self, kind: Catalog, cursor: Option<&str>) -> Result<Page> {
-        let mut path = format!("{}?limit=20", kind.path());
-        if let Some(c) = cursor {
-            if c.len() > 512
-                || !c
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            {
-                return Err(Error::Protocol);
-            }
-            path.push_str("&cursor=");
-            path.push_str(c);
-        }
-        self.http.get(&path).await
+        self.runs.list_resources(kind, cursor, 20).await
     }
     pub async fn agent(&self, name: &str) -> Result<Value> {
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-        {
-            return Err(Error::Protocol);
-        }
-        self.http.get(&format!("agents/{name}")).await
+        Ok(self
+            .runs
+            .resource(super::management::Resource::Agent(name.into()))
+            .await?
+            .body)
     }
     pub async fn session(&self, id: &SessionId) -> Result<Value> {
         self.http.get(&format!("sessions/{}", id.as_str())).await
@@ -74,13 +62,7 @@ impl Operator {
         seq: Counter,
         key: &str,
     ) -> Result<Value> {
-        self.http
-            .post(
-                &format!("sessions/{}/fork", session.as_str()),
-                &json!({"source_run":run,"source_seq":seq}),
-                key,
-            )
-            .await
+        self.runs.fork_session(session, run, seq, key).await
     }
     pub async fn preview(&self, run: &RunId) -> Result<Option<tenon_runtime::worker::Preview>> {
         #[derive(Deserialize)]

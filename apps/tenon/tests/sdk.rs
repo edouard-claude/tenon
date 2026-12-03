@@ -64,7 +64,7 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
     let run = client
         .start(
             StartRun {
-                session_id: session.id,
+                session_id: session.id.clone(),
                 agent: "reviewer".into(),
                 input: "execute".into(),
                 contract_revision: None,
@@ -74,17 +74,33 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
         .await
         .unwrap();
     let mut stream = run.stream(Counter::default());
-    let mut final_message = false;
+    let mut final_message = None;
     while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .unwrap()
         .unwrap()
     {
         if event.kind == "message.finalized" && event.data["role"] == "assistant" {
-            final_message = true;
+            final_message = Some(event.seq);
         }
     }
-    assert!(final_message);
+    let seq = final_message.unwrap();
+    let key = request_key();
+    let fork = client
+        .fork_session(&session.id, &run.id, seq, &key)
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .fork_session(&session.id, &run.id, seq, &key)
+            .await
+            .unwrap(),
+        fork
+    );
+    let id = fork["session_id"].as_str().unwrap().parse().unwrap();
+    let export = client.export_session(&id).await.unwrap();
+    assert_eq!(export["lineage"]["source_seq"], serde_json::json!(seq));
+    assert_eq!(export["turns"].as_array().unwrap().len(), 1);
     assert_eq!(
         run.wait(Duration::from_secs(2)).await.unwrap().state,
         RunState::Succeeded

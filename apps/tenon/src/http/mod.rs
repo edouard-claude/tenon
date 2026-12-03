@@ -364,7 +364,12 @@ pub(super) fn serve(
         });
         let mcp = mcp::routes(&api, &origin, mcp_tools)?;
         let (stop_scheduler, stopped) = watch::channel(false);
-        let workflows = scheduler::managed_workflows(api.clone(), stopped.clone());
+        let workflow_host = api.clone();
+        let workflows = tenon_runtime::workflow_driver::spawn(
+            api.0.store.clone(),
+            move || workflow_host.config(),
+            stopped.clone(),
+        );
         let scheduler = scheduler::spawn(api.clone(), stopped);
         let app = router(api, mcp);
         eprintln!("Listening on {origin}");

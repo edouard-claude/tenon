@@ -45,31 +45,68 @@ impl From<RunError> for Error {
 
 struct Embedded {
     store: Arc<Mutex<Store>>,
-    worker: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
-    config: Option<ConfigRevision>,
+    worker: std::sync::OnceLock<Workers>,
+    config: Arc<std::sync::RwLock<Arc<ConfigRevision>>>,
+    path: std::path::PathBuf,
     authority: Authority,
     slots: Arc<tokio::sync::Semaphore>,
+    drive: bool,
 }
-impl Drop for Embedded {
+struct Workers {
+    text: tokio::task::JoinHandle<()>,
+    workflows: tokio::task::JoinHandle<()>,
+    _stop: tokio::sync::watch::Sender<bool>,
+}
+impl Drop for Workers {
     fn drop(&mut self) {
-        if let Some(task) = self.worker.get() {
-            task.abort();
-        }
+        self.text.abort();
+        self.workflows.abort();
     }
 }
 impl Embedded {
+    fn config(&self) -> Arc<ConfigRevision> {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
     fn start_worker(&self) {
-        if let Some(config) = &self.config
-            && tokio::runtime::Handle::try_current().is_ok()
-        {
+        if self.drive && tokio::runtime::Handle::try_current().is_ok() {
             self.worker.get_or_init(|| {
-                tenon_runtime::worker::spawn_worker(self.store.clone(), config.path().to_owned())
+                let (stop, stopped) = tokio::sync::watch::channel(false);
+                let profiles = self.config.clone();
+                Workers {
+                    text: tenon_runtime::worker::spawn_worker(
+                        self.store.clone(),
+                        self.path.clone(),
+                    ),
+                    workflows: tenon_runtime::workflow_driver::spawn(
+                        self.store.clone(),
+                        move || Some(profiles.read().unwrap_or_else(|e| e.into_inner()).clone()),
+                        stopped,
+                    ),
+                    _stop: stop,
+                }
             });
         }
     }
     async fn query<T: Send + 'static>(
         self: &Arc<Self>,
         op: impl FnOnce(&mut RunService<'_>) -> std::result::Result<T, RunError> + Send + 'static,
+    ) -> Result<T> {
+        self.owner(move |db, inner| {
+            op(&mut RunService::new(
+                db,
+                &inner.authority,
+                Some(&inner.config()),
+            ))
+            .map_err(Into::into)
+        })
+        .await
+    }
+    async fn owner<T: Send + 'static>(
+        self: &Arc<Self>,
+        op: impl FnOnce(&mut Store, &Embedded) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.start_worker();
         let inner = self.clone();
@@ -81,12 +118,7 @@ impl Embedded {
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             let mut db = inner.store.lock().map_err(|_| Error::Unavailable)?;
-            op(&mut RunService::new(
-                &mut db,
-                &inner.authority,
-                inner.config.as_ref(),
-            ))
-            .map_err(Into::into)
+            op(&mut db, &inner)
         })
         .await
         .map_err(|_| Error::Unavailable)?
@@ -103,14 +135,32 @@ enum Backend {
 pub struct Client(Backend);
 impl Client {
     pub fn embedded(home: &Path, config: Option<ConfigRevision>) -> Result<Self> {
+        Self::open_embedded(home, config, true)
+    }
+    /// Local administration without starting background run or workflow workers.
+    pub fn embedded_operator(home: &Path, config: Option<ConfigRevision>) -> Result<Self> {
+        Self::open_embedded(home, config, false)
+    }
+    fn open_embedded(home: &Path, config: Option<ConfigRevision>, drive: bool) -> Result<Self> {
         let mut db = Store::open(home).map_err(|_| Error::Unavailable)?;
-        db.recover_now().map_err(|_| Error::Unavailable)?;
+        let path = if let Some(config) = config {
+            config.path().to_owned()
+        } else {
+            tenon_runtime::settings::ensure_default(home).map_err(|_| Error::Unavailable)?
+        };
+        tenon_runtime::settings::recover(&mut db, &path).map_err(|_| Error::Unavailable)?;
+        let config = ConfigRevision::load(&path).map_err(|_| Error::Unavailable)?;
+        if drive {
+            db.recover_now().map_err(|_| Error::Unavailable)?;
+        }
         let authority = Authority::local(&db)?;
         let inner = Arc::new(Embedded {
             store: Arc::new(Mutex::new(db)),
-            config,
+            config: Arc::new(std::sync::RwLock::new(Arc::new(config))),
+            path,
             authority,
             worker: std::sync::OnceLock::new(),
+            drive,
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
         });
         inner.start_worker();
@@ -290,3 +340,5 @@ impl Events {
     }
 }
 pub mod operator;
+
+pub mod management;

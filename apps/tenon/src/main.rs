@@ -5,6 +5,7 @@ use std::{path::PathBuf, process::ExitCode};
 use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
 mod auth;
+mod catalog;
 mod http;
 mod plugins;
 mod schedules;
@@ -28,6 +29,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage versioned settings, profiles, contracts and workflows locally or via HTTP.
+    Catalog(catalog::Options),
     /// Prepare and execute a sealed read-only Codex turn in a Linux isolation profile.
     Delegate {
         #[command(subcommand)]
@@ -290,6 +293,11 @@ fn main() -> ExitCode {
 }
 
 fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
+    if matches!(&cli.command, Command::Catalog(options) if options.server.is_some())
+        && let Command::Catalog(options) = cli.command
+    {
+        return catalog::execute(options, std::path::Path::new("."), None);
+    }
     if cli.config.is_none() {
         let path = tenon_runtime::settings::default_path(
             cli.home
@@ -323,6 +331,7 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Catalog(options) => catalog::execute(options, &home, revision)?,
         Command::Delegate { command } => delegation::execute(&home, revision.as_ref(), command)?,
         Command::Tui(options) => tui::launch(options)?,
         Command::Work { run } => {

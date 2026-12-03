@@ -242,7 +242,7 @@ fn admission_event(
     e.caused_by = Some(workspace.as_str().into());
     Ok(e)
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionLaunch {
     pub revision: String,

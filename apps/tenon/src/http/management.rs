@@ -164,17 +164,23 @@ async fn launch(
     let (key, body) = json_mutation(req, api.0.body_limit).await?;
     let raw = tenon_protocol::json::parse_strict(&body).map_err(|_| invalid())?;
     let request = serde_json::from_value(raw).map_err(|_| invalid())?;
-    let config = api.config();
+    let host = api.clone();
     let view = api
         .operator(lease, move |db| {
-            tenon_runtime::workflow::admit_in_session(db, &name, request, &key, config.as_deref())
-                .map_err(|e| match e {
-                    tenon_runtime::workflow::Error::Run(e) => super::runs::failure(e),
-                    tenon_runtime::workflow::Error::Definition(e) => super::workflows::failure(e),
-                    tenon_runtime::workflow::Error::Denied => super::denied(),
-                    tenon_runtime::workflow::Error::Store(_) => unavailable(),
-                    _ => invalid(),
-                })
+            tenon_runtime::workflow::admit_in_session(
+                db,
+                &name,
+                request,
+                &key,
+                host.config().as_deref(),
+            )
+            .map_err(|e| match e {
+                tenon_runtime::workflow::Error::Run(e) => super::runs::failure(e),
+                tenon_runtime::workflow::Error::Definition(e) => super::workflows::failure(e),
+                tenon_runtime::workflow::Error::Denied => super::denied(),
+                tenon_runtime::workflow::Error::Store(_) => unavailable(),
+                _ => invalid(),
+            })
         })
         .await?;
     Ok(super::runs::accepted(view))

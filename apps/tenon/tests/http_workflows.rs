@@ -1720,3 +1720,240 @@ fn workflow_launch_binds_session_and_admits_once_before_background_execution() {
     assert_eq!(audit["items"][0]["run_id"], id);
     assert!(audit["next_cursor"].is_string());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn sdk_catalog_sessions_contracts_and_workflows_match_across_transports() {
+    use tenon_sdk::{
+        Client, Error, RunState, StartSession,
+        management::{Resource, SessionLaunch},
+        operator::Catalog,
+    };
+    for remote in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut db = tenon_store::Store::open(home.path()).unwrap();
+        let workspace = db.register_workspace(root.path(), "catalog").unwrap().id;
+        let contract = include_bytes!("../../../examples/contracts/output.contract.json");
+        let rules = include_bytes!("../../../examples/contracts/output.rules.json");
+        tenon_runtime::contracts::publish(&mut db, contract, rules).unwrap();
+        drop(db);
+        let cfg = tenon_runtime::settings::ensure_default(home.path()).unwrap();
+        let mut server = None;
+        let local_path = home.path().to_owned();
+        let client = if remote {
+            server = Some(Server::start_config(home, Some(cfg)));
+            Client::remote(
+                &format!("http://{}", server.as_ref().unwrap().addr),
+                CREDENTIAL.strip_prefix("Bearer ").unwrap(),
+            )
+            .await
+            .unwrap()
+        } else {
+            Client::embedded(&local_path, None).unwrap()
+        };
+        let profile = Resource::Agent("local".into());
+        let before = client.resource(profile.clone()).await.unwrap();
+        let mut changed = before.body["definition"].clone();
+        changed["instructions"] = json!("updated");
+        let update = client
+            .put_resource(
+                profile.clone(),
+                Some(&before.revision),
+                KEY_A,
+                changed.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            client.resource(profile.clone()).await.unwrap().body,
+            update.body
+        );
+        assert_eq!(
+            client
+                .put_resource(
+                    profile.clone(),
+                    Some(&before.revision),
+                    KEY_A,
+                    changed.clone()
+                )
+                .await
+                .unwrap()
+                .revision,
+            update.revision
+        );
+        assert!(matches!(
+            client
+                .put_resource(profile, Some(&before.revision), KEY_B, changed)
+                .await,
+            Err(Error::Service { status: 412, .. })
+        ));
+        let named = Resource::Contract("output".into());
+        let attached = client
+            .put_resource(
+                named.clone(),
+                None,
+                KEY_A,
+                serde_json::from_slice(contract).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.resource(named).await.unwrap().body, attached.body);
+        assert_eq!(
+            client
+                .list_resources(Catalog::Contracts, None, 1)
+                .await
+                .unwrap()
+                .items,
+            vec![attached.body]
+        );
+        let graph = |id: &str| json!({"version":1,"id":id,"max_parallel":1,"nodes":[{"id":"gate","kind":"gate","target":"Approve?","inputs":{}}],"edges":[]});
+        let first = client
+            .put_resource(
+                Resource::Workflow("approve".into()),
+                None,
+                KEY_A,
+                graph("approve"),
+            )
+            .await
+            .unwrap();
+        client
+            .put_resource(
+                Resource::Workflow("review".into()),
+                None,
+                KEY_A,
+                graph("review"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .resource(Resource::Workflow("approve".into()))
+                .await
+                .unwrap()
+                .revision,
+            first.revision
+        );
+        let first_page = client
+            .list_resources(Catalog::Workflows, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(first_page.items[0]["id"], "approve");
+        let next = client
+            .list_resources(Catalog::Workflows, first_page.next_cursor.as_deref(), 1)
+            .await
+            .unwrap();
+        assert_eq!(next.items[0]["id"], "review");
+        assert!(next.next_cursor.is_none());
+        let session = client
+            .create_session(
+                StartSession {
+                    workspace_id: workspace,
+                    title: None,
+                },
+                KEY_B,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            client.export_session(&session.id).await.unwrap()["managed"],
+            true
+        );
+        let launch = SessionLaunch {
+            revision: first.revision,
+            session_id: session.id.clone(),
+            inputs: Default::default(),
+        };
+        let handle = client
+            .start_workflow("approve", launch.clone(), KEY_C)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .start_workflow("approve", launch, KEY_C)
+                .await
+                .unwrap()
+                .id,
+            handle.id
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let view = handle.status().await.unwrap();
+                assert_eq!(view.session_id, session.id);
+                if view.state == RunState::AwaitingApproval {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(client);
+        drop(server);
+    }
+}
+
+#[test]
+fn catalog_cli_preserves_conditions_locally_and_against_a_server() {
+    for remote in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().to_owned();
+        let files = tempfile::tempdir().unwrap();
+        let json_path = files.path().join("model.json");
+        let definition =
+            json!({"kind":"mlx","model":"fixture","endpoint":"http://127.0.0.1:9102/v1"});
+        std::fs::write(&json_path, definition.to_string()).unwrap();
+        let server = if remote {
+            Some(Server::start_config(home, None))
+        } else {
+            None
+        };
+        let call = |args: &[&str]| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_tenon"));
+            cmd.env_remove("TENON_CONFIG")
+                .arg("--home")
+                .arg(&home_path)
+                .arg("catalog");
+            if let Some(s) = &server {
+                cmd.arg("--server").arg(format!("http://{}", s.addr)).env(
+                    "TENON_API_TOKEN",
+                    CREDENTIAL.strip_prefix("Bearer ").unwrap(),
+                );
+            }
+            cmd.args(args).output().unwrap()
+        };
+        let put = [
+            "put",
+            "models/added",
+            json_path.to_str().unwrap(),
+            "--create",
+            "--idempotency-key",
+            KEY_A,
+        ];
+        let result = call(&put);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let get = call(&["get", "models/added"]);
+        assert!(get.status.success());
+        assert_eq!(result.stdout, get.stdout);
+        assert_eq!(call(&put).stdout, result.stdout);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["body"]["definition"],
+            definition
+        );
+        assert!(
+            !call(&[
+                "put",
+                "models/added",
+                json_path.to_str().unwrap(),
+                "--create",
+                "--idempotency-key",
+                KEY_B
+            ])
+            .status
+            .success()
+        );
+    }
+}

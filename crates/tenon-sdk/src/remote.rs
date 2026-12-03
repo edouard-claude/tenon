@@ -65,6 +65,44 @@ impl Remote {
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         decode(self.send(self.client.get(self.url(path)?)).await?).await
     }
+    pub async fn snapshot(&self, path: &str) -> Result<super::management::Snapshot> {
+        self.snapshot_request(self.client.get(self.url(path)?))
+            .await
+    }
+    pub async fn put(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        key: &str,
+        body: &serde_json::Value,
+    ) -> Result<super::management::Snapshot> {
+        let mut req = self
+            .client
+            .put(self.url(path)?)
+            .header("idempotency-key", key)
+            .header(header::CONTENT_TYPE, "application/json");
+        req = match expected {
+            Some(tag) => req.header(header::IF_MATCH, format!("\"{tag}\"")),
+            None => req.header(header::IF_NONE_MATCH, "*"),
+        };
+        self.snapshot_request(req.body(serde_json::to_vec(body).map_err(|_| Error::Protocol)?))
+            .await
+    }
+    async fn snapshot_request(&self, req: RequestBuilder) -> Result<super::management::Snapshot> {
+        let reply = self.send(req).await?;
+        let revision = reply
+            .headers()
+            .get(header::ETAG)
+            .and_then(|t| t.to_str().ok())
+            .and_then(|s| s.strip_prefix('"')?.strip_suffix('"'))
+            .filter(|s| super::management::valid_revision(s))
+            .ok_or(Error::Protocol)?
+            .to_owned();
+        Ok(super::management::Snapshot {
+            revision,
+            body: decode(reply).await?,
+        })
+    }
     pub async fn post<T: DeserializeOwned>(
         &self,
         path: &str,
