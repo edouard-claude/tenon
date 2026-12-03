@@ -413,3 +413,5 @@ impl Events {
 pub mod operator;
 
 pub mod management;
+
+pub mod workspaces;

@@ -1657,8 +1657,40 @@ fn workspace_rest_replays_snapshots_and_applies_only_the_reviewed_plan() {
         403
     );
 
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let inspect = |client: tenon_sdk::Client| {
+        let workspace = id.parse::<tenon_sdk::WorkspaceId>().unwrap();
+        rt.block_on(async {
+            assert_eq!(
+                client.workspace(workspace.clone()).await.unwrap(),
+                registered.body
+            );
+            let receipt = client
+                .checkpoint(
+                    workspace,
+                    tenon_sdk::workspaces::Snapshot {
+                        label: Some("revision one".into()),
+                    },
+                    &key("capture"),
+                )
+                .await
+                .unwrap();
+            assert_eq!(receipt, capture.body);
+        });
+    };
+    let client = rt
+        .block_on(tenon_sdk::Client::remote(
+            &format!("http://{host}"),
+            CREDENTIAL.strip_prefix("Bearer ").unwrap(),
+        ))
+        .unwrap();
+    inspect(client);
     let home = std::mem::replace(&mut server._dir, tempfile::tempdir().unwrap());
     drop(server);
+    inspect(tenon_sdk::Client::embedded_operator(home.path(), None).unwrap());
     let restarted = Server::start_with(home);
     let again = restarted.raw(
         "POST",

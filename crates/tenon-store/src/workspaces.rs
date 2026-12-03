@@ -49,6 +49,9 @@ pub struct RemoteWorkspaceRoot {
     directory: File,
 }
 impl RemoteWorkspaceRoot {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
     pub fn pin(path: &Path) -> Result<Self, Error> {
         if !path.is_absolute() {
             return Err(Error::Workspace(

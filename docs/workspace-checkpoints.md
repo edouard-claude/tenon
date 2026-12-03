@@ -46,3 +46,5 @@ exact plan digest as `expected_revision`. Execution checks the pinned
 workspace, operator, file observations and plan expiry. Retrying the
 successful execute request with its original key returns the original
 receipt without rewriting any files.
+
+The Rust SDK exposes `register_workspace`, `workspace`, `workspace_diff`, `checkpoint` and `restore` on both client modes. The HTTP server checks its startup allowlist. The embedded owner selects the local directory directly. Both modes use the same revision, request-key and restore-plan checks.
