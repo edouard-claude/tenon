@@ -23,6 +23,8 @@ const NO_TOOLS: &[u8] = b"[]";
 #[derive(Debug, Error)]
 pub enum ChatError {
     #[error("{0}")]
+    Conflict(&'static str),
+    #[error("{0}")]
     Input(&'static str),
     #[error("{0}")]
     Denied(&'static str),
@@ -48,7 +50,7 @@ impl ChatError {
             Self::Input(_) => 2,
             Self::Denied(_) => 3,
             Self::Provider { code, .. } => *code,
-            Self::Store(_) => 4,
+            Self::Conflict(_) | Self::Store(_) => 4,
             _ => 1,
         }
     }
@@ -65,7 +67,7 @@ struct TurnInfo {
 }
 mod context;
 mod history;
-pub use history::{HistoryTurn, SessionExport, export, fork, history};
+pub use history::{HistoryTurn, SessionExport, export, fork, fork_keyed, history};
 #[derive(Debug, Serialize)]
 pub struct Answer {
     pub run: RunId,

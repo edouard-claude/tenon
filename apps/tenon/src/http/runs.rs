@@ -115,7 +115,7 @@ impl Api {
     }
 }
 
-async fn body<T: DeserializeOwned>(api: &Api, request: Request) -> Result<(String, T)> {
+pub(super) async fn body<T: DeserializeOwned>(api: &Api, request: Request) -> Result<(String, T)> {
     let (key, bytes) = json_mutation(request, api.0.body_limit).await?;
     let value = tenon_protocol::json::parse_strict(&bytes).map_err(|_| invalid())?;
     Ok((key, serde_json::from_value(value).map_err(|_| invalid())?))
@@ -133,7 +133,7 @@ async fn create_session(
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 
-fn accepted(view: RunView) -> Response {
+pub(super) fn accepted(view: RunView) -> Response {
     let location = format!("/v1/runs/{}", view.id.as_str());
     (
         StatusCode::ACCEPTED,

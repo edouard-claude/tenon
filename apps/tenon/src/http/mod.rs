@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod browser_auth;
+mod operator;
 mod runs;
 mod web;
 mod workflows;
@@ -334,6 +335,7 @@ pub(super) fn serve(
         let app = Router::new()
             .merge(web::routes())
             .merge(runs::router())
+            .merge(operator::router())
             .route("/v1/workflows", get(workflows::list))
             .route(
                 "/v1/workflows/{name}",

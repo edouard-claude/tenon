@@ -44,6 +44,13 @@ impl Store {
         after: Option<&SessionId>,
         limit: u8,
     ) -> Result<Vec<SessionId>, Error> {
+        self.session_ids_after(after, u16::from(limit.min(100)))
+    }
+    pub fn session_ids_after(
+        &self,
+        after: Option<&SessionId>,
+        limit: u16,
+    ) -> Result<Vec<SessionId>, Error> {
         let mut stmt = self.connection.prepare(
             "SELECT DISTINCT json_extract(m.value,'$.session_id') AS sid FROM views m
             JOIN views a ON a.run_id=m.run_id AND a.collection='run' AND a.key='admission'
@@ -54,7 +61,7 @@ impl Store {
             ORDER BY sid LIMIT ?2",
         )?;
         let rows = stmt.query_map(
-            params![after.map_or("", SessionId::as_str), limit.min(100)],
+            params![after.map_or("", SessionId::as_str), limit.min(101)],
             |r| r.get::<_, String>(0),
         )?;
         rows.map(|v| v?.parse().map_err(|_| Error::Invalid))

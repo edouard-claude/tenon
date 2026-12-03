@@ -156,6 +156,48 @@ pub fn fork(
     run: &RunId,
     seq: Counter,
 ) -> Result<SessionLineage> {
+    fork_at(store, source, run, seq, typed_id("ses")?)
+}
+
+/// Bind the fork identity to its owner, source and idempotency key. A replay returns the frozen
+/// branch even if the source acquired later messages.
+pub fn fork_keyed(
+    store: &mut Store,
+    source: &SessionId,
+    run: &RunId,
+    seq: Counter,
+    key: &str,
+) -> Result<SessionLineage> {
+    use sha2::{Digest, Sha256};
+    if !(22..=128).contains(&key.len()) || !key.bytes().all(|c| c.is_ascii_graphic() && c != b',') {
+        return Err(ChatError::Input("invalid idempotency key"));
+    }
+    let bytes = Sha256::digest(serde_json::to_vec(&(
+        "tenon/fork/v1",
+        store.owner_id()?,
+        source,
+        key,
+    ))?);
+    let mut prefix = [0u8; 16];
+    prefix.copy_from_slice(&bytes[..16]);
+    let id: SessionId = format!("ses_{}", ulid::Ulid::from_bytes(prefix))
+        .parse()
+        .map_err(|_| ChatError::Runtime)?;
+    if let Some(branch) = store.session_fork(&id)? {
+        if &branch.lineage.source_run != run || branch.lineage.source_seq != seq {
+            return Err(ChatError::Conflict("idempotency key used for another fork"));
+        }
+        return Ok(branch.lineage);
+    }
+    fork_at(store, source, run, seq, id)
+}
+fn fork_at(
+    store: &mut Store,
+    source: &SessionId,
+    run: &RunId,
+    seq: Counter,
+    id: SessionId,
+) -> Result<SessionLineage> {
     let parent = store.session_fork(source)?;
     let mut turns = transcript_refs(store, source, parent.as_ref())?;
     let index = turns
@@ -198,7 +240,7 @@ pub fn fork(
     let snapshot = store.put_artifact(JSON, &serde_json::to_vec(&frozen)?)?;
     let record = FrozenSession {
         lineage: SessionLineage {
-            session_id: typed_id("ses")?,
+            session_id: id,
             source_session: source.clone(),
             source_run: run.clone(),
             source_seq: seq,
