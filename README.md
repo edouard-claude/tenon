@@ -45,7 +45,7 @@ tenon --home "$TENON_DATA" doctor
 tenon --home "$TENON_DATA" serve
 ```
 
-In a second terminal, run `./target/dist/tenon --home "$HOME/.local/share/tenon" login-code` from the checkout. Open `http://127.0.0.1:7337`, enter the one-time code and select a model under Settings. On Apple Silicon, MLX LM serves a local model. OpenRouter uses an explicitly configured endpoint, model and credential. [Tested inference profiles](docs/inference-profiles.md)
+In a second terminal, run `./target/dist/tenon --home "$HOME/.local/share/tenon" login-code` from the checkout. Open `http://127.0.0.1:7337`, enter the one-time code and open **Runtime local** → **Paramètres** to configure a model. Select **Nouvelle session** to choose a workspace and an agent. The conversation shows the proposed diff, its approval controls and the execution journal. Use Cmd/Ctrl+K to switch sessions. On Apple Silicon, MLX LM serves a local model. OpenRouter uses an explicitly configured endpoint, model and credential. [Tested inference profiles](docs/inference-profiles.md)
 
 ## What you can build
 

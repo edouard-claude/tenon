@@ -64,21 +64,26 @@ impl Atelier {
             .is_some_and(|v| v.to_lowercase().starts_with("fr"));
         let dialog: HtmlDialogElement = make(document, "dialog")?;
         dialog.set_id("atelier-dialog");
+        let header: Element = make(document, "div")?;
+        header.set_class_name("dlghead");
+        dialog.append_child(&header)?;
         let title: Element = make(document, "h2")?;
         title.set_id("atelier-dialog-title");
         dialog.set_attribute("aria-labelledby", &title.id())?;
-        dialog.append_child(&title)?;
+        header.append_child(&title)?;
         let close: HtmlElement = make(document, "button")?;
         close.set_class_name("atelier-dialog-close");
         close.set_attribute("type", "button")?;
         close.set_attribute("data-atelier-close", "")?;
         close.set_text_content(Some(if french { "Fermer" } else { "Close" }));
-        dialog.append_child(&close)?;
+        header.append_child(&close)?;
         let palette: HtmlElement = make(document, "div")?;
         palette.set_id("atelier-commands");
+        palette.set_class_name("dlgbody");
         let search: HtmlInputElement = make(document, "input")?;
         search.set_id("atelier-command-filter");
         search.set_type("search");
+        search.set_class_name("filter");
         let search_name = if french {
             "Rechercher une commande ou une session"
         } else {
