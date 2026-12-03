@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 serde.workspace = true
 serde_json.workspace = true
 tenon-core.workspace = true
+tenon-i18n.workspace = true
 tenon-protocol.workspace = true
 tenon-kernel.workspace = true
 

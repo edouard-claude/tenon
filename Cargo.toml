@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tenon-core = { path = "crates/tenon-core" }
+tenon-i18n = { path = "crates/tenon-i18n" }
 tenon-protocol = { path = "crates/tenon-protocol" }
 tenon-kernel = { path = "crates/tenon-kernel" }
 tenon-store = { path = "crates/tenon-store" }

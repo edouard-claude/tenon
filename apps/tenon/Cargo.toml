@@ -32,6 +32,7 @@ clap = { version = "4", features = ["derive", "env"] }
 serde_json.workspace = true
 serde.workspace = true
 tenon-core.workspace = true
+tenon-i18n.workspace = true
 tenon-kernel.workspace = true
 tenon-store.workspace = true
 tenon-protocol.workspace = true

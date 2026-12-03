@@ -427,9 +427,22 @@ fn hidden<'a>(page: &'a Reply, name: &str) -> &'a str {
 
 impl Server {
     fn browse(&self, method: &str, path: &str, cookie: &str, values: &[(&str, &str)]) -> Reply {
+        self.browse_in("", method, path, cookie, values)
+    }
+    fn browse_in(
+        &self,
+        languages: &str,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        values: &[(&str, &str)],
+    ) -> Reply {
         let host = self.addr.to_string();
         let origin = format!("http://{host}");
         let mut headers = vec![("Origin", origin.as_str())];
+        if !languages.is_empty() {
+            headers.push(("Accept-Language", languages));
+        }
         if !cookie.is_empty() {
             headers.push(("Cookie", cookie));
         }
@@ -476,6 +489,35 @@ impl Server {
                 && set.contains("Max-Age=3600")
         );
         set.split(';').next().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn browser_language_applies_before_login_and_on_every_request_in_the_same_session() {
+    let server = Server::start();
+    let cookie = server.browser_session();
+    for (preference, expected) in [
+        ("", "en"),
+        ("it-IT", "en"),
+        ("en-US,fr;q=0.4", "en"),
+        ("fr-CA, en;q=0.7", "fr"),
+        ("en-GB", "en"),
+    ] {
+        for (path, auth) in [("/login", ""), ("/sessions/-/new", cookie.as_str())] {
+            let reply = server.browse_in(preference, "GET", path, auth, &[]);
+            assert_eq!(reply.status, 200);
+            assert_eq!(reply.headers["content-language"], expected);
+            assert!(reply.headers["vary"].contains("Accept-Language"));
+            let html = reply.body.as_str().unwrap();
+            assert!(html.contains(&format!("<html lang=\"{expected}\">")));
+            let phrase = match (path, expected) {
+                ("/login", "en") => "Sign in",
+                ("/login", _) => "Se connecter",
+                (_, "en") => "New session",
+                _ => "Nouvelle session",
+            };
+            assert!(html.contains(phrase), "{path}, {preference}: {phrase}");
+        }
     }
 }
 
@@ -535,7 +577,7 @@ fn browser_auth_csrf_edits_conflict_and_logout() {
     assert!(css.headers["cache-control"].contains("immutable"));
     assert!(css.headers["content-type"].starts_with("text/css"));
     assert!(form.headers["content-security-policy"].contains("form-action 'self'"));
-    assert!(markup.contains("Aller au contenu"));
+    assert!(markup.contains("href=\"#content\""));
     let raw = serde_json::to_string(&definition("review")).unwrap();
     let origin = format!("http://{host}");
     let upload = format!(
@@ -734,7 +776,7 @@ fn browser_transcript_and_run_inspection_show_durable_text() {
         .split("href=\"")
         .filter_map(|rest| rest.split_once('"'))
         .find(|(path, label)| {
-            path.contains("/artifacts/") && label.starts_with(">Télécharger content_ref")
+            path.contains("/artifacts/") && label.starts_with(">Download content_ref")
         })
         .unwrap()
         .0;
@@ -996,7 +1038,7 @@ fn settings_editor_checks_session_revision_and_secret_references() {
     let server = Server::start();
     let cookie = server.browser_session();
     let path = "/profiles/agents/reviewer/edit";
-    let page = server.browse("GET", path, &cookie, &[]);
+    let page = server.browse_in("fr-FR", "GET", path, &cookie, &[]);
     assert_eq!(page.status, 200, "{}", page.body);
     let mut agent = server.get("/v1/agents/reviewer").body["definition"].clone();
     agent["instructions"] = json!("review <source>");
@@ -1010,16 +1052,25 @@ fn settings_editor_checks_session_revision_and_secret_references() {
         ]
     };
     assert_eq!(
-        server.browse("POST", path, &cookie, &values("bad")).status,
+        server
+            .browse_in("fr-FR", "POST", path, &cookie, &values("bad"))
+            .status,
         403
     );
-    let ok = server.browse("POST", path, &cookie, &values(hidden(&page, "csrf")));
+    let ok = server.browse_in(
+        "fr-FR",
+        "POST",
+        path,
+        &cookie,
+        &values(hidden(&page, "csrf")),
+    );
     assert_eq!(ok.status, 303, "{}", ok.body);
-    let display = server.browse("GET", "/agents/reviewer", &cookie, &[]);
+    let display = server.browse_in("fr-FR", "GET", "/agents/reviewer", &cookie, &[]);
     let html = display.body.as_str().unwrap();
     assert!(html.contains("review ") && html.contains("source") && !html.contains("<source>"));
     assert_eq!(server.get("/v1/agents/reviewer").body["definition"], agent);
-    let stale = server.browse(
+    let stale = server.browse_in(
+        "fr-FR",
         "POST",
         path,
         &cookie,
@@ -1031,7 +1082,7 @@ fn settings_editor_checks_session_revision_and_secret_references() {
         ],
     );
     assert_eq!(stale.status, 412);
-    let editor = server.browse("GET", path, &cookie, &[]);
+    let editor = server.browse_in("fr-FR", "GET", path, &cookie, &[]);
     assert!(
         editor
             .body
@@ -1040,7 +1091,8 @@ fn settings_editor_checks_session_revision_and_secret_references() {
             .contains("Instructions du profil")
     );
     let quick = |base: &str, key: &str, model: &str| {
-        server.browse(
+        server.browse_in(
+            "fr-FR",
             "POST",
             path,
             &cookie,
@@ -1060,7 +1112,7 @@ fn settings_editor_checks_session_revision_and_secret_references() {
     assert_eq!(quick(hidden(&editor, "base"), KEY_D, &id).status, 412);
     agent["instructions"] = json!("Conserver la casse et les capacités.");
     assert_eq!(server.get("/v1/agents/reviewer").body["definition"], agent);
-    let model_page = server.browse("GET", "/profiles/models/-/new", &cookie, &[]);
+    let model_page = server.browse_in("fr-FR", "GET", "/profiles/models/-/new", &cookie, &[]);
     let m = json!({"kind":"openrouter","model":"missing-credential","endpoint":"https://openrouter.ai/api/v1","secret_ref":"missing_test_secret"});
     let form = |source| {
         [
@@ -1075,10 +1127,17 @@ fn settings_editor_checks_session_revision_and_secret_references() {
     bad["endpoint"] = json!("https://user:private-value@example.com/v1");
     let bad_text = bad.to_string();
     let valid_text = m.to_string();
-    let invalid = server.browse("POST", "/profiles/models/-/new", &cookie, &form(&bad_text));
+    let invalid = server.browse_in(
+        "fr-FR",
+        "POST",
+        "/profiles/models/-/new",
+        &cookie,
+        &form(&bad_text),
+    );
     assert_eq!(invalid.status, 422, "{}", invalid.body);
     assert!(!invalid.body.as_str().unwrap().contains("private-value"));
-    let ok = server.browse(
+    let ok = server.browse_in(
+        "fr-FR",
         "POST",
         "/profiles/models/-/new",
         &cookie,
@@ -1088,12 +1147,17 @@ fn settings_editor_checks_session_revision_and_secret_references() {
     assert_eq!(server.get("/v1/models/example").body["definition"], m);
     assert!(
         server
-            .browse("GET", "/models/example", &cookie, &[])
+            .browse_in("fr-FR", "GET", "/models/example", &cookie, &[])
             .body
             .to_string()
             .contains("Indisponible")
     );
-    assert_eq!(server.browse("GET", "/settings", &cookie, &[]).status, 200);
+    assert_eq!(
+        server
+            .browse_in("fr-FR", "GET", "/settings", &cookie, &[])
+            .status,
+        200
+    );
 }
 
 #[path = "http_workflows/session_review.rs"]
@@ -2893,7 +2957,7 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     assert_eq!(session.status, 201);
     let sid = session.body["id"].as_str().unwrap();
     let session_path = format!("/sessions/{sid}");
-    let empty = server.browse("GET", &session_path, &cookie, &[]);
+    let empty = server.browse_in("fr-FR", "GET", &session_path, &cookie, &[]);
     assert_eq!(empty.status, 200);
     assert!(!empty.body.as_str().unwrap().contains("Lancer les tests"));
     let start = post(
@@ -2921,7 +2985,7 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     let conversation = format!("{session_path}?run={id}");
     let form = || {
         wait("awaiting_approval");
-        let mut p = server.browse("GET", &conversation, &cookie, &[]);
+        let mut p = server.browse_in("fr-FR", "GET", &conversation, &cookie, &[]);
         assert_eq!(p.status, 200, "{}", p.body);
         let html = p
             .body
@@ -2957,13 +3021,19 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
             if let Some(text) = candidate {
                 values.push(("candidate", text));
             }
-            server.browse("POST", &url, &cookie, &values)
+            server.browse_in("fr-FR", "POST", &url, &cookie, &values)
         };
     let original = form();
     assert_eq!(hidden(&original, "session_id"), sid);
     let recent = || {
         server
-            .browse("GET", &format!("{path}/recent-activity"), &cookie, &[])
+            .browse_in(
+                "fr-FR",
+                "GET",
+                &format!("{path}/recent-activity"),
+                &cookie,
+                &[],
+            )
             .body
     };
     assert_eq!(
@@ -2971,7 +3041,7 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
         hidden(&original, "checkpoint")
     );
     assert!(recent()["report"].is_null());
-    let inspector = server.browse("GET", &path, &cookie, &[]);
+    let inspector = server.browse_in("fr-FR", "GET", &path, &cookie, &[]);
     assert!(
         inspector
             .body
@@ -2981,12 +3051,23 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     );
     assert_eq!(
         server
-            .browse("GET", &format!("{path}?kind=invalid"), &cookie, &[])
+            .browse_in(
+                "fr-FR",
+                "GET",
+                &format!("{path}?kind=invalid"),
+                &cookie,
+                &[]
+            )
             .status,
         400
     );
     assert!(original.body.as_str().unwrap().contains("Lancer les tests"));
-    assert_eq!(server.browse("GET", &proofs, &cookie, &[]).status, 404);
+    assert_eq!(
+        server
+            .browse_in("fr-FR", "GET", &proofs, &cookie, &[])
+            .status,
+        404
+    );
     assert_eq!(
         submit(&original, "verify", Some(("csrf", "wrong")), None).status,
         403
@@ -3031,11 +3112,11 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
             .unwrap()
             .contains("expected_output")
     );
-    let stage = server.browse("GET", &conversation, &cookie, &[]);
+    let stage = server.browse_in("fr-FR", "GET", &conversation, &cookie, &[]);
     let stage = stage.body.as_str().unwrap();
     assert!(stage.contains("échoués : 1") && stage.contains(&proofs));
     assert!(!stage.contains("Lancer les tests"));
-    let failed = server.browse("GET", &proofs, &cookie, &[]);
+    let failed = server.browse_in("fr-FR", "GET", &proofs, &cookie, &[]);
     assert_eq!(failed.status, 200);
     assert!(
         failed.body.as_str().unwrap().contains("expected_sha256")
@@ -3064,7 +3145,7 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     );
     let review = form();
     assert_eq!(
-        server.browse("GET", &proofs, &cookie, &[]).body,
+        server.browse_in("fr-FR", "GET", &proofs, &cookie, &[]).body,
         failed.body
     );
     assert_ne!(
@@ -3084,11 +3165,12 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     wait("succeeded");
     assert!(recent()["verification"].is_null());
     assert!(recent()["report"].as_str().unwrap().contains("réussis : 1"));
-    let completed = server.browse("GET", &conversation, &cookie, &[]);
+    let completed = server.browse_in("fr-FR", "GET", &conversation, &cookie, &[]);
     let completed = completed.body.as_str().unwrap();
     assert!(completed.contains("échoués : 0") && completed.contains("Consulter les preuves"));
     assert!(!completed.contains("Lancer les tests"));
-    let journal = server.browse(
+    let journal = server.browse_in(
+        "fr-FR",
         "GET",
         &format!("{path}?kind=verification.result"),
         &cookie,
@@ -3098,11 +3180,14 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     assert!(journal.contains("</code> verification.result <time>"));
     assert!(!journal.contains("</code> run.transition <time>"));
     assert!(journal.contains("Type d’événement"));
-    let final_report = server.browse("GET", &proofs, &cookie, &[]);
+    let final_report = server.browse_in("fr-FR", "GET", &proofs, &cookie, &[]);
     assert_eq!(final_report.status, 200);
     assert!(final_report.body.as_str().unwrap().contains("pass"));
     assert_eq!(submit(&review, "verify", None, None).status, 409);
-    assert_eq!(server.browse("GET", &proofs, "", &[]).status, 303);
+    assert_eq!(
+        server.browse_in("fr-FR", "GET", &proofs, "", &[]).status,
+        303
+    );
 }
 
 #[test]
@@ -3126,7 +3211,7 @@ fn browser_creates_session_with_its_configured_agent_and_model_without_launching
     let server = Server::start_config(home, Some(config));
     let cookie = server.browser_session();
     let url = "/sessions/-/new";
-    let page = server.browse("GET", url, &cookie, &[]);
+    let page = server.browse_in("fr-FR", "GET", url, &cookie, &[]);
     assert_eq!(page.status, 200);
     let source = page.body.as_str().unwrap();
     for text in [
@@ -3138,7 +3223,8 @@ fn browser_creates_session_with_its_configured_agent_and_model_without_launching
         assert!(source.contains(text), "{text}");
     }
     let create = |agent: &str, model: &str| {
-        server.browse(
+        server.browse_in(
+            "fr-FR",
             "POST",
             url,
             &cookie,
@@ -3166,7 +3252,7 @@ fn browser_creates_session_with_its_configured_agent_and_model_without_launching
         created.headers["location"]
     );
     assert_eq!(create("reviewer", "local").status, 409);
-    let history = server.browse("GET", &created.headers["location"], &cookie, &[]);
+    let history = server.browse_in("fr-FR", "GET", &created.headers["location"], &cookie, &[]);
     let first = history
         .body
         .as_str()

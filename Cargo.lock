@@ -2298,6 +2298,7 @@ dependencies = [
  "tempfile",
  "tenon-core",
  "tenon-effects",
+ "tenon-i18n",
  "tenon-kernel",
  "tenon-mcp",
  "tenon-plugin",
@@ -2348,6 +2349,10 @@ dependencies = [
  "tenon-protocol",
  "thiserror",
 ]
+
+[[package]]
+name = "tenon-i18n"
+version = "1.0.0"
 
 [[package]]
 name = "tenon-inference"
@@ -2514,6 +2519,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tenon-core",
+ "tenon-i18n",
  "tenon-kernel",
  "tenon-protocol",
  "wasm-bindgen",

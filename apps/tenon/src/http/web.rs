@@ -16,6 +16,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use tenon_core::{Counter, RunId, SessionId};
+use tenon_i18n::Locale;
 use tenon_runtime::chat::{self, ChatError};
 use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
@@ -95,6 +96,7 @@ pub(super) fn routes() -> Router<Api> {
         .route("/workflows/{name}/export", get(export))
 }
 struct Page<'a> {
+    locale: Locale,
     title: &'a str,
     area: &'static str,
     csrf: &'a str,
@@ -104,6 +106,7 @@ struct Page<'a> {
 }
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
+    pub(super) locale: Locale,
     history: Vec<tenon_store::atelier::AtelierSession>,
     workspace: String,
     current: String,
@@ -113,6 +116,7 @@ pub(super) async fn load_navigation(api: &Api, req: &mut Request) -> Result<()> 
     if req.extensions().get::<Session>().is_none() {
         return Ok(());
     }
+    let locale = request_locale(req.headers());
     let selected = req
         .uri()
         .path()
@@ -131,8 +135,10 @@ pub(super) async fn load_navigation(api: &Api, req: &mut Request) -> Result<()> 
                 None
             };
             Ok(Navigation {
+                locale,
                 history,
-                workspace: workspace.unwrap_or_else(|| "Espaces de travail".into()),
+                workspace: workspace
+                    .unwrap_or_else(|| locale.text("Workspaces", "Espaces de travail").into()),
                 current: selected.map_or_else(String::new, |v| v.as_str().to_owned()),
             })
         })
@@ -145,6 +151,7 @@ pub(super) async fn load_navigation(api: &Api, req: &mut Request) -> Result<()> 
 
 fn page<'a>(title: &'a str, area: &'static str, session: &'a Session) -> Page<'a> {
     Page {
+        locale: session.navigation.locale,
         title,
         area,
         csrf: &session.csrf,
@@ -184,11 +191,21 @@ struct Login<'a> {
     nonce: String,
     error: &'a str,
 }
-fn login_page(api: &Api, headers: &HeaderMap, error: &str, status: StatusCode) -> Result<Response> {
+pub(super) fn request_locale(headers: &HeaderMap) -> Locale {
+    Locale::negotiate(
+        headers
+            .get_all(header::ACCEPT_LANGUAGE)
+            .iter()
+            .filter_map(|h| h.to_str().ok()),
+    )
+}
+fn login_page(api: &Api, headers: &HeaderMap, status: StatusCode) -> Result<Response> {
+    let locale = request_locale(headers);
     let (cookie, nonce) = api.login_form(headers)?;
     let mut response = html(&Login {
         page: Page {
-            title: "Connexion",
+            locale,
+            title: locale.text("Sign in", "Connexion"),
             area: "login",
             csrf: "",
             css: css_path(),
@@ -196,14 +213,21 @@ fn login_page(api: &Api, headers: &HeaderMap, error: &str, status: StatusCode) -
             nav: Default::default(),
         },
         nonce,
-        error,
+        error: if status.is_success() {
+            ""
+        } else {
+            locale.text(
+                "Sign-in failed. Enter a new one-time code.",
+                "Connexion refusée. Saisissez un nouveau code à usage unique.",
+            )
+        },
     })?;
     response.headers_mut().append(header::SET_COOKIE, cookie);
     *response.status_mut() = status;
     Ok(response)
 }
 async fn sign_in(State(api): State<Api>, headers: HeaderMap) -> Result<Response> {
-    login_page(&api, &headers, "", StatusCode::OK)
+    login_page(&api, &headers, StatusCode::OK)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,12 +240,9 @@ async fn exchange(State(api): State<Api>, request: Request) -> Result<Response> 
     let headers = request.headers().clone();
     let data: Credentials = form(request, 4096).await?;
     match api.login(&headers, &data.csrf, &data.token).await {
-        Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => login_page(
-            &api,
-            &headers,
-            "Connexion refusée. Saisissez un nouveau code à usage unique.",
-            e.0,
-        ),
+        Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => {
+            login_page(&api, &headers, e.0)
+        }
         other => other,
     }
 }
@@ -718,7 +739,10 @@ async fn workflow_index(
         page: page("Workflows", "workflows", &session),
         items,
         next,
-        empty: "No workflow definitions have been imported.",
+        empty: session.navigation.locale.text(
+            "No workflow definitions have been imported.",
+            "Aucune définition de workflow importée.",
+        ),
     })
 }
 #[derive(Template)]
@@ -746,9 +770,17 @@ struct Changes {
 fn editor_page(session: &Session, changes: &Changes, error: &str) -> Result<Response> {
     let new = changes.revision.is_empty();
     let title = if new {
-        "Import workflow".to_string()
+        session
+            .navigation
+            .locale
+            .text("Import workflow", "Importer un workflow")
+            .to_owned()
     } else {
-        format!("Edit {}", changes.name)
+        format!(
+            "{} {}",
+            session.navigation.locale.text("Edit", "Modifier"),
+            changes.name
+        )
     };
     let action = if new {
         "/workflows/-/import".into()
@@ -851,9 +883,15 @@ async fn upload(
         .unwrap_or_default()
         .to_owned();
     let error = if parsed.is_err() {
-        "Invalid JSON. Correct the definition before importing."
+        session.navigation.locale.text(
+            "Invalid JSON. Correct the definition before importing.",
+            "JSON invalide. Corrigez la définition avant de l’importer.",
+        )
     } else if name.is_empty() {
-        "Supply a workflow id in the definition and a matching name."
+        session.navigation.locale.text(
+            "Supply a workflow id in the definition and a matching name.",
+            "Indiquez un identifiant de workflow dans la définition et le nom correspondant.",
+        )
     } else {
         ""
     };
@@ -931,16 +969,17 @@ async fn save(
     match result {
         Ok(_) => Ok(Redirect::to(&format!("/workflows/{}", changes.name)).into_response()),
         Err(e) => {
-            let message=match &e {
-                DefinitionError::Graph(_) | DefinitionError::Schema(_) | DefinitionError::NameMismatch=>Some(e.to_string()),
-                DefinitionError::Precondition if changes.revision.is_empty()=>Some("A workflow with this name already exists. Open its editor to replace the definition.".into()),
-                DefinitionError::Precondition=>Some("A newer revision exists. Copy your edits before loading the current revision.".into()),
-                DefinitionError::Json(error)=>Some(format!("Invalid JSON at line {}, column {}. Check the syntax and remove duplicate keys.",error.line(),error.column())),
-                _=>None,
+            let locale = session.navigation.locale;
+            let message = match &e {
+                DefinitionError::Graph(_) | DefinitionError::Schema(_) => e.to_string(),
+                DefinitionError::NameMismatch => locale.text("The name must match the workflow id.", "Le nom doit correspondre à l’identifiant du workflow.").into(),
+                DefinitionError::Precondition if changes.revision.is_empty() => locale.text("A workflow with this name already exists. Open its editor to replace the definition.", "Un workflow porte déjà ce nom. Ouvrez son éditeur pour remplacer la définition.").into(),
+                DefinitionError::Precondition => locale.text("A newer revision exists. Copy your edits before loading the current revision.", "Une révision plus récente existe. Copiez vos modifications avant de la charger.").into(),
+                DefinitionError::Json(error) => format!("{} {}, {} {}. {}", locale.text("Invalid JSON at line", "JSON invalide à la ligne"), error.line(), locale.text("column", "colonne"), error.column(), locale.text("Check the syntax and remove duplicate keys.", "Vérifiez la syntaxe et supprimez les clés en double.")),
+                _ => locale.text("Could not save the workflow.", "Impossible d’enregistrer le workflow.").into(),
             };
             let error = workflows::failure(e);
-            let mut response =
-                editor_page(&session, &changes, message.as_deref().unwrap_or(error.2))?;
+            let mut response = editor_page(&session, &changes, &message)?;
             *response.status_mut() = error.0;
             Ok(response)
         }

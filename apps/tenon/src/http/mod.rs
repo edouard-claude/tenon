@@ -194,6 +194,10 @@ impl Api {
 async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
     let api_path = req.uri().path().starts_with("/v1/");
     let asset = web::asset_path(req.uri().path());
+    let path = req.uri().path();
+    let localized_projection = path.starts_with("/runs/")
+        && (path.ends_with("/recent-activity") || path.contains("/review-diff/"));
+    let locale = web::request_locale(req.headers());
     let mut response = match api.authenticate(&mut req).await {
         Err(error) => error.into_response(),
         Ok(Some(redirect)) => redirect,
@@ -235,6 +239,25 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
         if let Some(allow) = allow {
             response.headers_mut().insert(header::ALLOW, allow);
         }
+    }
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| {
+            v.to_str().is_ok_and(|mime| {
+                mime.starts_with("text/html")
+                    || (localized_projection
+                        && mime.starts_with("application/json")
+                        && response.status().is_success())
+            })
+        })
+    {
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_LANGUAGE,
+            HeaderValue::from_static(locale.tag()),
+        );
+        headers.append(header::VARY, HeaderValue::from_static("Accept-Language"));
     }
     let immutable = asset && response.status().is_success();
     let headers = response.headers_mut();
