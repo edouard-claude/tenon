@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block content %}
+<p><a href="/runs/{{ run }}">Run inspector</a></p>
+<h2>Latest report</h2><pre>{{ report }}</pre>
+<h2>Criterion evidence by digest</h2><pre>{{ proofs }}</pre>
+{% endblock %}

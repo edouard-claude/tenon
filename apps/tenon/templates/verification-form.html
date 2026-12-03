@@ -1,0 +1,22 @@
+<form class="card" action="/runs/{{ id }}/verification/decision" method="post">
+<h2>{% if check.correction %}Correct candidate{% else %}Approve verification{% endif %}</h2>
+<p>Node <code>{{ check.node }}</code> · correction {{ check.cycle }} of {{ check.max_corrections }}</p>
+<dl><dt>Contract revision</dt><dd><code>{{ check.contract }}</code></dd>
+<dt>Verifier</dt><dd>{{ check.verifier_name }} <code>{{ check.verifier }}</code></dd>
+<dt>Candidate digest</dt><dd><code>{{ check.candidate_ref }}</code></dd>
+<dt>{% if check.correction %}Previous verification seal{% else %}Verification seal{% endif %}</dt><dd><code>{{ check.seal }}</code></dd>
+{% if !check.correction %}<dt>Approval expires</dt><dd>{{ check.expires_at }}</dd>{% endif %}</dl>
+<details><summary>Contract criteria</summary><ul>{% for criterion in check.criteria %}<li><code>{{ criterion.id }}</code> · {{ criterion.description }}{% if criterion.mandatory %} (required){% endif %}</li>{% endfor %}</ul></details>
+<input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
+<input type="hidden" name="expected_seq" value="{{ sequence }}"><input type="hidden" name="node" value="{{ check.node }}">
+<input type="hidden" name="ordinal" value="{{ check.ordinal }}"><input type="hidden" name="checkpoint" value="{{ check.checkpoint }}">
+{% if check.correction %}
+<p>Outstanding criteria</p><ul>{% for criterion in check.outstanding %}<li><code>{{ criterion }}</code></li>{% endfor %}</ul>
+<label for="candidate">Corrected candidate (JSON)</label><textarea id="candidate" name="candidate" rows="9" required spellcheck="false">{{ check.candidate }}</textarea>
+<p>A corrected candidate requires a new verification approval.</p>
+<button name="action" value="correct">Prepare corrected candidate</button>
+{% else %}
+<h3>Candidate</h3><pre>{{ check.candidate }}</pre>
+<button name="action" value="verify">Run pinned verifier</button>
+{% endif %}
+</form>

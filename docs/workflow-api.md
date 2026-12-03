@@ -110,3 +110,5 @@ The browser console can create, edit, pause and enable schedules, and displays
 their recorded fires. The server executes enabled schedules under its queue
 and active-run limits. `GET /v1/audit` pages through journal metadata and
 `GET /v1/doctor` verifies projections and reports configured feature readiness.
+
+Open a contract-backed run in the authenticated web inspector to review its verifier, criteria, candidate and seal. **Run pinned verifier** authorizes that exact checkpoint and evaluates the candidate using the registered read-only verifier. **Latest verification report and evidence** shows criterion verdicts and the immutable evidence hashes. A requested correction accepts a strict JSON candidate and prepares a new seal. Review and approve the new checkpoint to run the verifier again. A stale generation, node ordinal, checkpoint or displayed journal sequence returns HTTP 409. An expired seal or revoked authority prevents verification. The server remains the sole owner of the home throughout.

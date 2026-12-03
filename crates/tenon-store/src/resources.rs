@@ -27,6 +27,13 @@ fn name_valid(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 impl Store {
+    pub fn has_verification_report(&self, run: &tenon_core::RunId) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='verification')",
+            [run.as_str()],
+            |r| r.get(0),
+        )?)
+    }
     pub fn named_contract(&self, id: &str) -> Result<Value, ResourceError> {
         let rev: String = self
             .connection

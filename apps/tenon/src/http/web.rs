@@ -26,6 +26,7 @@ mod integrations;
 mod live;
 pub(super) mod schedules;
 mod settings;
+mod verification;
 use live::LiveRun;
 
 type Result<T> = std::result::Result<T, ApiError>;
@@ -53,6 +54,7 @@ pub(super) fn routes() -> Router<Api> {
         .merge(audit::routes())
         .merge(contracts::routes())
         .merge(settings::routes())
+        .merge(verification::routes())
         .merge(schedules::routes())
         .merge(integrations::routes())
         .route("/", get(|| async { Redirect::to("/sessions") }))
@@ -358,7 +360,8 @@ struct Inspector<'a> {
     state: String,
     generation: u64,
     sequence: u64,
-    gates: Vec<tenon_runtime::workflow::PendingGate>,
+    reviews: tenon_runtime::workflow::PendingReviews,
+    has_report: bool,
     workflow_revision: String,
     events: Vec<EventRow>,
     next: String,
@@ -386,7 +389,8 @@ async fn lookup(
         state: String::new(),
         generation: 0,
         sequence: 0,
-        gates: vec![],
+        reviews: Default::default(),
+        has_report: false,
         workflow_revision: String::new(),
         events: vec![],
         next: String::new(),
@@ -401,8 +405,8 @@ async fn inspect(
     let run: RunId = id.parse().map_err(|_| invalid())?;
     let cursor =
         Counter::try_from(query.after.unwrap_or_else(|| "0".into())).map_err(|_| invalid())?;
-    let (projection, state, events, next, stream, gates, workflow_revision) = api
-        .query(move |store| {
+    let (projection, state, events, next, stream, reviews, has_report, workflow_revision) = api
+        .operator(Some(Extension(session.clone())), move |store| {
             let projection = store.run_projection(&run).map_err(|_| unavailable())?;
             let state = projection.state.ok_or_else(not_found)?;
             let mut cursor = cursor;
@@ -451,11 +455,15 @@ async fn inspect(
             } else {
                 None
             };
-            let gates = if matches!(state.as_str(), "running" | "awaiting_approval") {
-                tenon_runtime::workflow::pending_gates(store, &run).map_err(|_| unavailable())?
+            let reviews = if projection.attempt_active
+                && !projection.cancel_requested
+                && matches!(state.as_str(), "running" | "awaiting_approval")
+            {
+                tenon_runtime::workflow::pending_reviews(store, &run).map_err(|_| unavailable())?
             } else {
-                Vec::new()
+                Default::default()
             };
+
             let admission = store
                 .events_after(&run, Counter::default(), 1)
                 .map_err(|_| unavailable())?
@@ -465,13 +473,18 @@ async fn inspect(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
+            let has_report = !workflow_revision.is_empty()
+                && store
+                    .has_verification_report(&run)
+                    .map_err(|_| unavailable())?;
             Ok((
                 projection,
                 state,
                 rows,
                 next,
                 stream,
-                gates,
+                reviews,
+                has_report,
                 workflow_revision,
             ))
         })
@@ -484,7 +497,8 @@ async fn inspect(
         state,
         generation: projection.generation.get(),
         sequence: projection.last_seq.get(),
-        gates,
+        reviews,
+        has_report,
         workflow_revision,
         events,
         next,

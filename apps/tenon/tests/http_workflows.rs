@@ -2453,3 +2453,193 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
     );
     assert!(!missing.exists());
 }
+
+#[test]
+fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
+    use tenon_store::{Store, definitions::WorkflowDefinition};
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Store::open(home.path()).unwrap();
+    let ws = db.register_workspace(root.path(), "verification").unwrap();
+    let contract = tenon_runtime::contracts::publish(
+        &mut db,
+        include_bytes!("../../../examples/contracts/output.contract.json"),
+        include_bytes!("../../../examples/contracts/output.rules.json"),
+    )
+    .unwrap();
+    let graph = json!({"version":1,"id":"check","max_parallel":1,"contract_revision":contract["contract_revision"],"nodes":[{"id":"validate","kind":"verify","target":"json_schema","inputs":{"candidate":{"input_pointer":""}}}],"edges":[]});
+    let graph = WorkflowDefinition::parse(&serde_json::to_vec(&graph).unwrap()).unwrap();
+    db.publish_workflow(&graph, None).unwrap();
+    drop(db);
+    let server = Server::start_with(home);
+    let cookie = server.browser_session();
+    let post = |path, key, body: Value| {
+        server.raw(
+            "POST",
+            path,
+            &server.addr.to_string(),
+            &[
+                ("Authorization", CREDENTIAL),
+                ("Idempotency-Key", key),
+                ("Content-Type", "application/json"),
+            ],
+            &serde_json::to_vec(&body).unwrap(),
+        )
+    };
+    let session = post("/v1/sessions", KEY_A, json!({"workspace_id":ws.id}));
+    assert_eq!(session.status, 201);
+    let start = post(
+        "/v1/workflows/check/run",
+        KEY_B,
+        json!({"session_id":session.body["id"],"revision":graph.revision(),"inputs":{}}),
+    );
+    assert_eq!(start.status, 202, "{}", start.body);
+    let id = start.body["id"].as_str().unwrap();
+    let path = format!("/runs/{id}");
+    let url = format!("{path}/verification/decision");
+    let proofs = format!("{path}/verification/evidence");
+    let state = || server.get(&format!("/v1/runs/{id}")).body["state"].clone();
+    let wait = |expected: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            let current = state();
+            if current == expected {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{current}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let form = || {
+        wait("awaiting_approval");
+        let mut p = server.browse("GET", &path, &cookie, &[]);
+        assert_eq!(p.status, 200, "{}", p.body);
+        let html = p
+            .body
+            .as_str()
+            .unwrap()
+            .split_once(&format!("action=\"{url}\""))
+            .unwrap()
+            .1
+            .split_once("</form>")
+            .unwrap()
+            .0
+            .to_owned();
+        p.body = Value::String(html);
+        p
+    };
+    let submit =
+        |page: &Reply, action: &str, change: Option<(&str, &str)>, candidate: Option<&str>| {
+            let mut values = [
+                "csrf",
+                "generation",
+                "expected_seq",
+                "node",
+                "ordinal",
+                "checkpoint",
+            ]
+            .map(|k| (k, hidden(page, k)))
+            .to_vec();
+            if let Some((k, v)) = change {
+                values.iter_mut().find(|(field, _)| *field == k).unwrap().1 = v;
+            }
+            values.push(("action", action));
+            if let Some(text) = candidate {
+                values.push(("candidate", text));
+            }
+            server.browse("POST", &url, &cookie, &values)
+        };
+    let original = form();
+    assert!(
+        original
+            .body
+            .as_str()
+            .unwrap()
+            .contains("Run pinned verifier")
+    );
+    assert_eq!(server.browse("GET", &proofs, &cookie, &[]).status, 404);
+    assert_eq!(
+        submit(&original, "verify", Some(("csrf", "wrong")), None).status,
+        403
+    );
+    for (k, v) in [
+        ("generation", "0"),
+        ("ordinal", "0"),
+        ("expected_seq", "0"),
+        (
+            "checkpoint",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+    ] {
+        assert_eq!(submit(&original, "verify", Some((k, v)), None).status, 409);
+    }
+    assert_eq!(submit(&original, "correct", None, Some("{}")).status, 409);
+    assert_eq!(submit(&original, "verify", None, None).status, 303);
+    let correction = form();
+    assert!(
+        correction
+            .body
+            .as_str()
+            .unwrap()
+            .contains("Prepare corrected candidate")
+    );
+    assert!(
+        correction
+            .body
+            .as_str()
+            .unwrap()
+            .contains("expected_output")
+    );
+    let failed = server.browse("GET", &proofs, &cookie, &[]);
+    assert_eq!(failed.status, 200);
+    assert!(
+        failed.body.as_str().unwrap().contains("expected_sha256")
+            && failed.body.as_str().unwrap().contains("fail")
+    );
+    assert_eq!(submit(&original, "verify", None, None).status, 409);
+    assert_eq!(
+        submit(
+            &correction,
+            "correct",
+            None,
+            Some(r#"{"answer":1,"answer":2}"#)
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        submit(
+            &correction,
+            "correct",
+            None,
+            Some(r#"{"answer":"<script>candidate</script>"}"#)
+        )
+        .status,
+        303
+    );
+    let review = form();
+    assert_eq!(
+        server.browse("GET", &proofs, &cookie, &[]).body,
+        failed.body
+    );
+    assert_ne!(
+        hidden(&review, "checkpoint"),
+        hidden(&original, "checkpoint")
+    );
+    assert!(
+        review.body.as_str().unwrap().contains("candidate")
+            && !review
+                .body
+                .as_str()
+                .unwrap()
+                .contains("<script>candidate</script>")
+    );
+    assert_eq!(submit(&correction, "verify", None, None).status, 409);
+    assert_eq!(submit(&review, "verify", None, None).status, 303);
+    wait("succeeded");
+    let final_report = server.browse("GET", &proofs, &cookie, &[]);
+    assert_eq!(final_report.status, 200);
+    assert!(final_report.body.as_str().unwrap().contains("pass"));
+    assert_eq!(submit(&review, "verify", None, None).status, 409);
+    assert_eq!(server.browse("GET", &proofs, "", &[]).status, 303);
+}

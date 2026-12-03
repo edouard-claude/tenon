@@ -3,12 +3,14 @@
 {% if !id.is_empty() %}<dl class="summary"><div><dt>State</dt><dd id="summary-state">{{ state }}</dd></div><div><dt>Generation</dt><dd id="summary-generation">{{ generation }}</dd></div><div><dt>Last sequence</dt><dd id="summary-seq">{{ sequence }}</dd></div></dl>
 {% match stream %}{% when Some with (live) %}{% include "live.html" %}{% when None %}{% endmatch %}
 {% if !workflow_revision.is_empty() %}<p><a href="/v1/runs/{{ id }}/inspect?workflow_revision={{ workflow_revision }}">Inspect pinned workflow definition</a> <code>{{ workflow_revision }}</code></p>{% endif %}
-{% for gate in gates %}<form class="card" action="/runs/{{ id }}/workflow-decision" method="post">
+{% for gate in reviews.gates %}<form class="card" action="/runs/{{ id }}/workflow-decision" method="post">
 <h2>Workflow gate</h2><p>{{ gate.prompt }}</p><code>{{ gate.node }}</code>
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="node" value="{{ gate.node }}">
 <input type="hidden" name="ordinal" value="{{ gate.ordinal }}"><input type="hidden" name="generation" value="{{ generation }}">
 <button name="granted" value="true">Approve gate</button><button name="granted" value="false">Deny gate</button></form>{% endfor %}
 {% if !id.is_empty() %}<p><a href="/v1/runs/{{ id }}/metrics">Run metrics (JSON)</a></p>{% endif %}
+{% if has_report %}<p><a href="/runs/{{ id }}/verification/evidence">Latest verification report and evidence</a></p>{% endif %}
+{% if let Some(check) = reviews.verification %}{% include "verification-form.html" %}{% endif %}
 <h2>Journal</h2>{% if events.is_empty() %}<p>No events on this page.</p>{% endif %}
 {% for event in events %}<details class="event"><summary><code>#{{ event.sequence }}</code> {{ event.kind }} <time>{{ event.at }}</time></summary><pre>{{ event.data }}</pre>{% for (field, digest) in event.artifacts %}<p><a href="/v1/runs/{{ id }}/events/{{ event.sequence }}/artifacts/{{ digest }}">Download {{ field }}</a> <code>{{ digest }}</code></p>{% endfor %}</details>{% endfor %}
 <div id="live-events"></div>

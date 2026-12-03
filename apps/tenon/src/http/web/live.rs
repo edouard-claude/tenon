@@ -101,7 +101,7 @@ struct ActionError<'a> {
     message: &'a str,
     back: &'a str,
 }
-fn present(error: ApiError, session: &Session, back: &str) -> Result<Response> {
+pub(super) fn present(error: ApiError, session: &Session, back: &str) -> Result<Response> {
     let mut response = html(&ActionError {
         page: page("Action unavailable", "sessions", &session.csrf),
         message: error.2,

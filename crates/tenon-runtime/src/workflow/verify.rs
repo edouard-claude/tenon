@@ -29,6 +29,52 @@ pub struct Check<'a> {
     pub ordinal: u8,
     pub checkpoint: &'a str,
 }
+pub struct PendingVerification {
+    pub verifier_name: String,
+    pub criteria: Vec<tenon_protocol::contract::Criterion>,
+    pub max_corrections: u8,
+    pub node: String,
+    pub ordinal: u8,
+    pub checkpoint: String,
+    pub correction: bool,
+    pub cycle: u8,
+    pub contract: String,
+    pub verifier: String,
+    pub expires_at: String,
+    pub seal: String,
+    pub candidate_ref: String,
+    pub candidate: Value,
+    pub outstanding: Vec<String>,
+}
+pub(super) fn pending(
+    store: &Store,
+    node: &str,
+    ordinal: u8,
+    checkpoint: &str,
+    contract: &str,
+) -> Result<PendingVerification, Error> {
+    let req = read(store, checkpoint)?;
+    let pinned = contracts::load(store, contract)?.contract;
+    let seal = SealedEffect::verify_json(&store.read_artifact(&req.seal)?, &req.seal, MAX_SEAL)?;
+    let candidate = get(store, &req.candidate_ref)?;
+    Ok(PendingVerification {
+        verifier_name: pinned.verifier,
+        criteria: pinned.criteria,
+        max_corrections: pinned.max_corrections,
+        node: node.into(),
+        ordinal,
+        checkpoint: checkpoint.into(),
+        correction: req.stage == Stage::Correction,
+        cycle: req.cycle,
+        contract: contract.into(),
+        verifier: seal.effect().adapter_revision.clone(),
+        expires_at: seal.effect().expires_at.clone(),
+        seal: req.seal,
+        candidate_ref: req.candidate_ref,
+        candidate,
+        outstanding: req.outstanding,
+    })
+}
 fn read(store: &Store, digest: &str) -> Result<Request, Error> {
     Ok(serde_json::from_value(get(store, digest)?)?)
 }

@@ -414,35 +414,59 @@ pub struct PendingGate {
     pub ordinal: u8,
 }
 
+#[derive(Default)]
+pub struct PendingReviews {
+    pub gates: Vec<PendingGate>,
+    pub verification: Option<verify::PendingVerification>,
+}
+
 pub fn pending_gates(store: &Store, run: &RunId) -> Result<Vec<PendingGate>, Error> {
+    Ok(pending_reviews(store, run)?.gates)
+}
+
+pub fn pending_reviews(store: &Store, run: &RunId) -> Result<PendingReviews, Error> {
     let first = store
         .events_after(run, Counter::default(), 1)?
         .pop()
         .ok_or(Error::Stale)?;
+    let mut reviews = PendingReviews::default();
     if first.data["pinned_revisions"]["workflow"].is_null() {
-        return Ok(Vec::new());
+        return Ok(reviews);
     }
     let launch = scope(store, run, &first)?;
     if launch.principal != store.owner_id()? {
         return Err(Error::Denied);
     }
-    let graph = definition(store, &launch)?;
+    let def = definition(store, &launch)?;
+    let workflow = def.workflow();
     let nodes = history(store, run, &launch.revision)?;
-    Ok(graph
-        .workflow()
-        .nodes
-        .iter()
-        .filter_map(|node| {
-            let progress = nodes.get(&node.id)?;
-            (matches!(node.kind, NodeKind::Gate) && progress.phase == NodePhase::WaitingGate).then(
-                || PendingGate {
-                    node: node.id.clone(),
-                    prompt: node.target.clone(),
-                    ordinal: progress.ordinal,
-                },
-            )
-        })
-        .collect())
+    for node in &workflow.nodes {
+        let Some(progress) = nodes
+            .get(&node.id)
+            .filter(|p| p.phase == NodePhase::WaitingGate)
+        else {
+            continue;
+        };
+        match node.kind {
+            NodeKind::Gate => reviews.gates.push(PendingGate {
+                node: node.id.clone(),
+                prompt: node.target.clone(),
+                ordinal: progress.ordinal,
+            }),
+            NodeKind::Verify => {
+                let checkpoint = progress.verification_ref.as_deref().ok_or(Error::Stale)?;
+                reviews.verification = Some(verify::pending(
+                    store,
+                    &node.id,
+                    progress.ordinal,
+                    checkpoint,
+                    workflow.contract_revision.as_deref().ok_or(Error::Stale)?,
+                )?);
+            }
+            _ => {}
+        }
+    }
+    Ok(reviews)
 }
 
 pub struct GateDecision<'a> {
