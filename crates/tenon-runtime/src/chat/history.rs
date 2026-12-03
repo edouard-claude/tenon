@@ -62,7 +62,7 @@ fn transcript_refs(
         Vec::new()
     };
     let refs = store.chat_turn_refs(session, (MAX_HISTORY_TURNS - turns.len() + 1) as u16)?;
-    if refs.is_empty() && fork.is_none() {
+    if refs.is_empty() && fork.is_none() && !store.managed_session_exists(session)? {
         return Err(ChatError::Input("unknown chat session"));
     }
     if turns.len() + refs.len() > MAX_HISTORY_TURNS {
