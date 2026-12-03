@@ -106,15 +106,19 @@ fn recover_attempt(
         let effect = seal.effect();
         if effect.run_id != *run
             || effect.generation != projection.generation
-            || !matches!(effect.operation, tenon_effects::Operation::Write { .. })
-            || effect.adapter_id != "workspace_write"
+            || !(matches!(effect.operation, tenon_effects::Operation::Write { .. })
+                && effect.adapter_id == "workspace_write"
+                || matches!(
+                    effect.operation,
+                    tenon_effects::Operation::Mcp { .. } | tenon_effects::Operation::Plugin { .. }
+                ) && crate::plugin_effects::native_tool_context(db, &seal)?.is_some())
         {
             return Err(Error::Invalid);
         }
         if effect.expires_at.as_str() <= at {
             let from = match phase.as_str() {
-                "native_write_review" => Some("awaiting_approval"),
-                "native_write_granted" => Some("authorized"),
+                "native_write_review" | "native_tool_review" => Some("awaiting_approval"),
+                "native_write_granted" | "native_tool_granted" => Some("authorized"),
                 _ => None,
             };
             if let Some(from) = from {
@@ -197,7 +201,12 @@ fn recover_attempt(
                     .digest
             );
         }
-        if mcp.as_deref() == Some(&seal) {
+        if mcp.as_deref() == Some(&seal)
+            || matches!(
+                reason.as_str(),
+                "native_tool_intent" | "native_tool_dispatch"
+            )
+        {
             let item = crate::artifact::lookup(db, &seal)?.ok_or(Error::ArtifactNotFound)?;
             let effect = tenon_effects::SealedEffect::verify_json(
                 &blobs.read(&item)?,
@@ -208,7 +217,8 @@ fn recover_attempt(
             if &effect.effect().run_id != run || effect.effect().effect_id.as_str() != id {
                 return Err(Error::Invalid);
             }
-            let receipt = crate::mcp::receipt(&effect, to, None, at);
+            let mut receipt = crate::mcp::receipt(&effect, to, None, at);
+            crate::plugin_effects::link_native_receipt(db, blobs, &effect, &mut receipt)?;
             let artifact =
                 crate::artifact::put(db, blobs, "application/json", &serde_jcs::to_vec(&receipt)?)?;
             data["receipt_ref"] = json!(artifact.digest);

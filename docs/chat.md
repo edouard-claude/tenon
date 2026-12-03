@@ -153,6 +153,34 @@ within the original limits. Restart preserves a pending review or grant. A
 durable result can resume inference without another write. Losing the
 runtime after dispatch and before its receipt requires reconciliation.
 
+For an installed tool, explicitly select its alias and invocation capability
+in the agent profile. For example, a tool-enabled model can use
+`tools = ["plugin_echo__echo", "mcp_peer__tenon_run_status"]` with
+`capabilities = ["inference_request", "plugin_invoke", "mcp_invoke"]`.
+The first alias selects the active echo component and its echo operation.
+The second selects `tenon.run.status` from the registered peer's most recent
+operator-published catalog. Run `tenon mcp connections discover peer` to
+publish the catalog before starting the agent. Profile resolution reads the
+local catalog. Each MCP call uses its registered endpoint or stdio executable.
+
+Aliases use `plugin_<plugin>__<operation>` or `mcp_<connection>__<tool>`.
+The double underscore separates the adapter name from its operation.
+In MCP aliases, periods in the upstream name become underscores. Ambiguous
+aliases fail admission. Aliases must fit the profile's 64-character lowercase
+identifier grammar. The complete selection is bounded to 32 tools and 128 KiB
+of descriptors. Native profiles support object input schemas up to 32 KiB,
+capability-free plugin tool operations, and up to 64 KiB of arguments per call.
+
+The first inference turn freezes the tool selection, component or connection
+revision, activation or catalog revision and schema. A proposed installed call
+pauses the same run for review. One grant covers those exact arguments in that
+workspace and generation. A changed catalog, reactivated plugin or changed
+configuration prevents dispatch. The worker passes a successful receipt and
+the untrusted result into the next model turn within its remaining budget.
+A lost dispatch receipt quarantines the run. Each proposal takes a separate
+round. Select a local model when remote services should not receive the chosen
+tool's schema or result.
+
 Attach to an existing run with `tenon tui --run RUN_ID` or use `/inspect RUN_ID` inside the terminal. `/inspect` refreshes the selected run and displays its admission timestamp and pinned revisions. `/history` shows each visible chat turn’s run ID and the last journal sequence included in its transcript. Use `/fork SEQ` to branch the selected run at that sequence.
 
 Before granting or denying an effect, run `/approval` to display its input, limits and exact seal. Supply that seal to `/grant` or `/deny`. The service checks the displayed approval and sequence again before accepting the decision.

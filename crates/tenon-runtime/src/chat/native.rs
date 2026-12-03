@@ -5,24 +5,34 @@ use std::{collections::BTreeSet, path::PathBuf};
 use tenon_inference::{Completion, Message, Tool, ToolCall};
 use tenon_workspace::{Outcome as FileOutcome, Workspace};
 
+pub(crate) mod installed;
 pub(crate) mod write;
 const WRITE: &str = "workspace_write";
 const READ: &str = "workspace_read";
 const MAX_FILE: u32 = 16 << 10;
 
-pub(super) fn tools(agent: &Agent, model: &Model, registered: bool) -> Result<Vec<Tool>> {
+pub(super) fn tools(
+    store: &mut Store,
+    agent: &Agent,
+    model: &Model,
+    registered: bool,
+) -> Result<(Vec<Tool>, installed::Bindings)> {
     if agent.tools.is_empty() {
-        return Ok(vec![]);
+        return Ok((vec![], installed::Bindings::new()));
+    }
+    if agent.tools.len() > 32 {
+        return Err(ChatError::Input("native profile exceeds 32 tools"));
     }
     if !registered
         || !model.tools
-        || agent.tools.iter().any(|name| {
-            !matches!(name.as_str(), READ | WRITE) || !agent.capabilities.contains(name)
-        })
+        || agent
+            .tools
+            .iter()
+            .any(|name| matches!(name.as_str(), READ | WRITE) && !agent.capabilities.contains(name))
         || !agent.capabilities.contains("inference_request")
     {
         return Err(ChatError::Denied(
-            "native file tools require a registered workspace, tool-enabled model and explicit matching capabilities",
+            "native tools require a registered workspace, tool-enabled model and explicit capabilities",
         ));
     }
     let mut available = Vec::new();
@@ -41,7 +51,16 @@ pub(super) fn tools(agent: &Agent, model: &Model, registered: bool) -> Result<Ve
         parameters:json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":512},"content":{"type":"string","maxLength":MAX_FILE},"expected_digest":{"oneOf":[{"type":"null"},{"type":"string","pattern":"^[a-f0-9]{64}$"}]}},"required":["path","content","expected_digest"],"additionalProperties":false}),
     });
     }
-    Ok(available)
+    let mut installed = installed::Bindings::new();
+    for alias in &agent.tools {
+        if matches!(alias.as_str(), READ | WRITE) {
+            continue;
+        }
+        let (binding, tool) = installed::resolve(store, agent, alias)?;
+        installed.insert(alias.clone(), binding);
+        available.push(tool);
+    }
+    Ok((available, installed))
 }
 pub(super) fn descriptor_cost(tools: &[Tool], encoded: &[u8]) -> u32 {
     if tools.is_empty() {
@@ -60,6 +79,8 @@ pub(super) struct Native {
     effects: u32,
     tokens: u32,
     calls: BTreeSet<String>,
+    #[serde(default)]
+    installed: installed::Bindings,
 }
 impl Native {
     pub(super) fn new(
@@ -68,6 +89,7 @@ impl Native {
         rounds: u32,
         tokens: u32,
         max_effects: Option<u32>,
+        installed: installed::Bindings,
     ) -> Self {
         Self {
             base: base.clone(),
@@ -77,6 +99,7 @@ impl Native {
             effects: max_effects.unwrap_or(64).min(128) - 1,
             tokens,
             calls: BTreeSet::new(),
+            installed,
         }
     }
     fn authorized(&self, store: &Store, deadline: Instant) -> bool {
@@ -288,6 +311,16 @@ impl Prepared {
         }
         native.tokens -= self.reservation;
         self.request.messages.push(assistant);
+        if result
+            .calls
+            .iter()
+            .any(|c| native.installed.contains_key(&c.name))
+        {
+            if result.calls.len() != 1 {
+                return audit.stop(store, "invalid_installed_tool_batch");
+            }
+            return self.propose_installed(store, &result.calls[0], &receipt.digest);
+        }
         if result.calls.iter().any(|call| call.name == WRITE) {
             if result.calls.len() != 1 {
                 return audit.stop(store, "invalid_write_batch");

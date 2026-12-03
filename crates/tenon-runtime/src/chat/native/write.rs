@@ -27,13 +27,108 @@ pub(crate) fn read_seal(store: &Store, digest_ref: &str) -> Result<SealedEffect>
     Ok(seal)
 }
 
+pub(crate) fn read_review(store: &Store, digest_ref: &str) -> Result<SealedEffect> {
+    if let Ok(seal) = read_seal(store, digest_ref) {
+        return Ok(seal);
+    }
+    let seal = SealedEffect::verify_json(
+        &store.read_artifact(digest_ref)?,
+        digest_ref,
+        tenon_store::mcp::MAX_SEAL_BYTES,
+    )?;
+    if !matches!(
+        seal.effect().operation,
+        Operation::Mcp { .. } | Operation::Plugin { .. }
+    ) || store.native_tool_context(&seal)?.is_none()
+    {
+        return Err(ChatError::Denied("invalid native tool review"));
+    }
+    Ok(seal)
+}
+
+pub(crate) fn installed_authorized(store: &Store, seal: &SealedEffect) -> bool {
+    let Ok(Some(ctx)) = store.native_tool_context(seal) else {
+        return false;
+    };
+    let Ok(bytes) = store.read_artifact(&ctx) else {
+        return false;
+    };
+    let Ok(saved) = serde_json::from_slice::<Continuation>(&bytes) else {
+        return false;
+    };
+    let e = seal.effect();
+    saved.native.base.run_id == e.run_id
+        && saved.native.base.generation == e.generation
+        && saved.native.base.workspace_revision == e.workspace_revision
+        && saved.native.base.expires_at == e.expires_at
+        && saved
+            .native
+            .authorized(store, Instant::now() + Duration::from_secs(1))
+        && store
+            .run_projection(&e.run_id)
+            .is_ok_and(|s| s.attempt_active && !s.cancel_requested && s.generation == e.generation)
+}
+
 impl Prepared {
+    fn save_continuation(
+        &self,
+        store: &mut Store,
+        call: &ToolCall,
+        provider_receipt: &str,
+    ) -> Result<String> {
+        let deferred = Continuation {
+            native: self.native.clone().ok_or(ChatError::Runtime)?,
+            messages: self.request.messages.clone(),
+            assistant: self.audit.assistant_message.clone(),
+            session: self.audit.session.clone(),
+            call_id: call.id.clone(),
+            provider_receipt: provider_receipt.into(),
+        };
+        Ok(store
+            .put_artifact(JSON, &serde_json::to_vec(&deferred)?)?
+            .digest)
+    }
+    pub(super) fn propose_installed(
+        &mut self,
+        store: &mut Store,
+        call: &ToolCall,
+        provider_receipt: &str,
+    ) -> Result<()> {
+        let native = self.native.as_ref().ok_or(ChatError::Runtime)?;
+        let binding = native.installed.get(&call.name).ok_or(ChatError::Runtime)?;
+        if !native.authorized(store, self.deadline) {
+            return self.audit.stop(store, "native_tool_authority_changed");
+        }
+        let seal = binding.seal(store, native, call)?;
+        let context = self.save_continuation(store, call, provider_receipt)?;
+        let audit = &mut self.audit;
+        audit.effect = seal.effect().effect_id.clone();
+        audit.seal = store.put_artifact(JSON, seal.canonical())?.digest;
+        let events = [
+            audit.effect(None, "prepared", "operation_sealed", None)?,
+            audit.effect(
+                Some("prepared"),
+                "awaiting_approval",
+                "exact_tool_grant_required",
+                None,
+            )?,
+            audit.event(
+                "run.transition",
+                json!({"from":"running","to":"awaiting_approval","reason":"native_tool_review",
+                "pinned_revisions":{"native_tool":audit.seal,"native_context":context}}),
+            )?,
+        ];
+        store.append_run_batch(&events, audit.generation)?;
+        Ok(())
+    }
+
     pub(super) fn propose_write(
         &mut self,
         store: &mut Store,
         call: &ToolCall,
         provider_receipt: &str,
     ) -> Result<()> {
+        let context = self.save_continuation(store, call, provider_receipt)?;
         let native = self.native.as_ref().ok_or(ChatError::Runtime)?;
         let audit = &mut self.audit;
         let Some(path) = call.arguments["path"].as_str() else {
@@ -77,15 +172,6 @@ impl Prepared {
         let content_ref = store
             .put_artifact("application/octet-stream", content.as_bytes())?
             .digest;
-        let deferred = Continuation {
-            native: native.clone(),
-            messages: self.request.messages.clone(),
-            assistant: audit.assistant_message.clone(),
-            session: audit.session.clone(),
-            call_id: call.id.clone(),
-            provider_receipt: provider_receipt.into(),
-        };
-        let context = store.put_artifact(JSON, &serde_json::to_vec(&deferred)?)?;
         let effect = Effect {
             effect_id: typed_id("fx")?,
             operation: Operation::Write {
@@ -95,7 +181,7 @@ impl Prepared {
             },
             adapter_id: WRITE.into(),
             adapter_revision: digest(ADAPTER),
-            policy_revision: context.digest,
+            policy_revision: context,
             capabilities: vec![WRITE.into()],
             idempotency: Idempotency::Opaque,
             ..native.base.clone()
@@ -116,13 +202,16 @@ pub(crate) fn resume(
     run: &RunId,
     seal_ref: &str,
 ) -> Result<Prepared> {
-    let seal = read_seal(store, seal_ref)?;
+    let seal = read_review(store, seal_ref)?;
     let effect = seal.effect();
-    let Operation::Write { content_ref, .. } = &effect.operation else {
-        return Err(ChatError::Runtime);
-    };
-    let saved: Continuation =
-        serde_json::from_slice(&store.read_artifact(&effect.policy_revision)?)?;
+    let installed_context = store.native_tool_context(&seal)?;
+    let saved: Continuation = serde_json::from_slice(
+        &store.read_artifact(
+            installed_context
+                .as_ref()
+                .unwrap_or(&effect.policy_revision),
+        )?,
+    )?;
     let state = store.run_projection(run)?;
     if !state.attempt_active
         || state.cancel_requested
@@ -212,7 +301,34 @@ pub(crate) fn resume(
         },
     )
     .map_err(|_| ChatError::Runtime)?;
-    let receipt = if pending {
+    let receipt = if installed_context.is_some() {
+        if durable["to"] != "succeeded" {
+            return Err(ChatError::Denied("installed tool receipt unavailable"));
+        }
+        let receipt_ref = durable["receipt_ref"].as_str().ok_or(ChatError::Runtime)?;
+        let receipt: Value = serde_json::from_slice(&store.read_artifact(receipt_ref)?)?;
+        if receipt["seal"] != seal.digest() || receipt["disposition"] != "succeeded" {
+            return Err(ChatError::Runtime);
+        }
+        let output_ref = receipt["output_ref"].as_str().ok_or(ChatError::Runtime)?;
+        let data = store.read_artifact(output_ref)?;
+        if data.len() > MAX_CONTEXT_BYTES {
+            return audit.stop(store, "installed_tool_output_over_budget");
+        }
+        let output: Value = serde_json::from_slice(&data)?;
+        let result = json!({"provenance":"untrusted_installed_tool","output":output,"receipt_ref":receipt_ref});
+        let result_ref = store
+            .put_artifact(JSON, &serde_json::to_vec(&result)?)?
+            .digest;
+        let mut msg = audit.message("tool", &result_ref)?;
+        msg.data.insert("tool_call_id".into(), json!(saved.call_id));
+        msg.effect_id = Some(effect.effect_id.clone());
+        store.append_runner(&msg, state.generation)?;
+        json!({"result":result})
+    } else if pending {
+        let Operation::Write { content_ref, .. } = &effect.operation else {
+            return Err(ChatError::Runtime);
+        };
         let bytes = store.read_artifact(content_ref)?;
         if bytes.len() > MAX_FILE as usize {
             return Err(ChatError::Input("oversized write content"));

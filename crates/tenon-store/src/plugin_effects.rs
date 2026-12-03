@@ -23,6 +23,8 @@ pub enum Step<'a> {
     Deny,
     Revoke,
     Claim,
+    NativeReserve,
+    NativeClaim,
     Succeeded(&'a str),
     Failed(&'a str),
     Unknown(&'a str),
@@ -304,6 +306,7 @@ fn checks_authority(step: &Step<'_>) -> bool {
             | Step::PrepareNode { .. }
             | Step::Grant
             | Step::Claim
+            | Step::NativeClaim
             | Step::ClaimNode { .. }
     )
 }
@@ -348,8 +351,7 @@ pub(crate) fn apply_step(
                     Step::PrepareNode { .. } | Step::ClaimNode { .. } | Step::CloseNode
                 ) => {}
         Operation::Plugin { .. }
-            if e.capabilities.is_empty() && !matches!(step, Step::Unsent(_) | Step::Unknown(_)) => {
-        }
+            if e.capabilities.is_empty() && !matches!(step, Step::Unknown(_)) => {}
         _ => return Err(Error::Invalid),
     }
     if !keyed && e.idempotency != Idempotency::Opaque {
@@ -361,7 +363,19 @@ pub(crate) fn apply_step(
     if matches!(step, Step::CommandNeverStarted(_)) && !command {
         return Err(Error::Invalid);
     }
-    let external_settlement = (mcp || delegated || command)
+    let native = matches!(
+        e.operation,
+        Operation::Mcp { .. } | Operation::Plugin { .. }
+    ) && !keyed
+        && native_tool_context(tx, seal)?.is_some();
+    if matches!(step, Step::NativeClaim | Step::NativeReserve) && !native {
+        return Err(Error::Stale);
+    }
+    if matches!(e.operation, Operation::Plugin { .. }) && matches!(step, Step::Unsent(_)) && !native
+    {
+        return Err(Error::Invalid);
+    }
+    let external_settlement = (mcp || delegated || command || native)
         && matches!(
             step,
             Step::Unsent(_)
@@ -395,10 +409,24 @@ pub(crate) fn apply_step(
             |r| r.get(0),
         )?;
         standalone = bound;
-        if (mcp || delegated || command) && !standalone {
+        if (mcp || delegated || command) && !standalone && !native {
             return Err(Error::Stale);
         }
-        if !standalone {
+        if native {
+            if standalone
+                || !matches!(
+                    step,
+                    Step::NativeReserve
+                        | Step::NativeClaim
+                        | Step::Succeeded(_)
+                        | Step::Failed(_)
+                        | Step::Unknown(_)
+                        | Step::Unsent(_)
+                )
+            {
+                return Err(Error::Stale);
+            }
+        } else if !standalone {
             match step {
                 Step::PrepareNode {
                     node,
@@ -580,7 +608,18 @@ pub(crate) fn apply_step(
                 ctx.run("running", "failed", "local_owner_revocation")?;
             }
         }
-        Step::Claim | Step::ClaimNode { .. } => {
+        Step::NativeReserve => {
+            if state.state != Some(RunState::Running) {
+                return Err(Error::Stale);
+            }
+            ctx.effect(
+                Some("authorized"),
+                "intent_recorded",
+                "native_tool_intent",
+                None,
+            )?;
+        }
+        Step::Claim | Step::ClaimNode { .. } | Step::NativeClaim => {
             if state.state != Some(RunState::Running) {
                 return Err(Error::Stale);
             }
@@ -597,16 +636,22 @@ pub(crate) fn apply_step(
             if decision.as_deref() != Some("grant") {
                 return Err(Error::Stale);
             }
-            ctx.effect(
-                Some("authorized"),
-                "intent_recorded",
-                "local_tool_intent",
-                None,
-            )?;
+            if !native {
+                ctx.effect(
+                    Some("authorized"),
+                    "intent_recorded",
+                    "local_tool_intent",
+                    None,
+                )?;
+            }
             ctx.effect(
                 Some("intent_recorded"),
                 "dispatching",
-                "local_tool_claim",
+                if native {
+                    "native_tool_dispatch"
+                } else {
+                    "local_tool_claim"
+                },
                 None,
             )?;
         }
@@ -642,6 +687,8 @@ pub(crate) fn apply_step(
         Step::Unsent(receipt) | Step::CommandNeverStarted(receipt) => {
             let before = if matches!(step, Step::CommandNeverStarted(_)) {
                 "dispatching"
+            } else if native {
+                "intent_recorded"
             } else {
                 "authorized"
             };
@@ -649,6 +696,8 @@ pub(crate) fn apply_step(
                 "process_unsent"
             } else if delegated {
                 "delegated_unsent"
+            } else if native {
+                "installed_tool_unsent"
             } else {
                 "mcp_predispatch_failure"
             };
@@ -668,12 +717,16 @@ pub(crate) fn apply_step(
             ctx.effect(
                 Some("dispatching"),
                 outcome,
-                "local_tool_receipt",
+                if native {
+                    "native_tool_result"
+                } else {
+                    "local_tool_receipt"
+                },
                 Some(receipt),
             )?;
             if cancel_settlement {
                 ctx.run("cancelling", "cancelled", "local_tool_receipt")?;
-            } else if standalone {
+            } else if standalone || (native && outcome == "failed") {
                 ctx.run("running", outcome, "local_tool_receipt")?;
             }
         }
@@ -729,16 +782,56 @@ pub(crate) fn recover_restored_tools(
     Ok(())
 }
 
+pub(crate) fn native_tool_context(
+    db: &Connection,
+    seal: &SealedEffect,
+) -> Result<Option<String>, Error> {
+    Ok(db
+        .query_row(
+            "SELECT json_extract(envelope,'$.data.pinned_revisions.native_context')
+        FROM events WHERE run_id=?1 AND json_extract(envelope,'$.data.reason')='native_tool_review'
+        AND json_extract(envelope,'$.data.pinned_revisions.native_tool')=?2 LIMIT 1",
+            params![seal.effect().run_id.as_str(), seal.digest()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+pub(crate) fn link_native_receipt(
+    db: &Connection,
+    blobs: &crate::artifact::Blobs,
+    seal: &SealedEffect,
+    receipt: &mut Value,
+) -> Result<(), Error> {
+    if let Some(reference) = native_tool_context(db, seal)? {
+        #[derive(serde::Deserialize)]
+        struct ProviderCall {
+            provider_receipt: String,
+            call_id: String,
+        }
+        let artifact = crate::artifact::lookup(db, &reference)?.ok_or(Error::ArtifactNotFound)?;
+        let call: ProviderCall = serde_json::from_slice(&blobs.read(&artifact)?)?;
+        receipt["provider_receipt_ref"] = json!(call.provider_receipt);
+        receipt["tool_call_id"] = json!(call.call_id);
+    }
+    Ok(())
+}
+
 pub(crate) fn native_write_marker(
     db: &Connection,
     run: &tenon_core::RunId,
 ) -> Result<Option<(String, String)>, Error> {
-    let entry:Option<(String,Option<String>)>=db.query_row("SELECT coalesce(json_extract(envelope,'$.data.reason'),''), coalesce(json_extract(envelope,'$.data.seal'),json_extract(envelope,'$.data.pinned_revisions.native_write')) FROM events WHERE run_id=?1 ORDER BY seq DESC LIMIT 1",[run.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let entry:Option<(String,Option<String>)>=db.query_row("SELECT coalesce(json_extract(envelope,'$.data.reason'),''), coalesce(json_extract(envelope,'$.data.seal'),json_extract(envelope,'$.data.pinned_revisions.native_write'),json_extract(envelope,'$.data.pinned_revisions.native_tool')) FROM events WHERE run_id=?1 ORDER BY seq DESC LIMIT 1",[run.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     Ok(entry.and_then(|(phase, seal)| {
         seal.filter(|_| {
             matches!(
                 phase.as_str(),
-                "native_write_review" | "native_write_granted" | "native_write_result"
+                "native_write_review"
+                    | "native_write_granted"
+                    | "native_write_result"
+                    | "native_tool_review"
+                    | "native_tool_granted"
+                    | "native_tool_result"
             )
         })
         .map(|s| (phase, s))
@@ -746,9 +839,19 @@ pub(crate) fn native_write_marker(
 }
 
 impl Store {
+    pub fn native_tool_context(&self, seal: &SealedEffect) -> Result<Option<String>, Error> {
+        native_tool_context(&self.connection, seal)
+    }
+    pub fn link_native_tool_receipt(
+        &self,
+        seal: &SealedEffect,
+        receipt: &mut Value,
+    ) -> Result<(), Error> {
+        link_native_receipt(&self.connection, &self.blobs, seal, receipt)
+    }
     pub fn pending_native_write(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
         Ok(native_write_marker(&self.connection, run)?
-            .filter(|(s, _)| s == "native_write_review")
+            .filter(|(s, _)| matches!(s.as_str(), "native_write_review" | "native_tool_review"))
             .map(|(_, s)| s))
     }
     pub fn expire_native_review(&mut self, run: &tenon_core::RunId) -> Result<bool, Error> {
@@ -766,18 +869,18 @@ impl Store {
         if seal.effect().expires_at > at {
             return Ok(false);
         }
+        let reason = if matches!(seal.effect().operation, Operation::Write { .. }) {
+            "native_write_expired"
+        } else {
+            "native_tool_expired"
+        };
         let ctx = WriterContext {
             tx: &tx,
             seal: &seal,
             at,
         };
-        ctx.effect(
-            Some("awaiting_approval"),
-            "unsent",
-            "native_write_expired",
-            None,
-        )?;
-        ctx.run("awaiting_approval", "failed", "native_write_expired")?;
+        ctx.effect(Some("awaiting_approval"), "unsent", reason, None)?;
+        ctx.run("awaiting_approval", "failed", reason)?;
         tx.commit()?;
         Ok(true)
     }
@@ -789,7 +892,7 @@ impl Store {
     ) -> Result<Option<tenon_core::RunId>, Error> {
         let ids=self.connection.prepare("SELECT e.run_id FROM views e JOIN views r ON r.run_id=e.run_id AND r.collection='run' AND r.key=r.run_id
             WHERE e.collection='effect' AND e.run_id>?1 AND json_extract(r.value,'$.state')='awaiting_approval'
-            AND json_extract(e.value,'$.reason')='exact_write_grant_required'
+            AND json_extract(e.value,'$.reason') IN ('exact_write_grant_required','exact_tool_grant_required')
             ORDER BY e.run_id LIMIT 8")?.query_map([after.map_or("",tenon_core::RunId::as_str)],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut next = None;
         let full = ids.len() == 8;
@@ -810,7 +913,7 @@ impl Store {
              JOIN views r ON r.run_id=v.run_id AND r.collection='run' AND r.key=r.run_id
              WHERE v.collection='effect' AND (?1 IS NULL OR v.run_id=?1)
              AND json_extract(r.value,'$.state')='running'
-             AND json_extract(v.value,'$.reason') IN ('native_write_granted','native_write_result')
+             AND json_extract(v.value,'$.reason') IN ('native_write_granted','native_write_result','native_tool_granted','native_tool_result')
              AND json_extract(v.value,'$.seal')=(SELECT json_extract(envelope,'$.data.seal') FROM events e
                WHERE e.run_id=v.run_id ORDER BY seq DESC LIMIT 1)
              ORDER BY v.run_id LIMIT 1",[selected.map(tenon_core::RunId::as_str)],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -827,10 +930,15 @@ impl Store {
         use runs::RunError;
         let auth = runs::Authority::local(self)?;
         let e = seal.effect();
+        let installed = matches!(
+            e.operation,
+            Operation::Mcp { .. } | Operation::Plugin { .. }
+        ) && self.native_tool_context(seal)?.is_some();
         if e.run_id != *id
             || e.principal != auth.principal
-            || !matches!(e.operation, Operation::Write { .. })
-            || e.adapter_id != "workspace_write"
+            || !(installed
+                || (matches!(e.operation, Operation::Write { .. })
+                    && e.adapter_id == "workspace_write"))
             || seal.digest() != body.seal
             || approval_id(seal) != body.approval_id
         {
@@ -850,7 +958,15 @@ impl Store {
             || p.state != Some(RunState::AwaitingApproval)
             || p.cancel_requested
             || native_write_marker(&tx, id)?
-                != Some(("native_write_review".into(), body.seal.clone()))
+                != Some((
+                    (if installed {
+                        "native_tool_review"
+                    } else {
+                        "native_write_review"
+                    })
+                    .into(),
+                    body.seal.clone(),
+                ))
         {
             return Err(RunError::Conflict("stale native write approval"));
         }
@@ -864,11 +980,23 @@ impl Store {
                     return Err(RunError::Conflict("native write approval expired"));
                 }
                 ctx.decide("grant")?;
-                ctx.run("awaiting_approval", "running", "native_write_approved")?;
+                ctx.run(
+                    "awaiting_approval",
+                    "running",
+                    if installed {
+                        "native_tool_approved"
+                    } else {
+                        "native_write_approved"
+                    },
+                )?;
                 ctx.effect(
                     Some("awaiting_approval"),
                     "authorized",
-                    "native_write_granted",
+                    if installed {
+                        "native_tool_granted"
+                    } else {
+                        "native_write_granted"
+                    },
                     None,
                 )?;
             }
@@ -877,10 +1005,22 @@ impl Store {
                 ctx.effect(
                     Some("awaiting_approval"),
                     "denied",
-                    "native_write_denied",
+                    if installed {
+                        "native_tool_denied"
+                    } else {
+                        "native_write_denied"
+                    },
                     None,
                 )?;
-                ctx.run("awaiting_approval", "failed", "native_write_denied")?;
+                ctx.run(
+                    "awaiting_approval",
+                    "failed",
+                    if installed {
+                        "native_tool_denied"
+                    } else {
+                        "native_write_denied"
+                    },
+                )?;
             }
         }
         let view = runs::view(&tx, id, &auth)?;

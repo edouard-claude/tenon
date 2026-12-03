@@ -394,32 +394,46 @@ fn bound_workspace_read_requires_both_named_capabilities_and_enabled_model() {
 }
 
 const WRITE_CONTENT: &str = "operator-reviewed replacement";
-fn write_proposal() -> (
+type ReviewFixture = (
     Fixture,
     tokio::runtime::Runtime,
     Store,
     tenon_runtime::runs::RunView,
     Value,
-) {
+);
+
+fn write_proposal() -> ReviewFixture {
     use sha2::{Digest, Sha256};
+    let f = Fixture::new(2, 3);
+    let before = format!("{:x}", Sha256::digest(b"fixture text"));
+    let args = json!({"path":"readme","content":WRITE_CONTENT,"expected_digest":before});
+    let fixture = proposal(f, "workspace_write", "workspace_write", args);
+    assert_eq!(fixture.4["input"]["content"], WRITE_CONTENT);
+    assert_eq!(fixture.4["input"]["path"], "readme");
+    fixture
+}
+
+fn proposal(f: Fixture, alias: &'static str, capability: &str, args: Value) -> ReviewFixture {
     use tenon_protocol::RunState;
     use tenon_runtime::plugin_tools;
-    let f = Fixture::new(2, 3);
     let config = fs::read_to_string(&f.config)
         .unwrap()
-        .replace("workspace_read", "workspace_write")
-        .replace("wall_seconds=10", "wall_seconds=120");
+        .replace(r#"tools=["workspace_read"]"#, &format!("tools=[{alias:?}]"))
+        .replace(
+            r#"capabilities=["workspace_read""#,
+            &format!("capabilities=[{capability:?}"),
+        )
+        .replace("wall_seconds=10", "wall_seconds=120")
+        .replace("max_tokens=8192", "max_tokens=65536");
     fs::write(&f.config, config).unwrap();
-    let before = format!("{:x}", Sha256::digest(b"fixture text"));
-    let content = WRITE_CONTENT;
     let listener = f.listener.try_clone().unwrap();
     let provider = std::thread::spawn(move || {
         let socket = accept(&listener);
-        let request = read_request(&socket);
-        assert_eq!(request["tools"][0]["function"]["name"], "workspace_write");
-        let args = json!({"path":"readme","content":content,"expected_digest":before});
-        let call = json!({"role":"assistant","tool_calls":[{"index":0,"id":"write_1","type":"function","function":{"name":"workspace_write","arguments":args.to_string()}}]});
-        respond(socket, call, "tool_calls");
+        let req = read_request(&socket);
+        assert_eq!(req["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(req["tools"][0]["function"]["name"], alias);
+        let response = json!({"role":"assistant","tool_calls":[{"index":0,"id":"write_1","type":"function","function":{"name":alias,"arguments":args.to_string()}}]});
+        respond(socket, response, "tool_calls");
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -470,8 +484,6 @@ fn write_proposal() -> (
     let pending = plugin_tools::pending_approval(&mut db, &run.id)
         .unwrap()
         .unwrap();
-    assert_eq!(pending["input"]["content"], content);
-    assert_eq!(pending["input"]["path"], "readme");
     (f, runtime, db, run, pending)
 }
 #[test]
@@ -657,5 +669,172 @@ fn denied_changed_and_ambiguous_writes_never_overwrite_files() {
             }
         );
         assert!(f.listener.accept().is_err());
+    }
+}
+
+fn installed(f: &Fixture, args: &[&str]) -> Value {
+    let result = cli(&f.home, &f.config, args);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn installed_plugin_and_mcp_use_one_reviewed_dispatch_and_resume_from_the_receipt() {
+    use tenon_protocol::RunState;
+    use tenon_runtime::plugin_tools;
+    for case in ["plugin", "mcp", "revoked_plugin", "revoked_mcp", "denied"] {
+        let f = Fixture::new(2, 3);
+        let mcp = case.contains("mcp");
+        let (alias, cap, args, epoch) = if mcp {
+            let remote = f._tmp.path().join("peer");
+            let mut peer = Store::open(&remote).unwrap();
+            let ws = peer.register_workspace(&f.root, "fixture").unwrap().id;
+            let auth = Authority::local(&peer).unwrap();
+            let cfg = ConfigRevision::load(&f.config).unwrap();
+            let mut svc = RunService::new(&mut peer, &auth, Some(&cfg));
+            let ses = svc
+                .start_session(
+                    StartSession {
+                        workspace_id: ws,
+                        title: None,
+                    },
+                    &request_key(),
+                )
+                .unwrap();
+            let observed = svc
+                .start_run(
+                    StartRun {
+                        session_id: ses.id,
+                        agent: "reader".into(),
+                        input: "observe".into(),
+                        contract_revision: None,
+                    },
+                    &request_key(),
+                )
+                .unwrap();
+            drop(peer);
+            let definition = f._tmp.path().join("peer.json");
+            fs::write(&definition,serde_json::to_vec(&json!({"transport":"stdio","command":env!("CARGO_BIN_EXE_tenon"),"args":["--home",remote,"mcp","serve","--tools","status"]})).unwrap()).unwrap();
+            installed(
+                &f,
+                &[
+                    "mcp",
+                    "connections",
+                    "register",
+                    "peer",
+                    definition.to_str().unwrap(),
+                ],
+            );
+            let catalog = installed(&f, &["mcp", "connections", "discover", "peer"]);
+            (
+                "mcp_peer__tenon_run_status",
+                "mcp_invoke",
+                json!({"run_id":observed.id}),
+                catalog["epoch"].as_str().unwrap().to_owned(),
+            )
+        } else {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/echo");
+            let staged = installed(&f, &["plugin", "install", path.to_str().unwrap()]);
+            let rev = staged["revision"].as_str().unwrap().to_owned();
+            installed(&f, &["plugin", "enable", "echo", "--revision", &rev]);
+            (
+                "plugin_echo__echo",
+                "plugin_invoke",
+                json!({"message":"echo-fixture"}),
+                rev,
+            )
+        };
+        let (f, rt, mut db, run, pending) = proposal(f, alias, cap, args.clone());
+        assert_eq!(pending["input"], args);
+        let seal = pending["seal"].as_str().unwrap();
+        let decision=serde_json::from_value(json!({"approval_id":pending["approval_id"],"expected_seq":pending["expected_seq"],"seal":seal,
+            "decision":if case=="denied" {"deny"} else {"grant"}})).unwrap();
+        let granted =
+            plugin_tools::decide_run(&mut db, &run.id, &decision, &request_key()).unwrap();
+        if case == "denied" {
+            assert_eq!(granted.state, RunState::Failed);
+            continue;
+        }
+        if mcp {
+            let private = Mutex::new(db);
+            assert!(
+                rt.block_on(tenon_runtime::mcp_tools::dispatch(&private, seal))
+                    .is_err()
+            );
+            db = private.into_inner().unwrap();
+        } else {
+            assert!(plugin_tools::dispatch(&mut db, seal).is_err());
+        }
+        match case {
+            "revoked_plugin" => {
+                db.set_plugin_active("echo", &epoch, false).unwrap();
+                db.set_plugin_active("echo", &epoch, true).unwrap();
+            }
+            "revoked_mcp" => {
+                db.mcp_revoke("peer", &epoch).unwrap();
+            }
+            _ => {}
+        }
+        let listener = f.listener.try_clone().unwrap();
+        let subsequent = (!case.starts_with("revoked")).then(|| {
+            std::thread::spawn(move || {
+                let socket = accept(&listener);
+                let request = read_request(&socket);
+                let msg = request["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(msg["role"], "tool");
+                assert_eq!(msg["tool_call_id"], "write_1");
+                let result: Value = serde_json::from_str(msg["content"].as_str().unwrap()).unwrap();
+                assert_eq!(result["provenance"], "untrusted_installed_tool");
+                if mcp {
+                    assert!(result["output"].to_string().contains("queued"));
+                } else {
+                    assert_eq!(result["output"], json!({"message":"echo-fixture"}));
+                }
+                respond(socket, json!({"role":"assistant","content":"done"}), "stop");
+            })
+        });
+        let db = Arc::new(Mutex::new(db));
+        let end = rt
+            .block_on(run_one(db.clone(), f.config.clone(), Some(run.id.clone())))
+            .unwrap()
+            .unwrap();
+        let events = db
+            .lock()
+            .unwrap()
+            .events_after(&run.id, Default::default(), 128)
+            .unwrap();
+        let claims = events
+            .iter()
+            .filter(|e| e.data.get("reason") == Some(&json!("native_tool_dispatch")))
+            .count();
+        if let Some(h) = subsequent {
+            h.join().unwrap();
+            assert_eq!(end.state, RunState::Succeeded);
+            assert_eq!(claims, 1);
+            let terminal = events
+                .iter()
+                .find(|e| e.data.get("reason") == Some(&json!("native_tool_result")))
+                .unwrap();
+            let receipt = f.artifact(terminal.data["receipt_ref"].as_str().unwrap());
+            assert_eq!(receipt["seal"], seal);
+            assert_eq!(receipt["tool_call_id"], "write_1");
+            assert!(events.iter().any(|e| e.data.get("reason")
+                == Some(&json!("provider_tool_calls"))
+                && e.data.get("receipt_ref") == Some(&receipt["provider_receipt_ref"])));
+        } else {
+            assert_eq!(end.state, RunState::Failed);
+            assert_eq!(claims, 0);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.data.get("to") == Some(&json!("unsent"))
+                        && e.data.contains_key("receipt_ref"))
+            );
+            assert!(f.listener.accept().is_err());
+        }
     }
 }

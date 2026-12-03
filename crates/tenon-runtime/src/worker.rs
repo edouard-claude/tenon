@@ -48,6 +48,7 @@ pub(crate) enum Work {
     Idle,
     Rejected(RunView),
     Dispatch(Box<chat::Prepared>),
+    Installed { run: RunId, seal: String, mcp: bool },
 }
 
 pub(crate) fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) -> Result<Work> {
@@ -59,13 +60,27 @@ pub(crate) fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) ->
         ));
     }
     if let Some((run, digest)) = store.ready_native_write(selected)? {
+        let seal = chat::write::read_review(store, &digest)?;
+        if store.native_tool_context(&seal)?.is_some()
+            && store.sealed_effect_state(&seal)?["to"] == "authorized"
+        {
+            store.plugin_step(&seal, tenon_store::plugin_effects::Step::NativeReserve)?;
+            let mcp = matches!(
+                seal.effect().operation,
+                tenon_effects::Operation::Mcp { .. }
+            );
+            return Ok(Work::Installed {
+                run,
+                seal: digest,
+                mcp,
+            });
+        }
         return match chat::write::resume(store, path, &run, &digest) {
             Ok(turn) => Ok(Work::Dispatch(Box::new(turn))),
             Err(ChatError::Provider { .. }) => Ok(Work::Rejected(
                 store.run_view(&Authority::local(store)?, &run)?,
             )),
             Err(e) => {
-                let seal = chat::write::read_seal(store, &digest)?;
                 if store.sealed_effect_state(&seal)?["to"] == "dispatching" {
                     store.recover_abandoned_claim(&seal)?;
                     Ok(Work::Rejected(
@@ -134,16 +149,63 @@ pub async fn run_one(
     config_path: PathBuf,
     run: Option<RunId>,
 ) -> Result<Option<RunView>> {
-    let turn = match access(store.clone(), move |db| {
-        claim(db, &config_path, run.as_ref())
+    let mut selected = run;
+    loop {
+        let path = config_path.clone();
+        match access(store.clone(), move |db| claim(db, &path, selected.as_ref())).await? {
+            Work::Idle => return Ok(None),
+            Work::Rejected(view) => return Ok(Some(view)),
+            Work::Dispatch(turn) => return Ok(Some(dispatch(store, *turn, None).await?)),
+            Work::Installed { run, seal, mcp } => {
+                let view = execute_installed(store.clone(), run.clone(), seal, mcp).await?;
+                if view.state != RunState::Running {
+                    return Ok(Some(view));
+                }
+                selected = Some(run);
+            }
+        }
+    }
+}
+
+async fn execute_installed(
+    store: Shared,
+    run: RunId,
+    digest: String,
+    mcp: bool,
+) -> Result<RunView> {
+    if mcp {
+        let _ = crate::mcp_tools::dispatch_native(&store, &digest).await;
+    } else {
+        let seal_ref = digest.clone();
+        access(store.clone(), move |db| {
+            let _ = crate::plugin_tools::dispatch_native(db, &seal_ref);
+            Ok(())
+        })
+        .await?;
+    }
+    access(store, move |db| {
+        let seal = chat::write::read_review(db, &digest)?;
+        let state = db.sealed_effect_state(&seal)?;
+        match state["to"].as_str() {
+            Some("intent_recorded") => {
+                let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let mut receipt = tenon_store::mcp::receipt(&seal, "unsent", None, &now);
+                db.link_native_tool_receipt(&seal, &mut receipt)?;
+                let reference = db
+                    .put_artifact(
+                        "application/json",
+                        &serde_json::to_vec(&receipt).map_err(|_| WorkerError::Unavailable)?,
+                    )?
+                    .digest;
+                db.plugin_step(&seal, tenon_store::plugin_effects::Step::Unsent(&reference))?;
+            }
+            Some("dispatching") => db.recover_abandoned_claim(&seal)?,
+            _ => {}
+        }
+        Ok(db.run_view(&Authority::local(db)?, &run)?)
     })
-    .await?
-    {
-        Work::Idle => return Ok(None),
-        Work::Rejected(view) => return Ok(Some(view)),
-        Work::Dispatch(turn) => turn,
-    };
-    Ok(Some(dispatch(store, *turn, None).await?))
+    .await
 }
 
 async fn dispatch(
@@ -236,6 +298,10 @@ pub fn spawn_worker_with_updates(
             let idle = match access(store.clone(), move |db| claim(db, &path, None)).await {
                 Ok(Work::Dispatch(turn)) => {
                     active.spawn(dispatch(store.clone(), *turn, Some(live.clone())));
+                    continue;
+                }
+                Ok(Work::Installed { run, seal, mcp }) => {
+                    active.spawn(execute_installed(store.clone(), run, seal, mcp));
                     continue;
                 }
                 Ok(Work::Rejected(_)) => continue,

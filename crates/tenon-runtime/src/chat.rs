@@ -433,7 +433,7 @@ pub(crate) fn prepare(
         parent: history.last().map(|turn| turn.run.clone()),
         agent: agent_id.into(),
     };
-    let tools = native::tools(agent, model, pending.is_some())?;
+    let (tools, installed) = native::tools(store, agent, model, pending.is_some())?;
     let rounds = if tools.is_empty() {
         1
     } else {
@@ -441,6 +441,9 @@ pub(crate) fn prepare(
     };
     let allocation = agent.limits.max_tokens / rounds;
     let descriptors = serde_json::to_vec(&tools)?;
+    if descriptors.len() > 128 << 10 {
+        return Err(ChatError::Input("native tool descriptors exceed 128 KiB"));
+    }
     let prompt_budget = allocation
         .checked_sub(native::descriptor_cost(&tools, &descriptors))
         .ok_or(ChatError::Input("tool descriptors exceed token budget"))?;
@@ -479,7 +482,16 @@ pub(crate) fn prepare(
     let adapter_revision = store.put_artifact(JSON, &serde_jcs::to_vec(model)?)?.digest;
     let agent_revision = store.put_artifact(JSON, &serde_jcs::to_vec(agent)?)?.digest;
     let toolset_revision = store.put_artifact(JSON, &descriptors)?.digest;
-    let policy = digest(format!("tenon-local-text-v1:{}", revision.revision()).as_bytes());
+    let policy = if installed.is_empty() {
+        digest(format!("tenon-local-text-v1:{}", revision.revision()).as_bytes())
+    } else {
+        store
+            .put_artifact(
+                JSON,
+                &serde_jcs::to_vec(&json!({"config":revision.revision(),"installed":installed}))?,
+            )?
+            .digest
+    };
     // Unbound text sessions have a logical workspace and cannot authorize filesystem effects.
     let sealed = SealedEffect::prepare(
         &Effect {
@@ -608,6 +620,7 @@ pub(crate) fn prepare(
             rounds,
             agent.limits.max_tokens,
             agent.limits.max_effects,
+            installed,
         )
     });
     Ok(Prepared {

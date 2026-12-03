@@ -206,12 +206,29 @@ pub(crate) fn dispatch_for(
     digest: &str,
     node: Option<(&str, u8, std::time::Instant)>,
 ) -> Result<Value, Error> {
+    dispatch_inner(store, digest, node, false)
+}
+pub(crate) fn dispatch_native(store: &mut Store, digest: &str) -> Result<Value, Error> {
+    dispatch_inner(store, digest, None, true)
+}
+fn dispatch_inner(
+    store: &mut Store,
+    digest: &str,
+    node: Option<(&str, u8, Instant)>,
+    native: bool,
+) -> Result<Value, Error> {
     let seal = read_seal(store, digest)?;
-    store.recover_plugin_claim(&seal)?;
+    if native != store.native_tool_context(&seal)?.is_some() {
+        return Err(Error::Denied);
+    }
+    if !native {
+        store.recover_plugin_claim(&seal)?;
+    }
     let state = store.plugin_effect_state(&seal)?;
     match state["to"].as_str() {
         Some("unknown") => return Err(Error::Unknown),
-        Some("authorized") => {}
+        Some("authorized") if !native => {}
+        Some("intent_recorded") if native => {}
         _ => return Err(Error::Denied),
     }
     let e = seal.effect();
@@ -235,8 +252,20 @@ pub(crate) fn dispatch_for(
     {
         return Err(Error::Denied);
     }
+    if native {
+        let expires = DateTime::parse_from_rfc3339(&e.expires_at).map_err(|_| Error::Denied)?;
+        let left = (expires.with_timezone(&Utc) - DateTime::<Utc>::from(SystemTime::now()))
+            .to_std()
+            .unwrap_or_default();
+        if !crate::chat::write::installed_authorized(store, &seal)
+            || left < Duration::from_millis(limits.timeout_ms)
+        {
+            return Err(Error::Denied);
+        }
+    }
     let claim = match node {
         Some((node, ordinal, _)) => Step::ClaimNode { node, ordinal },
+        None if native => Step::NativeClaim,
         None => Step::Claim,
     };
     store.plugin_step(&seal, claim)?;
@@ -272,7 +301,7 @@ fn persist_result(
     } else {
         "failed"
     };
-    let receipt = json!({
+    let mut receipt = json!({
         "version": 1,
         "run_id": e.run_id,
         "generation": e.generation,
@@ -289,6 +318,7 @@ fn persist_result(
         "reason": reason,
         "observed_at": DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis, true)
     });
+    store.link_native_tool_receipt(seal, &mut receipt)?;
     let artifact = store.put_artifact("application/json", &json::canonical(&receipt)?)?;
     match output {
         Some(output) => {
@@ -357,19 +387,38 @@ pub fn pending_approval(
             json!({"frame_bytes":limits.frame_bytes,"request_timeout_ms":limits.timeout.as_millis() as u64}),
         )
     } else if let Some(digest) = store.pending_native_write(id)? {
-        let seal = crate::chat::write::read_seal(store, &digest).map_err(|_| RunError::Denied)?;
-        let Operation::Write {
-            path,
-            content_ref,
-            expected_digest,
-        } = &seal.effect().operation
-        else {
-            return Err(RunError::Denied);
+        let seal = crate::chat::write::read_review(store, &digest).map_err(|_| RunError::Denied)?;
+        let (input, limits) = match &seal.effect().operation {
+            Operation::Write {
+                path,
+                content_ref,
+                expected_digest,
+            } => {
+                let content = String::from_utf8(store.read_artifact(content_ref)?)
+                    .map_err(|_| RunError::Unavailable)?;
+                (
+                    json!({"path":path,"expected_digest":expected_digest,"content":content,"content_ref":content_ref}),
+                    json!({"max_bytes":16384}),
+                )
+            }
+            Operation::Plugin { input_ref, .. } => {
+                let manifest: Value =
+                    serde_json::from_slice(&store.read_artifact(&seal.effect().adapter_revision)?)?;
+                (
+                    serde_json::from_slice(&store.read_artifact(input_ref)?)?,
+                    manifest["limits"].clone(),
+                )
+            }
+            Operation::Mcp { input, .. } => {
+                let l = tenon_mcp::Limits::default();
+                (
+                    Value::Object(input.clone()),
+                    json!({"frame_bytes":l.frame_bytes,"request_timeout_ms":l.timeout.as_millis() as u64}),
+                )
+            }
+            _ => return Err(RunError::Denied),
         };
-        let content = String::from_utf8(store.read_artifact(content_ref)?)
-            .map_err(|_| RunError::Unavailable)?;
-        let input = json!({"path":path,"expected_digest":expected_digest,"content":content,"content_ref":content_ref});
-        (seal, input, json!({"max_bytes":16384}))
+        (seal, input, limits)
     } else {
         return Ok(None);
     };
@@ -386,7 +435,7 @@ pub fn decide_run(
     request: &ApproveRequest,
     key: &str,
 ) -> Result<tenon_store::runs::RunView, tenon_store::runs::RunError> {
-    if let Ok(seal) = crate::chat::write::read_seal(store, &request.seal) {
+    if let Ok(seal) = crate::chat::write::read_review(store, &request.seal) {
         return store.decide_native_write(id, &seal, request, key);
     }
     let seal = read_seal(store, &request.seal)

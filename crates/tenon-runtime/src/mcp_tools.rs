@@ -260,12 +260,13 @@ fn settle(
                 .digest)
         })
         .transpose()?;
-    let receipt = tenon_store::mcp::receipt(
+    let mut receipt = tenon_store::mcp::receipt(
         seal,
         disposition,
         output_ref.as_deref(),
         &timestamp(SystemTime::now()),
     );
+    db.link_native_tool_receipt(seal, &mut receipt)?;
     let receipt_ref = db
         .put_artifact("application/json", &json::canonical(&receipt)?)?
         .digest;
@@ -289,12 +290,28 @@ pub fn recover_abandoned_dispatch(db: &mut Store, digest: &str) -> Result<(), Er
     Ok(())
 }
 pub async fn dispatch(store: &Mutex<Store>, digest: &str) -> Result<Value, Error> {
+    dispatch_inner(store, digest, false).await
+}
+pub(crate) async fn dispatch_native(store: &Mutex<Store>, digest: &str) -> Result<Value, Error> {
+    dispatch_inner(store, digest, true).await
+}
+fn check_native(store: &Store, seal: &SealedEffect, native: bool) -> Result<(), Error> {
+    if native && !crate::chat::write::installed_authorized(store, seal) {
+        return Err(Error::Denied);
+    }
+    Ok(())
+}
+async fn dispatch_inner(store: &Mutex<Store>, digest: &str, native: bool) -> Result<Value, Error> {
     let db = || store.lock().map_err(|_| Error::Denied);
     let (seal, registered) = {
         let db = db()?;
         let seal = read_seal(&db, digest)?;
+        if native != db.native_tool_context(&seal)?.is_some() {
+            return Err(Error::Denied);
+        }
         match db.plugin_effect_state(&seal)?["to"].as_str() {
-            Some("authorized") => {}
+            Some("authorized") if !native => {}
+            Some("intent_recorded") if native => {}
             Some("unknown" | "dispatching") => return Err(Error::Unknown),
             _ => return Err(Error::Denied),
         }
@@ -314,6 +331,7 @@ pub async fn dispatch(store: &Mutex<Store>, digest: &str) -> Result<Value, Error
     let mut claimed = false;
     let mut active_peer = None;
     let attempt = async {
+        check_native(&*db()?, &seal, native)?;
         if !registered.info.enabled
             || registered.info.catalog_ref.as_deref() != Some(&e.policy_revision)
             || registered.info.revision != e.adapter_revision
@@ -334,8 +352,18 @@ pub async fn dispatch(store: &Mutex<Store>, digest: &str) -> Result<Value, Error
             Ok(())
         };
         let claim = || {
-            db().and_then(|mut db| Ok(db.plugin_step(&seal, Step::Claim)?))
-                .map_err(|_| tenon_mcp::Error::StaleDescriptor)?;
+            db().and_then(|mut db| {
+                check_native(&db, &seal, native)?;
+                Ok(db.plugin_step(
+                    &seal,
+                    if native {
+                        Step::NativeClaim
+                    } else {
+                        Step::Claim
+                    },
+                )?)
+            })
+            .map_err(|_| tenon_mcp::Error::StaleDescriptor)?;
             claimed = true;
             Ok(())
         };
@@ -369,7 +397,10 @@ pub async fn dispatch(store: &Mutex<Store>, digest: &str) -> Result<Value, Error
         tokio::pin!(call);
         let cancelled = async {
             loop {
-                let current = db().and_then(|db| Ok(db.run_projection(&e.run_id)?));
+                let current = db().and_then(|db| {
+                    check_native(&db, &seal, native)?;
+                    Ok(db.run_projection(&e.run_id)?)
+                });
                 if !current.is_ok_and(|p| {
                     p.attempt_active && !p.cancel_requested && p.generation == e.generation
                 }) {
