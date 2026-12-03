@@ -40,14 +40,14 @@ tenon mcp connections tools example
 tenon mcp connections list
 tenon mcp connections show example
 tenon mcp connections revoke example --expected-epoch "$epoch"
-tenon mcp connections register example updated.json --expected-epoch "$epoch"
+tenon mcp connections register example updated.json --expected-epoch "$revoked_epoch"
 ```
 
 The registration response includes its immutable definition revision and its
 current authority epoch. Copy the epoch from `show` for a replacement or
 revocation. Discovery records a complete bounded catalog containing qualified
 names, untrusted descriptors and their revisions. A failed refresh preserves
-the previous catalog. Revocation removes the active reference and rejects a
+the previous catalog. Revocation rotates the authority epoch, removes the active reference and rejects a
 late discovery for that epoch. Each replacement starts a distinct epoch.
 Registration and discovery grant no permission to execute an upstream tool.
 
