@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
+hmac = "0.12"
 tenon-codex = { path="../tenon-codex" }
 tenon-workspace = { path = "../tenon-workspace" }
 tenon-plugin = { path = "../tenon-plugin" }

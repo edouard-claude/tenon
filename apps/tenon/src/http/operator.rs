@@ -6,12 +6,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::Sha256;
 use tenon_core::{Counter, RunId, SessionId};
+use tenon_runtime::pagination;
 use tenon_runtime::{chat, plugin_tools};
 use tenon_store::Store;
 type Result<T> = std::result::Result<T, ApiError>;
@@ -51,14 +49,6 @@ pub(super) struct Page {
     limit: Option<u8>,
     cursor: Option<String>,
 }
-fn cursor_mac(api: &Api, scope: &str, last: &str) -> Hmac<Sha256> {
-    let mut sig = Hmac::new_from_slice(&api.0.token_hash).expect("SHA256 key");
-    for item in ["tenon/list/v1", api.0.principal.as_str(), scope, last] {
-        sig.update(item.as_bytes());
-        sig.update(&[0]);
-    }
-    sig
-}
 impl Page {
     pub(super) fn bounds(&self, api: &Api, scope: &str) -> Result<(usize, Option<String>)> {
         let n = self.limit.unwrap_or(50);
@@ -68,22 +58,13 @@ impl Page {
         let Some(cursor) = &self.cursor else {
             return Ok((n.into(), None));
         };
-        if cursor.len() > 512 {
-            return Err(invalid());
-        }
-        let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| invalid())?;
-        let (name, tag) = bytes.split_at(bytes.len().checked_sub(32).ok_or_else(invalid)?);
-        let last = std::str::from_utf8(name).map_err(|_| invalid())?;
-        cursor_mac(api, scope, last)
-            .verify_slice(tag)
-            .map_err(|_| invalid())?;
-        Ok((n.into(), Some(last.into())))
+        let last = pagination::decode(&api.0.token_hash, &api.0.principal, scope, cursor)
+            .ok_or_else(invalid)?;
+        Ok((n.into(), Some(last)))
     }
 }
 pub(super) fn encode_cursor(api: &Api, scope: &str, last: &str) -> String {
-    let mut bytes = last.as_bytes().to_vec();
-    bytes.extend_from_slice(&cursor_mac(api, scope, last).finalize().into_bytes());
-    URL_SAFE_NO_PAD.encode(bytes)
+    pagination::encode(&api.0.token_hash, &api.0.principal, scope, last)
 }
 pub(super) fn page(api: &Api, scope: &str, mut items: Vec<Value>, limit: usize) -> Json<Value> {
     let has_next = items.len() > limit;

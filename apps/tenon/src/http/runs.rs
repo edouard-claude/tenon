@@ -22,7 +22,7 @@ type Result<T> = std::result::Result<T, ApiError>;
 pub(super) fn router() -> Router<Api> {
     Router::new()
         .route("/v1/sessions", post(create_session))
-        .route("/v1/runs", post(create_run))
+        .route("/v1/runs", get(list_runs).post(create_run))
         .route("/v1/runs/{id}", get(status))
         .route("/v1/runs/{id}/cancel", post(cancel))
         .route("/v1/runs/{id}/resume", post(resume))
@@ -32,6 +32,7 @@ pub(super) fn router() -> Router<Api> {
 pub(super) fn scope_allows(method: &Method, path: &str, role: Role) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
+        ["", "v1", "runs"] if *method == Method::GET => true,
         ["", "v1", "runs", id] | ["", "v1", "runs", id, "events" | "inspect"]
             if *method == Method::GET =>
         {
@@ -151,6 +152,36 @@ async fn create_run(State(api): State<Api>, lease: Caller, request: Request) -> 
         api.run_service(lease, move |s| s.start_run(body, &key))
             .await?,
     ))
+}
+
+async fn list_runs(
+    State(api): State<Api>,
+    caller: Caller,
+    Query(page): Query<super::operator::Page>,
+) -> Result<Json<serde_json::Value>> {
+    let signer = api.clone();
+    api.query(move |db| {
+        let auth = caller.scope(&signer)?;
+        let scope = format!(
+            "runs/{:?}/{}",
+            auth.role,
+            auth.workspace.as_ref().map_or("*", |w| w.as_str())
+        );
+        let (limit, cursor) = page.bounds(&signer, &scope)?;
+        let after = cursor
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(|_| invalid())?;
+        let items = db
+            .list_runs(&auth, after.as_ref(), limit + 1)
+            .map_err(failure)?
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| super::unavailable())?;
+        Ok(super::operator::page(&signer, &scope, items, limit))
+    })
+    .await
 }
 
 async fn status(

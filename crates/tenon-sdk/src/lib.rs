@@ -48,6 +48,7 @@ impl From<RunError> for Error {
 }
 
 struct Embedded {
+    pagination_key: String,
     store: Arc<Mutex<Store>>,
     worker: std::sync::OnceLock<Workers>,
     config: Arc<std::sync::RwLock<Arc<ConfigRevision>>>,
@@ -159,6 +160,7 @@ impl Client {
         }
         let authority = Authority::local(&db)?;
         let inner = Arc::new(Embedded {
+            pagination_key: request_key(),
             store: Arc::new(Mutex::new(db)),
             config: Arc::new(std::sync::RwLock::new(Arc::new(config))),
             path,

@@ -223,6 +223,62 @@ pub(crate) fn view(db: &Connection, id: &RunId, auth: &Authority) -> Result<RunV
     })
 }
 
+impl Store {
+    /// Return a bounded keyset page in the caller's workspace. Unbound legacy runs are owner-only.
+    pub fn list_runs(
+        &self,
+        auth: &Authority,
+        after: Option<&RunId>,
+        limit: usize,
+    ) -> Result<Vec<RunView>, RunError> {
+        auth.check(self, false)?;
+        if !(1..=101).contains(&limit) {
+            return Err(RunError::Invalid("invalid page limit"));
+        }
+        let mut stmt = self.connection.prepare(
+            "SELECT p.run_id,p.value,coalesce(q.session_id,w.session_id,
+                    (SELECT json_extract(m.value,'$.session_id') FROM views m
+                     WHERE m.run_id=p.run_id AND m.collection='message' ORDER BY m.key LIMIT 1))
+             FROM views p
+             LEFT JOIN run_requests q ON q.run_id=p.run_id
+             LEFT JOIN workflow_sessions w ON w.run_id=p.run_id
+             LEFT JOIN managed_sessions s ON s.id=coalesce(q.session_id,w.session_id)
+             LEFT JOIN fires f ON f.run_id=p.run_id
+             LEFT JOIN schedule_revisions rev ON rev.id=f.schedule_id AND rev.revision=f.schedule_revision
+             WHERE p.collection='run' AND p.key=p.run_id AND p.run_id>?1
+               AND (?2 IS NULL OR coalesce(s.workspace,json_extract(rev.definition,'$.workspace_id'))=?2)
+             ORDER BY p.run_id LIMIT ?3"
+        )?;
+        let rows = stmt.query_map(
+            params![
+                after.map_or("", RunId::as_str),
+                auth.workspace.as_ref().map(WorkspaceId::as_str),
+                limit as i64
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        rows.map(|row| {
+            let (id, value, session) = row?;
+            let p: Projection = serde_json::from_str(&value)?;
+            let session = session.unwrap_or_else(|| id.replacen("run_", "ses_", 1));
+            Ok(RunView {
+                id: parse_id(id)?,
+                session_id: parse_id(session)?,
+                generation: p.generation,
+                last_seq: p.last_seq,
+                state: p.state.ok_or(Error::Invalid)?,
+            })
+        })
+        .collect()
+    }
+}
+
 fn key_valid(key: &str) -> bool {
     (22..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
 }

@@ -28,3 +28,5 @@ mod selected_files;
 pub mod telemetry;
 
 pub mod workspace_service;
+
+pub mod pagination;

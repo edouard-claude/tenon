@@ -345,9 +345,18 @@ impl Client {
                 h.get(&path).await
             }
             Backend::Embedded(e) => {
-                let after = cursor.unwrap_or("").to_owned();
+                let cursor = cursor.map(str::to_owned);
                 e.owner(move |db, inner| {
                     let mut items = Vec::new();
+                    let key = inner.pagination_key.as_bytes();
+                    let actor = &inner.authority.principal;
+                    let after = cursor
+                        .map(|c| {
+                            tenon_runtime::pagination::decode(key, actor, kind.path(), &c)
+                                .ok_or_else(|| service(400, "invalid_request"))
+                        })
+                        .transpose()?
+                        .unwrap_or_default();
                     let mut size = 0;
                     let mut more = false;
                     let mut push = |v: Value| -> Result<bool> {
@@ -363,6 +372,37 @@ impl Client {
                         Ok(true)
                     };
                     match kind {
+                        Catalog::Runs => {
+                            let after = if after.is_empty() {
+                                None
+                            } else {
+                                Some(after.parse().map_err(|_| Error::Protocol)?)
+                            };
+                            for v in db.list_runs(
+                                &inner.authority,
+                                after.as_ref(),
+                                usize::from(limit) + 1,
+                            )? {
+                                if !push(wire(v)?)? {
+                                    break;
+                                }
+                            }
+                        }
+                        Catalog::Workspaces => {
+                            let after = if after.is_empty() {
+                                None
+                            } else {
+                                Some(after.parse().map_err(|_| Error::Protocol)?)
+                            };
+                            for v in db
+                                .workspace_records(after.as_ref(), usize::from(limit) + 1)
+                                .map_err(|_| Error::Unavailable)?
+                            {
+                                if !push(v)? {
+                                    break;
+                                }
+                            }
+                        }
                         Catalog::Workflows => {
                             let mut next = Some(after);
                             while let Some(last) = next {
@@ -426,10 +466,9 @@ impl Client {
                     }
                     let next_cursor = more
                         .then(|| {
-                            items
-                                .last()
-                                .and_then(|v| v["id"].as_str())
-                                .map(str::to_owned)
+                            items.last().and_then(|v| v["id"].as_str()).map(|last| {
+                                tenon_runtime::pagination::encode(key, actor, kind.path(), last)
+                            })
                         })
                         .flatten();
                     Ok(Page { items, next_cursor })

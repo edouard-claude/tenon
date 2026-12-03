@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 use tenon_runtime::config::ConfigRevision;
+use tenon_sdk::operator::Catalog;
 use tenon_sdk::{
     Client, Counter, Error, RunState, StartRun, StartSession, WorkspaceId, request_key,
 };
@@ -28,6 +29,25 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
         )
         .await
         .unwrap();
+    let workspaces = client
+        .list_resources(Catalog::Workspaces, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(workspaces.items.len(), 1);
+    let continuation = workspaces.next_cursor.unwrap();
+    let next = client
+        .list_resources(Catalog::Workspaces, Some(&continuation), 1)
+        .await
+        .unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert!(next.next_cursor.is_none());
+    assert!(workspaces.items[0]["id"].as_str().unwrap() < next.items[0]["id"].as_str().unwrap());
+    assert!(matches!(
+        client
+            .list_resources(Catalog::Runs, Some(&continuation), 1)
+            .await,
+        Err(Error::Service { status: 400, .. })
+    ));
     let key = request_key();
     let req = StartRun {
         session_id: session.id.clone(),
@@ -87,6 +107,29 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
     let inspect = run.inspect().await.unwrap();
     assert_eq!(inspect.run.id, run.id);
     assert!(inspect.pinned_revisions.unwrap()["config"].is_string());
+    let mut listed = Vec::new();
+    let mut page_cursor = None;
+    loop {
+        let page = client
+            .list_resources(Catalog::Runs, page_cursor.as_deref(), 1)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        listed.push(page.items.into_iter().next().unwrap());
+        page_cursor = page.next_cursor;
+        if page_cursor.is_none() {
+            break;
+        }
+    }
+    assert!(
+        listed
+            .windows(2)
+            .all(|w| w[0]["id"].as_str().unwrap() < w[1]["id"].as_str().unwrap())
+    );
+    for handle in [&run, &handle] {
+        let expected = serde_json::to_value(handle.status().await.unwrap()).unwrap();
+        assert!(listed.contains(&expected));
+    }
     let seq = final_message.unwrap();
     let key = request_key();
     let fork = client
@@ -260,7 +303,7 @@ async fn scoped_access(
     let run = owner
         .start(
             StartRun {
-                session_id: session.id,
+                session_id: session.id.clone(),
                 agent: "deferred".into(),
                 input: "scope check".into(),
                 contract_revision: None,
@@ -281,10 +324,78 @@ async fn scoped_access(
         Err(Error::Service { status: 403, .. })
     ));
     let other = issue(other_ws.as_str(), "operator");
-    let foreign = Client::remote(origin, other["token"].as_str().unwrap())
+    let neighbor = Client::remote(origin, other["token"].as_str().unwrap())
         .await
-        .unwrap()
-        .run(run.id.clone());
+        .unwrap();
+    let other_session = neighbor
+        .create_session(
+            StartSession {
+                workspace_id: other_ws,
+                title: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let other_run = neighbor
+        .start(
+            StartRun {
+                session_id: other_session.id,
+                agent: "deferred".into(),
+                input: "neighbor".into(),
+                contract_revision: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let sibling = owner
+        .start(
+            StartRun {
+                session_id: session.id,
+                agent: "deferred".into(),
+                input: "second visible".into(),
+                contract_revision: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let page = viewer.list_resources(Catalog::Runs, None, 1).await.unwrap();
+    let continuation = page.next_cursor.unwrap();
+    let next = viewer
+        .list_resources(Catalog::Runs, Some(&continuation), 1)
+        .await
+        .unwrap();
+    assert!(next.next_cursor.is_none());
+    let mut expected = [run.id.as_str(), sibling.id.as_str()];
+    expected.sort();
+    assert_eq!(
+        [
+            page.items[0]["id"].as_str().unwrap(),
+            next.items[0]["id"].as_str().unwrap()
+        ],
+        expected
+    );
+    let neighbors = neighbor
+        .list_resources(Catalog::Runs, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(neighbors.items.len(), 1);
+    assert_eq!(neighbors.items[0]["id"], other_run.id.as_str());
+    for other_scope in [&neighbor, owner] {
+        assert!(matches!(
+            other_scope
+                .list_resources(Catalog::Runs, Some(&continuation), 1)
+                .await,
+            Err(Error::Service { status: 400, .. })
+        ));
+    }
+    assert!(matches!(
+        viewer.list_resources(Catalog::Workspaces, None, 50).await,
+        Err(Error::Service { status: 403, .. })
+    ));
+    let foreign = neighbor.run(run.id.clone());
     assert!(matches!(
         foreign.status().await,
         Err(Error::Service { status: 404, .. })

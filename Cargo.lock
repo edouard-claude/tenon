@@ -2429,7 +2429,9 @@ dependencies = [
 name = "tenon-runtime"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "hmac",
  "jsonschema",
  "rustix",
  "serde",

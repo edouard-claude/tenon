@@ -80,6 +80,11 @@ fn event(db: &Store, view: &RunView, to: RunState) -> Event {
 fn durable_bounded_admission_and_wire_paging() {
     let (dir, mut db, auth, req) = fixture();
     let first = db.admit_run(&auth, req.clone(), K1, admission()).unwrap();
+    let page = db.list_runs(&auth, None, 100).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].id, first.id);
+    assert!(db.list_runs(&auth, Some(&first.id), 1).unwrap().is_empty());
+    assert!(db.list_runs(&auth, None, 102).is_err());
     let wire = serde_json::to_value(&first).unwrap();
     assert_eq!(
         wire,
@@ -128,6 +133,7 @@ fn durable_bounded_admission_and_wire_paging() {
         Err(RunError::Denied)
     ));
     viewer.workspace = Some("ws_00000000000000000000000000".parse().unwrap());
+    assert!(db.list_runs(&viewer, None, 1).unwrap().is_empty());
     assert!(matches!(
         db.run_view(&viewer, &first.id),
         Err(RunError::NotFound)

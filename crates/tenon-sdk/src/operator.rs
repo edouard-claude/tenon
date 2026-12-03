@@ -12,6 +12,8 @@ pub struct Page {
 }
 #[derive(Clone, Copy)]
 pub enum Catalog {
+    Runs,
+    Workspaces,
     Sessions,
     Models,
     Agents,
@@ -21,6 +23,8 @@ pub enum Catalog {
 impl Catalog {
     pub(super) fn path(self) -> &'static str {
         match self {
+            Self::Runs => "runs",
+            Self::Workspaces => "workspaces",
             Self::Sessions => "sessions",
             Self::Models => "models",
             Self::Agents => "agents",
@@ -43,7 +47,7 @@ impl Operator {
         })
     }
     pub async fn list(&self, kind: Catalog, cursor: Option<&str>) -> Result<Page> {
-        self.runs.list_resources(kind, cursor, 20).await
+        self.runs.list_resources(kind, cursor, 50).await
     }
     pub async fn agent(&self, name: &str) -> Result<Value> {
         Ok(self
