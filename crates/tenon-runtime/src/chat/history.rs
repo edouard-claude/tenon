@@ -17,15 +17,15 @@ pub struct HistoryTurn {
 
 // Only transcript references are captured. Future branch execution starts a fresh run.
 #[derive(Serialize, Deserialize)]
-struct TurnSnapshot {
-    source_session: SessionId,
-    run: RunId,
-    through_seq: Counter,
-    agent: String,
-    user: String,
-    assistant: Option<String>,
-    state: RunState,
-    checkpoint: Option<String>,
+pub(super) struct TurnSnapshot {
+    pub(super) source_session: SessionId,
+    pub(super) run: RunId,
+    pub(super) through_seq: Counter,
+    pub(super) agent: String,
+    pub(super) user: String,
+    pub(super) assistant: Option<String>,
+    pub(super) state: RunState,
+    pub(super) checkpoint: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -43,7 +43,7 @@ pub struct SessionExport {
     pub turns: Vec<HistoryTurn>,
 }
 
-fn transcript_refs(
+pub(super) fn transcript_refs(
     store: &Store,
     session: &SessionId,
     fork: Option<&FrozenSession>,
