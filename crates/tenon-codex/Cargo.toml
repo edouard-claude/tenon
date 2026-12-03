@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustix = { version = "1", features = ["fs"] }
 sha2="0.10"
 tempfile="3"
 jsonschema = { version = "0.33", default-features = false }

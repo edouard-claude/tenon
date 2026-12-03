@@ -34,6 +34,46 @@ impl Companion {
             && !self.model.chars().any(char::is_control)
     }
 }
+/// Verify the immutable executable profile while copying the exact opened bytes.
+fn copy_pinned_binary(path: &Path, output: &mut impl Write) -> Result<(), Error> {
+    use rustix::fs::{Mode, OFlags, open};
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|_| Error::UnsupportedBinary)?;
+    let mut input = File::from(fd);
+    let meta = input.metadata().map_err(|_| Error::UnsupportedBinary)?;
+    const LIMIT: u64 = 512 << 20;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(Error::UnsupportedBinary);
+    }
+    let mut total = 0u64;
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = input.read(&mut buf).map_err(|_| Error::UnsupportedBinary)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > LIMIT {
+            return Err(Error::UnsupportedBinary);
+        }
+        hash.update(&buf[..n]);
+        output.write_all(&buf[..n]).map_err(|_| Error::Path)?;
+    }
+    if format!("{:x}", hash.finalize()) != LINUX_BINARY {
+        return Err(Error::UnsupportedBinary);
+    }
+    Ok(())
+}
+
+pub fn verify_linux_binary(path: &Path) -> Result<(), Error> {
+    copy_pinned_binary(path, &mut std::io::sink())
+}
+
 pub struct Container {
     files: tempfile::TempDir,
     binary: PathBuf,
@@ -51,27 +91,8 @@ impl Container {
         }
         let files = tempfile::tempdir().map_err(|_| Error::Path)?;
         let binary = files.path().join("codex");
-        let mut input = File::open(path).map_err(|_| Error::UnsupportedBinary)?;
-        let limit = 512 * 1024 * 1024;
         let mut out = File::create_new(&binary).map_err(|_| Error::Path)?;
-        let mut total = 0usize;
-        let mut hash = Sha256::new();
-        let mut buf = [0; 64 * 1024];
-        loop {
-            let size = input.read(&mut buf).map_err(|_| Error::UnsupportedBinary)?;
-            if size == 0 {
-                break;
-            }
-            total += size;
-            if total > limit {
-                return Err(Error::UnsupportedBinary);
-            }
-            hash.update(&buf[..size]);
-            out.write_all(&buf[..size]).map_err(|_| Error::Path)?;
-        }
-        if format!("{:x}", hash.finalize()) != LINUX_BINARY {
-            return Err(Error::UnsupportedBinary);
-        }
+        copy_pinned_binary(path, &mut out)?;
         out.set_permissions(fs::Permissions::from_mode(0o555))
             .map_err(|_| Error::Path)?;
         drop(out);

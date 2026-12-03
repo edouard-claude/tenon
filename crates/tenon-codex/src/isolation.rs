@@ -10,7 +10,7 @@ pub const SCHEMA_SHA256: &str = "b10b8bc4435e24ea060b2b3f5e6126f651f6412f5c94929
 pub const BINARY_SHA256: &str = "07d2b5b341ca6ec990d603d0ad616dfb7722c59e04bdc8bcce0de254ba089f38";
 
 /// Evidence supplied by the trusted isolation backend for the executable it
-/// actually launches. Only the inspected macOS artifact has a pin.
+/// actually launches. The inspected Linux and macOS artifacts have separate pins.
 pub struct PinEvidence {
     pub version: String,
     pub schema_sha256: String,
