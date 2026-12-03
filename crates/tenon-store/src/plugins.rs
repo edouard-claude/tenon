@@ -12,6 +12,30 @@ pub struct PluginRevision {
     pub active: bool,
 }
 
+pub struct PluginStatus {
+    pub staged: PluginRevision,
+    pub active: Option<PluginRevision>,
+    pub epoch: i64,
+}
+
+fn state(db: &Connection, id: &str) -> Result<PluginStatus, Error> {
+    let staged = read(db, id, None)?;
+    let (active, epoch): (Option<String>, i64) = db.query_row(
+        "SELECT p.active,(SELECT max(seq) FROM plugin_audit WHERE id=p.id)
+         FROM plugins p WHERE p.id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(PluginStatus {
+        staged,
+        active: active
+            .as_deref()
+            .map(|rev| read(db, id, Some(rev)))
+            .transpose()?,
+        epoch,
+    })
+}
+
 fn read(db: &Connection, id: &str, revision: Option<&str>) -> Result<PluginRevision, Error> {
     db.query_row(
         "SELECT v.version,v.revision,v.component_digest,coalesce(p.active=v.revision,0)
@@ -77,12 +101,16 @@ impl Store {
         read(&self.connection, id, revision)
     }
 
+    pub fn plugin_status(&self, id: &str) -> Result<PluginStatus, Error> {
+        state(&self.connection, id)
+    }
+
     pub fn plugin_ids(&self, after: &str, limit: u8) -> Result<Vec<String>, Error> {
         let mut statement = self
             .connection
             .prepare("SELECT id FROM plugins WHERE id>?1 ORDER BY id LIMIT ?2")?;
         Ok(statement
-            .query_map(params![after, limit.min(100)], |r| r.get(0))?
+            .query_map(params![after, limit.min(101)], |r| r.get(0))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -93,9 +121,33 @@ impl Store {
         revision: &str,
         enable: bool,
     ) -> Result<PluginRevision, Error> {
+        self.change_activation(id, revision, enable, None)
+    }
+
+    /// An operator form applies only to the staged/active pair that was inspected.
+    pub fn change_activation(
+        &mut self,
+        id: &str,
+        revision: &str,
+        enable: bool,
+        expected_epoch: Option<i64>,
+    ) -> Result<PluginRevision, Error> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected_epoch {
+            let current = state(&tx, id)?;
+            let target = if enable {
+                Some(&current.staged)
+            } else {
+                current.active.as_ref()
+            };
+            if current.epoch != expected
+                || target.is_none_or(|v| v.revision != revision || v.active == enable)
+            {
+                return Err(Error::Stale);
+            }
+        }
         let mut view = read(&tx, id, Some(revision))?;
         let changed = if enable {
             tx.execute(

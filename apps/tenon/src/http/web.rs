@@ -20,6 +20,7 @@ use tenon_runtime::chat::{self, ChatError};
 use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
 mod catalog;
+mod integrations;
 mod live;
 pub(super) mod schedules;
 use live::LiveRun;
@@ -47,6 +48,7 @@ pub(super) fn routes() -> Router<Api> {
     routes
         .merge(catalog::routes())
         .merge(schedules::routes())
+        .merge(integrations::routes())
         .route("/", get(|| async { Redirect::to("/sessions") }))
         .route(
             css_path(),

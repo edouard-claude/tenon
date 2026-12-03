@@ -934,3 +934,183 @@ fn scheduled_http_mutations_bind_keys_and_replay_original_revisions() {
     assert_eq!(server.get("/v1/doctor").body["journal"], "verified");
     assert_eq!(server.get("/v1/audit").status, 200);
 }
+
+#[test]
+fn operator_integrations_bind_actions_to_revisions_and_hide_parameters() {
+    use tenon_store::{Store, mcp::Definition};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let registered = db.register_workspace(workspace.path(), "scope").unwrap();
+    let component = db
+        .put_artifact("application/wasm", b"test component")
+        .unwrap();
+    let mut manifest: Value =
+        serde_json::from_str(include_str!("../../../examples/plugins/echo/manifest.json")).unwrap();
+    manifest["sha256"] = json!(component.digest);
+    manifest["operations"][0]["input_schema"]["default"] = json!("private-schema-default");
+    let mut stage = |id: &str, version: &str, enable: bool| {
+        manifest["id"] = json!(id);
+        manifest["version"] = json!(version);
+        let artifact = db
+            .put_artifact("application/json", &serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        db.stage_plugin(id, version, &artifact.digest, &component.digest)
+            .unwrap();
+        if enable {
+            db.set_plugin_active(id, &artifact.digest, true).unwrap();
+        }
+        artifact.digest
+    };
+    let active = stage("echo", "1.0.0", true);
+    let staged = stage("echo", "2.0.0", false);
+    stage("second", "1.0.0", false);
+    db.mcp_register(
+        "tools",
+        &Definition::StreamableHttp {
+            url: "https://example.test/private-endpoint".into(),
+            secret_ref: Some("private-secret".into()),
+        },
+        None,
+    )
+    .unwrap();
+    db.mcp_register(
+        "stdio",
+        &Definition::Stdio {
+            command: "/private/command".into(),
+            args: vec!["private-argument".into()],
+        },
+        None,
+    )
+    .unwrap();
+    drop(db);
+    let server = Server::start_with(dir);
+    assert_eq!(
+        server.browse("GET", "/plugins", "", &[]).headers["location"],
+        "/login"
+    );
+    let cookie = server.browser_session();
+    let get = |path: &str| server.browse("GET", path, &cookie, &[]);
+    assert!(
+        get("/plugins")
+            .body
+            .as_str()
+            .unwrap()
+            .contains("Earlier revision active")
+    );
+    let page = get("/plugins/echo");
+    assert!(page.body.as_str().unwrap().contains(&active));
+    assert!(page.body.as_str().unwrap().contains(&staged));
+    let submit = |path: &str, id: &str, page: &Reply, revision: &str, action: &str, csrf: &str| {
+        server
+            .browse(
+                "POST",
+                path,
+                &cookie,
+                &[
+                    ("csrf", csrf),
+                    ("id", id),
+                    ("revision", revision),
+                    ("action", action),
+                    ("epoch", hidden(page, "epoch")),
+                ],
+            )
+            .status
+    };
+    let csrf = hidden(&page, "csrf");
+    assert_eq!(
+        submit("/plugins/echo", "second", &page, &staged, "activate", csrf),
+        400
+    );
+    assert_eq!(
+        submit("/plugins/echo", "echo", &page, &staged, "activate", "bad"),
+        403
+    );
+    assert_eq!(
+        submit("/plugins/echo", "echo", &page, &active, "activate", csrf),
+        409
+    );
+    assert_eq!(
+        submit("/plugins/echo", "echo", &page, &staged, "activate", csrf),
+        303
+    );
+    assert_eq!(
+        submit("/plugins/echo", "echo", &page, &active, "disable", csrf),
+        409
+    );
+    let fresh = get("/plugins/echo");
+    assert_eq!(
+        submit("/plugins/echo", "echo", &fresh, &staged, "disable", csrf),
+        303
+    );
+    let plugins = server.get("/v1/plugins?limit=1");
+    assert_eq!(plugins.body["items"][0]["id"], "echo");
+    assert!(!plugins.body.to_string().contains("private-schema-default"));
+    let cursor = plugins.body["next_cursor"].as_str().unwrap();
+    assert_eq!(
+        server
+            .get(&format!("/v1/plugins?limit=1&cursor={cursor}"))
+            .body["items"][0]["id"],
+        "second"
+    );
+    assert_eq!(server.get("/v1/plugins/echo").body["status"], "inactive");
+    assert_eq!(server.get("/v1/plugins/unknown").status, 404);
+    for name in ["tools", "stdio"] {
+        let path = format!("/mcp-connections/{name}");
+        let rest = format!("/v1/mcp/{name}");
+        let page = get(&path);
+        let info = server.get(&rest);
+        for reply in [&page, &info] {
+            assert_eq!(reply.status, 200);
+            for private in [
+                "private-endpoint",
+                "private-secret",
+                "/private/command",
+                "private-argument",
+            ] {
+                assert!(!reply.body.to_string().contains(private));
+            }
+        }
+        let rev = hidden(&page, "revision");
+        assert_eq!(submit(&path, name, &page, rev, "revoke", csrf), 303);
+        assert_eq!(server.get(&rest).body["status"], "revoked");
+        assert_eq!(submit(&path, name, &page, rev, "activate", csrf), 409);
+        let fresh = get(&path);
+        assert_eq!(submit(&path, name, &fresh, rev, "activate", csrf), 303);
+        assert_eq!(server.get(&rest).body["status"], "enabled");
+    }
+    let host = server.addr.to_string();
+    for role in ["viewer", "operator"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(server._dir.path())
+            .args([
+                "token",
+                "issue",
+                "--workspace",
+                registered.id.as_str(),
+                "--role",
+                role,
+                "--origin",
+                &format!("http://{host}"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let auth = format!("Bearer {}", result["token"].as_str().unwrap());
+        for path in ["/v1/plugins", "/v1/mcp/tools"] {
+            assert_eq!(
+                server
+                    .raw("GET", path, &host, &[("Authorization", &auth)], &[])
+                    .status,
+                403
+            );
+        }
+    }
+}

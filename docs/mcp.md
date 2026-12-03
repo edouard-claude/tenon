@@ -74,3 +74,18 @@ the arguments and commits the intent and single-use claim before submitting
 reply records an unknown outcome and quarantines the run. Receipts reference
 the bounded protocol result in the artifact store. A repeat dispatch cannot
 send the call again.
+
+The owner console lists registered connections at `/mcp-connections` and
+staged and active plugin revisions at `/plugins`. The connection page shows
+its transport, revision, epoch and catalog digest. Revoking clears the
+catalog and changes the epoch. Reactivating the stored definition starts a
+fresh epoch and requires fresh discovery. Plugin activation selects the
+inspected staged manifest. Disabling targets the active manifest, even
+when a newer revision has already been staged. A stale form returns 409.
+
+Owner status endpoints are `GET /v1/plugins`, `GET /v1/plugins/{name}`
+and `GET /v1/mcp/{name}`. The plugin list supports `limit` and an opaque
+`cursor`. Status responses carry an `X-Tenon-Redacted` header. They omit
+plugin operation schema contents, MCP command arguments, endpoint paths
+and secret references. A stdio command is shown as `[redacted]`.
+The JSON-RPC transport remains at `/v1/mcp`.

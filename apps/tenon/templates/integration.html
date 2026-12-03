@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block content %}
+<section class="card"><dl>
+<dt>Status</dt><dd>{{ status }}</dd>
+{% for (label, value) in fields %}<dt>{{ label }}</dt><dd><code>{{ value }}</code></dd>{% endfor %}
+</dl></section>
+{% for action in actions %}
+<form class="card" method="post">
+<input type="hidden" name="csrf" value="{{ page.csrf }}">
+<input type="hidden" name="id" value="{{ page.title }}">
+<input type="hidden" name="revision" value="{{ action.revision }}">
+<input type="hidden" name="epoch" value="{{ epoch }}">
+<button name="action" value="{{ action.verb }}">{{ action.label }}</button>
+</form>
+{% endfor %}
+{% endblock %}
