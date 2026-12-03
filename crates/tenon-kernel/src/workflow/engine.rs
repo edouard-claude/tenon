@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use tenon_protocol::workflow::{Condition, Join, Node, Workflow};
 use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NodePhase {
     Pending,
     Ready,
@@ -140,6 +141,49 @@ impl<'a> WorkflowExecution<'a> {
             capacity: usize::from(workflow.max_parallel),
             cancelling: false,
         })
+    }
+
+    /// Restore a node from a verified, pinned journal. Frozen bindings are
+    /// reproducible from the immutable inputs and settled ancestor outputs.
+    pub fn restore_node(
+        &mut self,
+        node: &str,
+        phase: NodePhase,
+        ordinal: u8,
+        output: Option<Value>,
+    ) -> Result<(), FeedbackError> {
+        let slot = self.slots.get_mut(node).ok_or(FeedbackError::Stale)?;
+        if ordinal > slot.definition.retries + 1
+            || (matches!(
+                phase,
+                NodePhase::Running
+                    | NodePhase::WaitingGate
+                    | NodePhase::Succeeded
+                    | NodePhase::BlockedUnknown
+            ) && ordinal == 0)
+        {
+            return Err(FeedbackError::Stale);
+        }
+        slot.phase = phase;
+        slot.ordinal = ordinal;
+        if let Some(value) = output {
+            self.outputs.insert(node.to_owned(), value);
+        }
+        Ok(())
+    }
+
+    pub fn frozen_inputs(&self, node: &str) -> Result<BTreeMap<String, Value>, FeedbackError> {
+        let definition = self.slots.get(node).ok_or(FeedbackError::Stale)?.definition;
+        definition
+            .inputs
+            .iter()
+            .map(|(port, binding)| {
+                let value = binding
+                    .resolve(&self.inputs, &self.outputs)
+                    .map_err(|_| FeedbackError::Stale)?;
+                Ok((port.clone(), value.clone()))
+            })
+            .collect()
     }
 
     pub fn node_phase(&self, id: &str) -> Option<NodePhase> {
@@ -336,6 +380,9 @@ impl<'a> WorkflowExecution<'a> {
             Completion::Cancelled => return Err(FeedbackError::Stale),
         };
         slot.phase = phase;
+        if phase.settled() {
+            slot.bindings = None;
+        }
         if let Some(value) = output {
             self.outputs.insert(execution.node.clone(), value);
         }
