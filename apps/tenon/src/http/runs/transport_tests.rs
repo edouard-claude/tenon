@@ -247,6 +247,25 @@ async fn reconnect_after_committed_final_message_before_sse_notification_dispatc
     drop(first);
     let mut original = None;
     for _ in 0..2 {
+        let db = timeout(TIME, async {
+            loop {
+                match Store::open(&f.root.path().join("home")) {
+                    Ok(db) => break db,
+                    Err(tenon_store::Error::Busy) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        db.verify_projections().unwrap();
+        assert_eq!(
+            db.run_projection(&run.id).unwrap().state,
+            Some(RunState::Succeeded)
+        );
+        drop(db);
         let server = Server::start(f.root.path(), false);
         let op = Operator::connect(&server.origin, TOKEN).await.unwrap();
         let run = op.runs.run(run.id.clone());
