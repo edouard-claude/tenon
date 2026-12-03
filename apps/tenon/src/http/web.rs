@@ -19,6 +19,7 @@ use tenon_core::{Counter, RunId, SessionId};
 use tenon_runtime::chat::{self, ChatError};
 use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
+mod audit;
 mod catalog;
 mod contracts;
 mod integrations;
@@ -49,6 +50,7 @@ pub(super) fn routes() -> Router<Api> {
     }
     routes
         .merge(catalog::routes())
+        .merge(audit::routes())
         .merge(contracts::routes())
         .merge(settings::routes())
         .merge(schedules::routes())

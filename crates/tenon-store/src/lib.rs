@@ -144,6 +144,26 @@ impl Store {
         Ok(())
     }
 
+    pub fn runs_awaiting_approval(
+        &self,
+        after: Option<&RunId>,
+        limit: u8,
+    ) -> Result<Vec<RunId>, Error> {
+        if !(1..=101).contains(&limit) {
+            return Err(Error::Invalid);
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT run_id FROM views WHERE collection='run' AND key=run_id
+             AND json_extract(value,'$.state')='awaiting_approval' AND run_id>?1
+             ORDER BY run_id LIMIT ?2",
+        )?;
+        let ids = statement.query_map(params![after.map_or("", RunId::as_str), limit], |row| {
+            row.get::<_, String>(0)
+        })?;
+        ids.map(|id| id?.parse().map_err(|_| Error::Invalid))
+            .collect()
+    }
+
     /// Bounded operator audit metadata. Omit message contents and effect arguments.
     pub fn audit_page(&self, after: u64, limit: usize) -> Result<Vec<serde_json::Value>, Error> {
         if !(1..=101).contains(&limit) || after > i64::MAX as u64 {

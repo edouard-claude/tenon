@@ -1691,6 +1691,23 @@ fn workflow_launch_binds_session_and_admits_once_before_background_execution() {
     );
     let cookie = server.browser_session();
     let path = format!("/runs/{id}");
+    let approvals = || {
+        server
+            .browse("GET", "/approvals", &cookie, &[])
+            .body
+            .as_str()
+            .unwrap()
+            .contains(id)
+    };
+    assert!(approvals());
+    assert!(
+        server
+            .browse("GET", "/audit", &cookie, &[])
+            .body
+            .as_str()
+            .unwrap()
+            .contains(id)
+    );
     let page = server.browse("GET", &path, &cookie, &[]);
     assert!(page.body.as_str().unwrap().contains("Approve?"));
     let decide = |csrf| {
@@ -1716,6 +1733,7 @@ fn workflow_launch_binds_session_and_admits_once_before_background_execution() {
         server.get(&format!("/v1/runs/{id}")).body["state"],
         "succeeded"
     );
+    assert!(!approvals());
     let audit = server.get("/v1/audit?limit=1").body;
     assert_eq!(audit["items"][0]["run_id"], id);
     assert!(audit["next_cursor"].is_string());
