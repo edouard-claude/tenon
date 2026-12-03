@@ -193,7 +193,9 @@ def exercise(binary, chrome, directory):
         browser.call("Page.navigate", url=editor)
         browser.wait_for("!!document.querySelector('#definition')")
         assert browser.evaluate("document.querySelector('#graph-controls').hidden")
-        fallback = dict(example, max_parallel=3)
+        fallback = dict(example, max_parallel=3,
+                        nodes=[{"id": "approval", "kind": "gate", "target": "Publish?",
+                                "inputs": {"proposal": {"input_pointer": "/proposal"}}}], edges=[])
         browser.value("#definition", json.dumps(fallback))
         browser.activate("#definition-form button")
         browser.wait_for("document.querySelector('#definition') && JSON.parse(document.querySelector('#definition').defaultValue).max_parallel === 3")
@@ -211,6 +213,15 @@ def exercise(binary, chrome, directory):
         result = subprocess.run([binary,"--home",other_home,"workflow","import",exported],
                                 check=True, capture_output=True)
         assert json.loads(result.stdout)["revision"] == final["revision"]
+        def cli(*args):
+            return json.loads(subprocess.check_output([binary, "--home", other_home, *args]))
+        workspace = cli("workspace", "register", directory / "workspace", "--label", "Export verification")["id"]
+        run = cli("workflow", "run", "review", "--revision", final["revision"], "--workspace", workspace,
+                  "--inputs", '{"proposal":"verified"}')
+        assert run["state"] == "awaiting_approval"
+        done = cli("workflow", "gate", run["run_id"], "approval", "grant", "--ordinal", "1",
+                   "--generation", run["generation"])
+        assert done["state"] == "succeeded"
 
 
 def main():
@@ -231,7 +242,7 @@ def main():
         if args.binary is None:
             parser.error("the packaged binary path is required")
         exercise(args.binary.resolve(), args.chrome, pathlib.Path(tmp))
-    print("Packed browser graph, revision conflicts, verified assets and offline fallback passed.")
+    print("Packed graph, CLI round trip, streaming chat, event replay, cancellation and offline fallback passed.")
 
 
 if __name__ == "__main__":
