@@ -30,6 +30,10 @@ impl Store {
              FROM views v JOIN run_requests req ON req.run_id=v.run_id JOIN managed_sessions s ON s.id=req.session_id
              WHERE v.collection='run' AND v.key=v.run_id AND json_extract(v.value,'$.state')='queued'
                AND (?1 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM workflow_children c WHERE c.child=req.run_id))
+               AND NOT EXISTS(SELECT 1 FROM workflow_children child
+                 JOIN workflow_children sibling ON sibling.parent=child.parent
+                 JOIN views sv ON sv.run_id=sibling.child AND sv.key=sibling.child AND sv.collection='run'
+                 WHERE child.child=req.run_id AND json_extract(sv.value,'$.state')='blocked_unknown')
                AND (?1 IS NULL OR req.run_id=?1) AND req.agent IN (SELECT value FROM json_each(?2))
                AND NOT EXISTS (SELECT 1 FROM run_requests prior JOIN views pv ON pv.run_id=prior.run_id AND pv.collection='run' AND pv.key=pv.run_id
                  WHERE prior.session_id=req.session_id AND prior.rowid<req.rowid AND json_extract(pv.value,'$.state') NOT IN ('succeeded','failed','cancelled'))

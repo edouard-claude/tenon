@@ -828,3 +828,144 @@ fn contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_cor
         .unwrap();
     assert_eq!(claims, 1);
 }
+
+#[tokio::test]
+async fn independent_agents_overlap_within_both_dag_and_worker_capacity() {
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::timeout;
+    for (dag_capacity, worker_capacity, queue_capacity, batches, lose_receipt) in [
+        (2, 3, 3, vec![2, 1], false),
+        (3, 2, 3, vec![2, 1], false),
+        (3, 3, 1, vec![1, 1, 1], false),
+        (3, 1, 3, vec![1], true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let nodes: Vec<_> = ["one","two","three"].into_iter().map(|id| {
+            json!({"id":id,"kind":"agent","target":"reader","inputs":{"text":{"literal":id}}})
+        }).collect();
+        let def = json!({"version":1,"id":"parallel","max_parallel":dag_capacity,"nodes":nodes,"edges":[]});
+        let (home, ws, rev) = setup(tmp.path(), &def);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = tmp.path().join("local.toml");
+        fs::write(
+            &config,
+            format!(
+                r#"version=1
+[limits]
+max_runs={worker_capacity}
+max_queued={queue_capacity}
+[models.local]
+kind="mlx"
+model="test"
+endpoint="http://{}/v1"
+[agents.reader]
+model="local"
+instructions="read"
+[agents.reader.limits]
+max_tokens=512
+max_turns=1
+wall_seconds=12
+"#,
+                listener.local_addr().unwrap()
+            ),
+        )
+        .unwrap();
+        let db_path = home.join("tenon.sqlite");
+        let job = tokio::task::spawn_blocking(move || {
+            run(
+                &home,
+                &[
+                    "--config",
+                    config.to_str().unwrap(),
+                    "workflow",
+                    "run",
+                    "parallel",
+                    "--revision",
+                    &rev,
+                    "--workspace",
+                    &ws,
+                ],
+            )
+        });
+        let mut unserved = 3;
+        for batch in batches {
+            let mut pending = Vec::new();
+            for _ in 0..batch {
+                let (socket, _) = timeout(Duration::from_secs(6), listener.accept())
+                    .await
+                    .expect("concurrent requests were not dispatched")
+                    .unwrap();
+                let mut request = BufReader::new(socket);
+                let mut size = None;
+                loop {
+                    let mut header = String::new();
+                    assert!(request.read_line(&mut header).await.unwrap() > 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = header.to_ascii_lowercase().strip_prefix("content-length: ") {
+                        size = Some(n.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; size.unwrap()];
+                request.read_exact(&mut body).await.unwrap();
+                pending.push(request.into_inner());
+            }
+            unserved -= batch;
+            if unserved > 0 {
+                assert!(
+                    timeout(Duration::from_millis(120), listener.accept())
+                        .await
+                        .is_err(),
+                    "third branch exceeded the tighter capacity"
+                );
+            }
+            let body = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            if lose_receipt {
+                drop(pending);
+                break;
+            }
+            for mut socket in pending {
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+        }
+        let result = job.await.unwrap();
+        if lose_receipt {
+            assert_eq!(result["state"], "blocked_unknown");
+            let db = rusqlite::Connection::open(&db_path).unwrap();
+            let cancelled: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM workflow_children c JOIN views v
+                ON v.run_id=c.child AND v.key=c.child AND v.collection='run' WHERE c.parent=?1
+                AND json_extract(v.value,'$.state')='cancelled'",
+                    [result["run_id"].as_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(cancelled, 2);
+            assert!(
+                timeout(Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err()
+            );
+            continue;
+        }
+        assert_eq!(result["state"], "succeeded");
+        assert!(
+            result["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|n| n["phase"] == "succeeded")
+        );
+    }
+}

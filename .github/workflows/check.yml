@@ -56,6 +56,11 @@ jobs:
           echo "$digest  $RUNNER_TEMP/$archive.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/$archive.zip" -d "$RUNNER_TEMP"
           bash scripts/test-browser-ci.sh "$RUNNER_TEMP/$archive/chrome-headless-shell" target/dist/tenon
+      - uses: astral-sh/setup-uv@v6
+      - name: Exercise the packed binary in pinned offline Firefox
+        run: |
+          uvx --from playwright==1.65.3 playwright install --with-deps firefox
+          uv run --locked --script scripts/test-packed-web.py target/dist/tenon --firefox
       - name: Verify packaged files and project license
         run: |
           target=$(rustc -vV | awk '/^host:/ {print $2}')

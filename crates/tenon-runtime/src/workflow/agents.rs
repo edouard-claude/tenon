@@ -4,7 +4,7 @@ use crate::{
     runs::{Authority, RunService, StartRun, StartSession},
 };
 use sha2::{Digest, Sha256};
-use tenon_store::runs::ParentNode;
+use tenon_store::runs::{ParentNode, RunError};
 
 pub(super) fn validate_profile<'a>(
     cfg: Option<&'a ConfigRevision>,
@@ -26,8 +26,8 @@ pub(super) fn validate_profile<'a>(
     Ok(agent)
 }
 impl Coordinator<'_> {
-    /// Return true when the DAG is waiting on an admitted worker request.
-    pub(super) fn agent(&mut self, execution: &ExecutionId, input: &Value) -> Result<bool, Error> {
+    /// Record admitted child work for this pass and settle completed children.
+    pub(super) fn agent(&mut self, execution: &ExecutionId, input: &Value) -> Result<(), Error> {
         let ordinal = execution.ordinal;
         let id = &execution.node;
         let n = self
@@ -51,18 +51,18 @@ impl Coordinator<'_> {
                             "agent_output",
                             Some(digest),
                         )?;
-                        return Ok(false);
+                        return Ok(());
                     }
                 }
                 RunState::Queued | RunState::Running | RunState::Cancelling => {
                     if !self.store.child_authorized(&child.run)? {
                         self.store.cancel_child(&child.run)?;
                         if child.state == RunState::Queued {
-                            return Ok(false);
+                            return Ok(());
                         }
                     }
-                    self.next_child = Some(child.run);
-                    return Ok(true);
+                    self.pending_children.insert(id.clone(), Some(child.run));
+                    return Ok(());
                 }
                 RunState::BlockedUnknown => {
                     self.engine.complete(execution, Completion::Unknown)?;
@@ -73,7 +73,7 @@ impl Coordinator<'_> {
                         "agent_unknown",
                         None,
                     )?;
-                    return Ok(false);
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -85,7 +85,7 @@ impl Coordinator<'_> {
                 },
             )?;
             self.node(id, NodePhase::Failed, ordinal, "agent_closed", None)?;
-            return Ok(false);
+            return Ok(());
         }
         let profile = validate_profile(self.config, &n.target)?;
         let deadline = self.now()
@@ -93,7 +93,14 @@ impl Coordinator<'_> {
                 profile.limits.wall_seconds,
             )));
         if deadline <= self.now() {
-            return Err(Error::Limit);
+            self.engine.complete(
+                execution,
+                Completion::Failure {
+                    output: None,
+                    retry: tenon_kernel::workflow::RetryDisposition::Stop,
+                },
+            )?;
+            return self.node(id, NodePhase::Failed, ordinal, "agent_deadline", None);
         }
         let generation = self.store.run_projection(self.run)?.generation;
         let owner = Authority::local(self.store)?;
@@ -123,7 +130,7 @@ impl Coordinator<'_> {
             deadline: &deadline,
             tokens: profile.limits.max_tokens,
         };
-        let child = svc.start_bound_run(
+        let admission = svc.start_bound_run(
             StartRun {
                 session_id: session.id,
                 agent: n.target.clone(),
@@ -132,8 +139,33 @@ impl Coordinator<'_> {
             },
             &key,
             Some(&parent),
-        )?;
-        self.next_child = Some(child.id);
-        Ok(true)
+        );
+        match admission {
+            Ok(child) => {
+                self.pending_children.insert(id.clone(), Some(child.id));
+            }
+            Err(RunError::Capacity) => {
+                // Already admitted siblings can free capacity. Retry this node on the next pass.
+                self.pending_children.insert(id.clone(), None);
+            }
+            Err(RunError::Invalid(_)) => {
+                self.engine.complete(
+                    execution,
+                    Completion::Failure {
+                        output: None,
+                        retry: tenon_kernel::workflow::RetryDisposition::Stop,
+                    },
+                )?;
+                self.node(
+                    id,
+                    NodePhase::Failed,
+                    ordinal,
+                    "agent_admission_rejected",
+                    None,
+                )?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
     }
 }
