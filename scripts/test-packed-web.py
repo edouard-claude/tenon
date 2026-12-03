@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise a packaged Tenon binary in offline Chromium, using only Python's standard library."""
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["playwright==1.65.3"]
+# ///
+"""Exercise the packaged Tenon binary in an isolated, offline Chromium or Firefox."""
 import argparse
 import contextlib
 import fcntl
@@ -21,7 +25,24 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-class Browser:
+class BrowserControls:
+    def wait_for(self, condition):
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            if self.evaluate(condition):
+                return
+            time.sleep(.05)
+        raise AssertionError((condition, self.evaluate("document.body.innerText.slice(0, 800)")))
+
+    def activate(self, selector):
+        self.evaluate(f"document.querySelector({json.dumps(selector)}).focus()")
+        self.key()
+
+    def value(self, selector, value):
+        self.evaluate(f"document.querySelector({json.dumps(selector)}).value={json.dumps(value)}")
+
+
+class Chromium(BrowserControls):
     """Chrome DevTools pipe, isolated from the user's existing browser and profile."""
 
     def __init__(self, binary, profile):
@@ -79,25 +100,71 @@ class Browser:
             raise RuntimeError(reply["exceptionDetails"])
         return reply["result"].get("value")
 
-    def wait_for(self, condition):
-        end = time.monotonic() + 10
-        while time.monotonic() < end:
-            if self.evaluate(condition):
-                return
-            time.sleep(.05)
-        raise AssertionError((condition, self.evaluate("document.body.innerText.slice(0, 800)")))
-
     def key(self, key="Enter", code=13):
         for phase in ("keyDown", "keyUp"):
             self.call("Input.dispatchKeyEvent", type=phase, key=key, code=key,
                       text="\r" if phase == "keyDown" else "", windowsVirtualKeyCode=code)
 
-    def activate(self, selector):
-        self.evaluate(f"document.querySelector({json.dumps(selector)}).focus()")
-        self.key()
+    def navigate(self, url):
+        self.call("Page.navigate", url=url)
 
-    def value(self, selector, value):
-        self.evaluate(f"document.querySelector({json.dumps(selector)}).value={json.dumps(value)}")
+    def start(self):
+        target = self.call("Target.createTarget", url="about:blank")["targetId"]
+        self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+
+    def block_wasm(self):
+        self.call("Network.enable")
+        self.call("Network.setBlockedURLs", urls=["*.wasm"])
+        self.call("Network.setCacheDisabled", cacheDisabled=True)
+
+    def cookies(self, url):
+        return self.call("Network.getCookies", urls=[url])["cookies"]
+
+
+class Firefox(BrowserControls):
+    def __init__(self, origin):
+        from playwright.sync_api import sync_playwright
+
+        self.runtime = sync_playwright().start()
+        try:
+            self.browser = self.runtime.firefox.launch(headless=True)
+        except BaseException:
+            self.runtime.stop()
+            raise
+        self.origin = origin
+        self.without_wasm = False
+
+    def start(self):
+        self.context = self.browser.new_context(service_workers="block")
+        def local_only(route):
+            url = route.request.url
+            if url.startswith(self.origin + "/") and not (self.without_wasm and url.endswith(".wasm")):
+                route.continue_()
+            else:
+                route.abort()
+        self.context.route("**/*", local_only)
+        self.page = self.context.new_page()
+
+    def close(self):
+        try:
+            self.browser.close()
+        finally:
+            self.runtime.stop()
+
+    def evaluate(self, expression):
+        return self.page.evaluate(expression)
+
+    def navigate(self, url):
+        self.page.goto(url, wait_until="domcontentloaded")
+
+    def key(self, key="Enter"):
+        self.page.keyboard.press(key)
+
+    def block_wasm(self):
+        self.without_wasm = True
+
+    def cookies(self, url):
+        return self.context.cookies([url])
 
 
 class InferenceFixture(http.server.BaseHTTPRequestHandler):
@@ -169,7 +236,7 @@ def frame(stream):
 
 
 def chat_browser(browser, origin, provider, workspace, request, open_events):
-    browser.call("Page.navigate", url=origin + "/sessions/-/new")
+    browser.navigate(origin + "/sessions/-/new")
     browser.wait_for("!!document.querySelector('#workspace')")
     browser.value("#workspace", workspace)
     browser.activate("main button")
@@ -186,10 +253,10 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
         preview_id = json.loads(partial["data"])["message_id"]
     assert not browser.evaluate("!!document.querySelector('#live-answer partial')")
     # Switching views detaches the subscriber; the worker keeps its fenced run.
-    browser.call("Page.navigate", url=origin + "/runs/" + run)
+    browser.navigate(origin + "/runs/" + run)
     browser.wait_for("document.querySelector('#live-status')?.textContent.includes('Streaming')")
     assert request("/v1/runs/" + run)[0]["state"] == "running"
-    browser.call("Page.navigate", url=origin + session + "?run=" + run)
+    browser.navigate(origin + session + "?run=" + run)
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
     provider.finalize.set()
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial> saved <output>' && document.querySelector('#live-state').textContent === 'succeeded'")
@@ -204,11 +271,11 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
                for packet in replay if packet["event"] == "message.finalized")
     assert json.loads(replay[-1]["data"])["data"]["to"] == "succeeded"
     # Reopen the finalized inspector, then exercise an explicit cancellation on a fresh run.
-    browser.call("Page.navigate", url=origin + "/runs/" + run)
+    browser.navigate(origin + "/runs/" + run)
     browser.wait_for("document.querySelector('#summary-state')?.textContent==='succeeded'")
     assert not browser.evaluate("!!document.querySelector('#cancel-form')")
     provider.finalize.clear()
-    browser.call("Page.navigate", url=origin + session)
+    browser.navigate(origin + session)
     browser.wait_for("!!document.querySelector('#input')")
     browser.value("#input", "Cancel this turn")
     browser.activate("#composer button")
@@ -221,7 +288,7 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
 
 
 
-def exercise(binary, chrome, directory):
+def exercise(binary, browser_factory, directory):
     token = secrets.token_urlsafe(32)
     home = directory / "home"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -250,11 +317,10 @@ def exercise(binary, chrome, directory):
         route = "/v1/workflows/review"
         example = json.loads((ROOT / "specification/examples/workflow.json").read_text())
         old, etag = request(route, example, {"If-None-Match": "*"})
-        browser = Browser(chrome, directory / "profile")
+        browser = browser_factory(origin, directory / "profile")
         cleanup.callback(browser.close)
-        target = browser.call("Target.createTarget", url="about:blank")["targetId"]
-        browser.session = browser.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-        browser.call("Page.navigate", url=origin)
+        browser.start()
+        browser.navigate(origin)
         browser.wait_for("!!document.querySelector('#token')")
         code = subprocess.check_output([binary, "--home", home, "login-code", "--origin", origin], text=True).strip()
         browser.value("#token", code)
@@ -263,7 +329,7 @@ def exercise(binary, chrome, directory):
         editor = origin + "/workflows/review"
 
         def open_graph():
-            browser.call("Page.navigate", url=editor)
+            browser.navigate(editor)
             browser.wait_for("document.querySelector('#graph-controls')?.hidden === false")
 
         open_graph()
@@ -318,10 +384,8 @@ def exercise(binary, chrome, directory):
         chat_browser(browser, origin, provider, workspace, request, open_events)
 
         # Block the actual WASM request and check the progressively rendered form.
-        browser.call("Network.enable")
-        browser.call("Network.setBlockedURLs", urls=["*.wasm"])
-        browser.call("Network.setCacheDisabled", cacheDisabled=True)
-        browser.call("Page.navigate", url=editor)
+        browser.block_wasm()
+        browser.navigate(editor)
         browser.wait_for("!!document.querySelector('#definition')")
         assert browser.evaluate("document.querySelector('#graph-controls').hidden")
         fallback = dict(example, max_parallel=3,
@@ -334,7 +398,7 @@ def exercise(binary, chrome, directory):
         assert final["definition"]["max_parallel"] == 3
         # Export through the actual web route and validate/reimport with another home.
         exported = directory / "export.json"
-        cookies = browser.call("Network.getCookies", urls=[editor])["cookies"]
+        cookies = browser.cookies(editor)
         cookie = "; ".join(item["name"] + "=" + item["value"] for item in cookies)
         download = urllib.request.Request(editor + "/export", headers={"Cookie": cookie})
         with opener.open(download, timeout=5) as response:
@@ -358,13 +422,14 @@ def exercise(binary, chrome, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=pathlib.Path)
+    parser.add_argument("--firefox", action="store_true", help="use the Firefox revision bundled with pinned Playwright")
     parser.add_argument("--probe-chrome", action="store_true")
     parser.add_argument("--chrome", default=shutil.which("chromium") or shutil.which("google-chrome")
                         or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tenon-packed-") as tmp:
         if args.probe_chrome:
-            browser = Browser(args.chrome, pathlib.Path(tmp) / "profile")
+            browser = Chromium(args.chrome, pathlib.Path(tmp) / "profile")
             try:
                 browser.call("Target.createTarget", url="about:blank")
             finally:
@@ -372,7 +437,9 @@ def main():
             return
         if args.binary is None:
             parser.error("the packaged binary path is required")
-        exercise(args.binary.resolve(), args.chrome, pathlib.Path(tmp))
+        def browser_factory(origin, profile):
+            return Firefox(origin) if args.firefox else Chromium(args.chrome, profile)
+        exercise(args.binary.resolve(), browser_factory, pathlib.Path(tmp))
     print("Packed graph, CLI round trip, streaming chat, event replay, cancellation and offline fallback passed.")
 
 
