@@ -1,10 +1,12 @@
 //! A home owner shares one store across its transports and workers. Only local database phases
 //! run under the mutex. The provider future has no database handle.
+mod live;
 use crate::{
     chat::{self, ChatError},
     config::{ConfigRevision, Provider},
     runs::{Authority, RunError, RunView},
 };
+pub use live::{LiveText, Preview};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -125,15 +127,24 @@ pub async fn run_one(
         Work::Rejected(view) => return Ok(Some(view)),
         Work::Dispatch(turn) => turn,
     };
-    Ok(Some(dispatch(store, *turn).await?))
+    Ok(Some(dispatch(store, *turn, None).await?))
 }
 
-async fn dispatch(store: Shared, mut turn: chat::Prepared) -> Result<RunView> {
+async fn dispatch(
+    store: Shared,
+    mut turn: chat::Prepared,
+    live: Option<LiveText>,
+) -> Result<RunView> {
     let (id, generation) = turn.fence();
     let id = id.clone();
+    let preview = live.and_then(|hub| hub.begin(&id, generation));
     let cancelled = turn.uncertain("cancelled after dispatch without receipt");
     let outcome = {
-        let provider = turn.infer(|_| {});
+        let provider = turn.infer(|text| {
+            if let Some(active) = &preview {
+                active.push(text);
+            }
+        });
         tokio::pin!(provider);
         loop {
             tokio::select! {
@@ -164,6 +175,13 @@ async fn dispatch(store: Shared, mut turn: chat::Prepared) -> Result<RunView> {
 /// Runs a bounded worker until its owner aborts the task. A forced shutdown during dispatch
 /// leaves durable recovery evidence. Call Store::recover_now once at home startup.
 pub fn spawn_worker(store: Shared, config_path: PathBuf) -> tokio::task::JoinHandle<()> {
+    spawn_worker_with_updates(store, config_path, LiveText::default())
+}
+pub fn spawn_worker_with_updates(
+    store: Shared,
+    config_path: PathBuf,
+    live: LiveText,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut active = tokio::task::JoinSet::new();
         loop {
@@ -172,7 +190,7 @@ pub fn spawn_worker(store: Shared, config_path: PathBuf) -> tokio::task::JoinHan
             let path = config_path.clone();
             let idle = match access(store.clone(), move |db| claim(db, &path, None)).await {
                 Ok(Work::Dispatch(turn)) => {
-                    active.spawn(dispatch(store.clone(), *turn));
+                    active.spawn(dispatch(store.clone(), *turn, Some(live.clone())));
                     continue;
                 }
                 Ok(Work::Rejected(_)) => continue,

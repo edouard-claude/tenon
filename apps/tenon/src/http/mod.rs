@@ -41,6 +41,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 struct Api(Arc<ServerState>);
 struct ServerState {
+    live: tenon_runtime::worker::LiveText,
     home: std::path::PathBuf,
     store: Arc<Mutex<Store>>,
     port: u16,
@@ -303,9 +304,6 @@ pub(super) fn serve(
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         crate::auth::initialize(home, &principal)?;
         let store = Arc::new(Mutex::new(store));
-        let worker = revision
-            .as_ref()
-            .map(|r| tenon_runtime::worker::spawn_worker(store.clone(), r.path().to_owned()));
         let api = Api(Arc::new(ServerState {
             home: home.to_owned(),
             store,
@@ -323,8 +321,16 @@ pub(super) fn serve(
                     .unwrap_or(8)
                     .clamp(1, 24) as usize,
             )),
+            live: Default::default(),
             config: revision.clone(),
         }));
+        let worker = revision.as_ref().map(|r| {
+            tenon_runtime::worker::spawn_worker_with_updates(
+                api.0.store.clone(),
+                r.path().to_owned(),
+                api.0.live.clone(),
+            )
+        });
         let app = Router::new()
             .merge(web::routes())
             .merge(runs::router())

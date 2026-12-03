@@ -1,0 +1,74 @@
+//! Lossy, process-local previews. The final journal message always supersedes these bytes.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tenon_core::{Counter, RunId};
+const RUNS: usize = 64;
+const BYTES: usize = 32 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Preview {
+    pub generation: Counter,
+    pub text: String,
+    pub truncated: bool,
+}
+#[derive(Clone, Default)]
+pub struct LiveText(Arc<Mutex<HashMap<RunId, Preview>>>);
+impl LiveText {
+    pub fn preview(&self, id: &RunId) -> Option<Preview> {
+        self.0.lock().ok()?.get(id).cloned()
+    }
+    pub(super) fn begin(&self, id: &RunId, generation: Counter) -> Option<Active> {
+        let mut map = self.0.lock().ok()?;
+        if map.len() >= RUNS {
+            return None;
+        }
+        map.insert(
+            id.clone(),
+            Preview {
+                generation,
+                text: String::new(),
+                truncated: false,
+            },
+        );
+        Some(Active {
+            hub: self.clone(),
+            id: id.clone(),
+            generation,
+        })
+    }
+}
+pub(super) struct Active {
+    hub: LiveText,
+    id: RunId,
+    generation: Counter,
+}
+impl Active {
+    pub(super) fn push(&self, text: &str) {
+        if let Ok(mut map) = self.hub.0.lock()
+            && let Some(v) = map.get_mut(&self.id)
+            && v.generation == self.generation
+            && !v.truncated
+        {
+            let n = (BYTES - v.text.len()).min(text.len());
+            let mut boundary = n;
+            while !text.is_char_boundary(boundary) {
+                boundary -= 1
+            }
+            v.text.push_str(&text[..boundary]);
+            v.truncated = boundary < text.len();
+        }
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.hub.0.lock()
+            && map
+                .get(&self.id)
+                .is_some_and(|v| v.generation == self.generation)
+        {
+            map.remove(&self.id);
+        }
+    }
+}
