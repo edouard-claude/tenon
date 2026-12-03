@@ -127,7 +127,7 @@ jobs:
           python3 scripts/verify-release.py "$package_dir" --target x86_64-unknown-linux-gnu --commit "$GITHUB_SHA"
           archive=$(find "$package_dir" -name '*.tar.gz')
           mkdir "$RUNNER_TEMP/codex-package"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/codex-package" tenon
+          tar -xzf "$archive" --strip-components=1 -C "$RUNNER_TEMP/codex-package" tenon/tenon
           bash scripts/test-isolated-codex.sh "$RUNNER_TEMP/codex-package/tenon" --live-model
       - name: Exercise sealed read-only command profiles and descendant cleanup
         run: python3 scripts/test-process.py "$RUNNER_TEMP/codex-package/tenon"
