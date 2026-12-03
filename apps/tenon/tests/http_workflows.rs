@@ -1091,7 +1091,7 @@ fn settings_editor_checks_session_revision_and_secret_references() {
             .browse("GET", "/models/example", &cookie, &[])
             .body
             .to_string()
-            .contains("unavailable")
+            .contains("Indisponible")
     );
     assert_eq!(server.browse("GET", "/settings", &cookie, &[]).status, 200);
 }
