@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tenon_inference::{Endpoint, FailureClass, InferenceClient, Limits};
 
-fn client(model: &Model) -> Result<InferenceClient, &'static str> {
+fn client(model: &Model, timeout: Duration) -> Result<InferenceClient, &'static str> {
     let kind = match model.kind {
         Provider::Mlx => Endpoint::Mlx,
         Provider::Openrouter => Endpoint::OpenRouter,
@@ -18,7 +18,7 @@ fn client(model: &Model) -> Result<InferenceClient, &'static str> {
         &model.model,
         model.tools,
         Limits {
-            timeout: Duration::from_secs(5),
+            timeout,
             ..Default::default()
         },
     )
@@ -65,7 +65,7 @@ pub fn model_status(m: &Model) -> (&'static str, &'static str) {
     if matches!(m.kind, Provider::Codex) {
         return codex_status(m);
     }
-    match client(m) {
+    match client(m, Duration::from_secs(5)) {
         Err(reason) => ("unavailable", reason),
         Ok(_) if matches!(m.kind, Provider::Openrouter) && m.inference_credential().is_none() => {
             ("unavailable", "set the configured process secret")
@@ -113,7 +113,7 @@ pub async fn probe(model: &Model) -> Result<Value, (u8, String)> {
             "profile":"review_isolation","executable":"verified","companion":"checked_at_dispatch"}),
         );
     }
-    let client = client(model).map_err(|why| (2, why.to_owned()))?;
+    let client = client(model, Duration::from_secs(5)).map_err(|why| (2, why.to_owned()))?;
     let token = model.inference_credential();
     let result = tokio::time::timeout(Duration::from_secs(5), client.probe_model(token.as_deref()))
         .await
@@ -130,5 +130,76 @@ pub async fn probe(model: &Model) -> Result<Value, (u8, String)> {
     })?;
     Ok(
         json!({"kind":model.kind,"catalog":"available","model":result.model,"tools_configured":model.tools,"tools_declared_by_provider":result.catalog_tools}),
+    )
+}
+
+/// Two synthetic completions against exactly one explicitly selected profile.
+pub async fn live_probe(id: &str, model: &Model) -> Result<Value, (u8, String)> {
+    use tenon_inference::{FinishReason, Message, Request, Tool};
+    if !model.tools {
+        return Err((2, "enable structured tools on the selected profile".into()));
+    }
+    let client = client(model, Duration::from_secs(45)).map_err(|reason| (2, reason.to_owned()))?;
+    let token = model.inference_credential();
+    let start = std::time::Instant::now();
+    let catalog = client
+        .probe_model(token.as_deref())
+        .await
+        .map_err(|e| (4, e.reason.to_owned()))?;
+    let mut streamed = String::new();
+    let plain = Request {
+        messages: vec![Message::User {
+            content: "Reply with exactly OK. /no_think".into(),
+        }],
+        tools: vec![],
+        max_output_tokens: 256,
+    };
+    let text = client
+        .complete(&plain, token.as_deref(), |piece| streamed.push_str(piece))
+        .await
+        .map_err(|e| (4, e.reason.to_owned()))?;
+    if streamed.trim().is_empty() || streamed != text.text || !text.calls.is_empty() {
+        return Err((
+            4,
+            "provider did not complete a streamed text response".into(),
+        ));
+    }
+    let tool = Tool {
+        name: "echo".into(),
+        description: "Return the supplied text.".into(),
+        parameters: json!({"type":"object","properties":{"text":{"type":"string","enum":["tenon"]}},
+                         "required":["text"],"additionalProperties":false}),
+    };
+    let request = Request {
+        messages: vec![
+            Message::System {
+                content:
+                    "You are a helpful assistant. Use the provided functions to answer requests."
+                        .into(),
+            },
+            Message::User {
+                content: "Please use the echo function to send the text tenon.".into(),
+            },
+        ],
+        tools: vec![tool],
+        max_output_tokens: 512,
+    };
+    let reply = client
+        .complete(&request, token.as_deref(), |_| {})
+        .await
+        .map_err(|e| (4, e.reason.to_owned()))?;
+    if reply.finish != FinishReason::ToolCalls
+        || reply.calls.len() != 1
+        || reply.calls[0].name != "echo"
+        || reply.calls[0].arguments.get("text") != Some(&json!("tenon"))
+    {
+        return Err((
+            4,
+            "provider did not complete the schema-validated echo call".into(),
+        ));
+    }
+    Ok(
+        json!({"profile":id,"model":model.model,"provider":model.kind,"catalog":{"model":catalog.model,"tools_declared":catalog.catalog_tools},"checks":{"streamed_text":"pass","structured_tool_call":"pass","schema_validated":true,
+        "usage_reported":text.usage.is_some() && reply.usage.is_some()},"tools_executed":0,"seconds":start.elapsed().as_secs_f64()}),
     )
 }

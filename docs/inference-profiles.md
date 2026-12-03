@@ -33,6 +33,8 @@ Set `TENON_CONFIG` to your private TOML file. Run each profile separately.
 The remote probe submits two short requests against the selected account.
 
 ```sh
-TENON_LIVE_MODEL=mlx cargo test --locked -p tenon-runtime --test live_inference -- --ignored --nocapture
-TENON_LIVE_MODEL=openrouter cargo test --locked -p tenon-runtime --test live_inference -- --ignored --nocapture
+tenon --config "$TENON_CONFIG" models probe mlx --live
+tenon --config "$TENON_CONFIG" models probe openrouter --live
 ```
+
+Run these commands with the verified executable from the macOS release package to validate the shipped build. The JSON result records the catalog match, model, provider, streamed text check, structured call check, usage availability and elapsed time.

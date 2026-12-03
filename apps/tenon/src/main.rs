@@ -261,9 +261,11 @@ enum ModelCommand {
     Show {
         id: String,
     },
-    /// Query the configured model catalog without requesting a completion.
+    /// Query the model catalog or explicitly exercise streamed and structured completions.
     Probe {
         id: String,
+        #[arg(long)]
+        live: bool,
     },
 }
 
@@ -532,7 +534,7 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
         Command::Models { command } => {
             let models = &selected()?.models;
             match command {
-                ModelCommand::Probe { id } => {
+                ModelCommand::Probe { id, live } => {
                     let model = models
                         .get(&id)
                         .ok_or_else(|| (2, "unknown model profile".to_owned()))?;
@@ -540,7 +542,12 @@ fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
                         .enable_all()
                         .build()
                         .map_err(|e| (4, e.to_string()))?;
-                    print_json(&runtime.block_on(tenon_runtime::diagnostics::probe(model))?)?;
+                    let report = if live {
+                        runtime.block_on(tenon_runtime::diagnostics::live_probe(&id, model))?
+                    } else {
+                        runtime.block_on(tenon_runtime::diagnostics::probe(model))?
+                    };
+                    print_json(&report)?;
                 }
                 ModelCommand::List => print_json(&models.keys().collect::<Vec<_>>())?,
                 ModelCommand::Show { id } => {
