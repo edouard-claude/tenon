@@ -1,0 +1,36 @@
+{
+  "test_id": "T11",
+  "scope": "Linux local isolated Codex app-server with a Responses fixture and a local GGUF inference server",
+  "source_commit": "0224a0b2d33e7c066d702557e5a5dd24ca94c5d2ca485a8961320b5d02ec6914",
+  "source": "https://github.com/edouard-claude/tenon/actions/runs/47090110596/job/144196500404",
+  "started_at": "2026-12-03T11:00:10Z",
+  "completed_at": "2026-12-03T11:01:14Z",
+  "platform": "ubuntu-24.04 x86_64",
+  "codex_release": "rust-v0.173.0-alpha.4.1",
+  "codex_executable_sha256": "d4ecbfd77bf580de8e10c5c6f1044939e85f239338cb47b865bfae282d664dcc",
+  "app_server_schema_sha256": "b10b8bc4435e24ea060b2b3f5e6126f651f6412f5c94929d3eea742b5b9d1387",
+  "sandbox_profile": "review_isolation",
+  "rootfs": "docker.io/library/busybox@sha256:5624bb6777cf469b1fb50ae3f981b15d2715ee2fffaf20b9998cfb7843726835",
+  "results": [
+    {
+      "profile": "review",
+      "model": "fixture-model",
+      "peer": "synthetic Responses server",
+      "runner_status": "completed",
+      "receipt_sha256": null,
+      "receipt_evidence": "The job checked receipt status and transcript contents. This version of the harness did not print the fixture receipt digest.",
+      "verified": ["selected file readable", "unselected canary absent", "root and workspace read-only", "uid 65534", "no effective capabilities", "no new privileges", "Docker socket absent", "loopback only", "duplicate dispatch rejected"]
+    },
+    {
+      "profile": "review",
+      "model": "smollm2",
+      "weights": "bartowski/SmolLM2-135M-Instruct-GGUF/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+      "weights_revision": "09816acd5d99df7be770d85ea30822623dab342c",
+      "weights_sha256": "2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d",
+      "server": "ghcr.io/ggml-org/llama.cpp@sha256:f3bf4308f17e330921de2d9e7777c07617ed645dfbe59e7f5cca79523e0cd214",
+      "network": "isolated companion, loopback only",
+      "runner_status": "completed",
+      "receipt_sha256": "993248ef7db3f651ec3a70d5d34c110f6db8267c8d650946cebc1cc07a6e261e"
+    }
+  ]
+}

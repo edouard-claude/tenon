@@ -75,6 +75,7 @@ docker exec "$container" /bin/sh -ec '
 '
 wait "$worker" || { tenon delegate status "$seal"; exit 1; }
 jq -e '.mapping.phase=="completed" and .receipt.runner_status=="completed" and (.transcript|tostring|contains("isolated fixture answer"))' "$tmp/result.json"
+jq -er '"fixture_receipt_sha256="+.mapping.receipt_ref' "$tmp/result.json"
 if tenon delegate dispatch "$seal"; then exit 1; fi
 
 
