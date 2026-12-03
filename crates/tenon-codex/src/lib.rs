@@ -1,4 +1,5 @@
 //! Single-use Codex app-server delegation through a trusted isolation backend.
+pub mod container;
 mod isolation;
 mod wire;
 
@@ -251,6 +252,11 @@ async fn run_session(
         journal.authenticated(id)?;
     }
     let mut params = json!({"cwd":launch.workspace,"sandbox":"read-only","approvalPolicy":"never","approvalsReviewer":"user"});
+    if let Some((model, port)) = &launch.model {
+        params["model"] = json!(model);
+        params["modelProvider"] = json!("tenon_local");
+        params["config"] = json!({"model_providers.tenon_local":{"name":"Tenon isolated companion","base_url":format!("http://127.0.0.1:{port}/v1"),"wire_api":"responses","requires_openai_auth":false,"request_max_retries":0,"stream_max_retries":0}});
+    }
     let method = if let Some(thread) = req.resume_thread {
         identifier(&Value::from(thread))?;
         journal.authorize_resume(&req.run, req.generation, thread)?;

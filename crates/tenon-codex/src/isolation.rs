@@ -20,7 +20,8 @@ impl PinEvidence {
     pub fn verify(&self) -> Result<(), Error> {
         if self.version == VERSION
             && self.schema_sha256 == SCHEMA_SHA256
-            && self.executable_sha256 == BINARY_SHA256
+            && (self.executable_sha256 == BINARY_SHA256
+                || self.executable_sha256 == crate::container::LINUX_BINARY)
         {
             Ok(())
         } else {
@@ -39,6 +40,17 @@ pub trait IsolationBackend {
     /// Return a direct launcher command (no shell) which forwards the appended
     /// arguments to the verified executable. It must work with a cleared env.
     fn confined_command(&self, workspace: &Path, runtime: &Path) -> Result<Command, Error>;
+    fn app_server(&self, workspace: &Path, runtime: &Path) -> Result<Command, Error> {
+        let mut c = self.confined_command(workspace, runtime)?;
+        c.args(["app-server", "--listen", "stdio://"]);
+        Ok(c)
+    }
+    fn visible_paths(&self, workspace: &Path, runtime: &Path) -> (PathBuf, PathBuf) {
+        (workspace.to_owned(), runtime.to_owned())
+    }
+    fn model_route(&self) -> Option<(&str, u16)> {
+        None
+    }
 }
 pub fn readiness(backend: Option<&dyn IsolationBackend>) -> Result<(), Error> {
     backend.ok_or(Error::NoIsolation)?.evidence()?.verify()
@@ -46,6 +58,7 @@ pub fn readiness(backend: Option<&dyn IsolationBackend>) -> Result<(), Error> {
 
 pub(crate) struct Launch {
     pub command: Command,
+    pub model: Option<(String, u16)>,
     pub workspace: PathBuf,
     pub runtime: PathBuf,
 }
@@ -69,20 +82,20 @@ impl Launch {
         {
             return Err(Error::Path);
         }
-        let mut command = backend
-            .ok_or(Error::NoIsolation)?
-            .confined_command(&workspace, &runtime)?;
+        let backend = backend.ok_or(Error::NoIsolation)?;
+        let mut command = backend.app_server(&workspace, &runtime)?;
+        command.current_dir(&workspace);
+        let (workspace, runtime) = backend.visible_paths(&workspace, &runtime);
         command
-            .args(["app-server", "--listen", "stdio://"])
             .env_clear()
             .env("HOME", &runtime)
             .env("CODEX_HOME", &runtime)
-            .current_dir(&workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         Ok(Self {
+            model: backend.model_route().map(|(m, p)| (m.into(), p)),
             command,
             workspace,
             runtime,

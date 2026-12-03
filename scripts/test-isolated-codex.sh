@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Runs only on an x86-64 Linux host with a local Docker daemon.
+set -euo pipefail
+bin=$(realpath "${1:?Tenon executable required}")
+fixture=$(realpath scripts/fixtures/codex-model.go)
+tmp=$(mktemp -d)
+name=tenon-ci-model-$(basename "$tmp" | tr '[:upper:]' '[:lower:]')
+cleanup(){
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker image rm "$name" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+bb=docker.io/library/busybox@sha256:5624bb6777cf469b1fb50ae3f981b15d2715ee2fffaf20b9998cfb7843726835
+docker pull --platform linux/amd64 "$bb"
+curl -fsSL --retry 3 https://github.com/openai/codex/releases/download/rust-v0.173.0-alpha.4.1/codex-x86_64-unknown-linux-musl.tar.gz -o "$tmp/codex.tgz"
+echo "53666fd3b1c1b152b564f9a276f4e8018277f19c13f48bdd043d1947adddca40  $tmp/codex.tgz" | sha256sum -c -
+tar -xOzf "$tmp/codex.tgz" codex-x86_64-unknown-linux-musl > "$tmp/codex"
+echo "d4ecbfd77bf580de8e10c5c6f1044939e85f239338cb47b865bfae282d664dcc  $tmp/codex" | sha256sum -c -
+chmod 0555 "$tmp/codex"
+mkdir "$tmp/schema" "$tmp/build" "$tmp/workspace"
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --env HOME=/tmp --env CODEX_HOME=/tmp --mount type=bind,src="$tmp/codex",dst=/codex,readonly --mount type=bind,src="$tmp/schema",dst=/schema "$bb" /codex app-server generate-json-schema --out /schema
+echo "b10b8bc4435e24ea060b2b3f5e6126f651f6412f5c94929d3eea742b5b9d1387  $tmp/schema/codex_app_server_protocol.schemas.json" | sha256sum -c -
+CGO_ENABLED=0 go build -o "$tmp/build/model" "$fixture"
+cat > "$tmp/build/Dockerfile" <<'DOCKER'
+FROM scratch
+COPY model /model
+USER 65534:65534
+ENTRYPOINT ["/model"]
+DOCKER
+docker build --network none --tag "$name" "$tmp/build"
+peer=$(docker run -d --name "$name" --cap-drop ALL --read-only --security-opt no-new-privileges --network none "$name")
+cat > "$tmp/config.toml" <<EOF
+version=1
+[models.review]
+kind="codex"
+model="fixture-model"
+codex_executable="$tmp/codex"
+sandbox_profile="review_isolation"
+[agents.review]
+model="review"
+instructions="Fixture."
+[agents.review.limits]
+max_turns=1
+max_tokens=2048
+wall_seconds=90
+EOF
+tenon(){ "$bin" --home "$tmp/state" --config "$tmp/config.toml" "$@"; }
+printf 'fixture file\n' > "$tmp/workspace/selected.txt"
+printf 'private canary\n' > "$tmp/workspace/unselected.txt"
+workspace=$(tenon workspace register "$tmp/workspace" --label fixture | jq -er .id)
+seal=$(tenon delegate prepare --profile review --workspace "$workspace" --companion "$peer" --port 8199 --file selected.txt --wall-seconds 90 'fixture prompt' | jq -er .seal)
+tenon delegate grant "$seal" >/dev/null
+tenon delegate dispatch "$seal" > "$tmp/result.json" &
+worker=$!
+container=
+for _ in $(seq 1 300); do
+  container=$(docker ps --filter name=tenon-codex- --format '{{.ID}}' | head -1)
+  if [[ -n "$container" ]]; then break; fi
+  if ! kill -0 "$worker" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+if [[ -z "$container" ]]; then tenon delegate status "$seal"; exit 1; fi
+docker exec "$container" /bin/sh -ec '
+  test "$(id -u)" = 65534
+  test "$(ls /sys/class/net)" = lo
+  test "$(cat /workspace/selected.txt)" = "fixture file"
+  test ! -e /workspace/unselected.txt
+  test ! -e /var/run/docker.sock
+  ! touch /workspace/changed
+  ! touch /outside
+  touch /state/allowed
+  grep -q "^NoNewPrivs:[[:space:]]*1" /proc/self/status
+  grep -q "^CapEff:[[:space:]]*0000000000000000" /proc/self/status
+'
+wait "$worker" || { tenon delegate status "$seal"; exit 1; }
+jq -e '.mapping.phase=="completed" and .receipt.runner_status=="completed" and (.transcript|tostring|contains("isolated fixture answer"))' "$tmp/result.json"
+if tenon delegate dispatch "$seal"; then exit 1; fi

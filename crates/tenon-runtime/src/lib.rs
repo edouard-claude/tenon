@@ -16,3 +16,5 @@ pub mod contracts;
 pub mod diagnostics;
 
 pub mod mcp_tools;
+
+pub mod delegation;

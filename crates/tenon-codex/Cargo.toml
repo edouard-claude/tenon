@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+sha2="0.10"
+tempfile="3"
 jsonschema = { version = "0.33", default-features = false }
 getrandom = "0.4"
 serde.workspace = true
@@ -15,8 +17,7 @@ tenon-protocol.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", features = ["io-util", "process", "rt", "macros", "time", "sync"] }
 
-[dev-dependencies]
-tempfile = "3"
+
 
 [[test]]
 name = "subprocess"

@@ -11,6 +11,7 @@ mod schedules;
 mod workflows;
 use workflows::WorkflowCommand;
 
+mod delegation;
 mod mcp_connections;
 mod runs;
 mod tui;
@@ -27,6 +28,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Prepare and execute a sealed read-only Codex turn in a Linux isolation profile.
+    Delegate {
+        #[command(subcommand)]
+        command: delegation::Command,
+    },
     /// Adjudicate one unknown effect from independent evidence of external outcome and quiescence.
     Reconcile {
         run: RunId,
@@ -307,6 +313,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Delegate { command } => delegation::execute(&home, revision.as_ref(), command)?,
         Command::Tui(options) => tui::launch(options)?,
         Command::Work { run } => {
             let path = cli

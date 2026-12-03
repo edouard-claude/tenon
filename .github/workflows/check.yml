@@ -51,6 +51,9 @@ jobs:
           echo "WASM_BINDGEN=$RUNNER_TEMP/$name/wasm-bindgen" >> "$GITHUB_ENV"
       - run: cargo clippy --target wasm32-unknown-unknown -p tenon-web --locked -- -D warnings
       - run: cargo xtask dist
+      - name: Exercise the pinned Codex app-server in an isolated Linux namespace
+        if: runner.os == 'Linux'
+        run: bash scripts/test-isolated-codex.sh target/dist/tenon
       - name: Exercise the packed binary in pinned offline Chromium
         run: |
           case "$(uname -s)/$(uname -m)" in
