@@ -24,7 +24,7 @@ pub enum ScheduleError {
     Lookback,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum TriggerDefinition {
     Once { at: String },
@@ -72,13 +72,13 @@ pub enum Disposition {
     Overlap,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Fire {
     pub scheduled_utc: DateTime<Utc>,
     pub disposition: Disposition,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Plan {
     /// Exclusive cursor for the next call. Persist with the batch of decisions.
     pub through: DateTime<Utc>,

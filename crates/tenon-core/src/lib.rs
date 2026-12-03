@@ -63,6 +63,7 @@ macro_rules! identifier {
 identifier!(PrincipalId, "actor_");
 identifier!(WorkspaceId, "ws_");
 identifier!(RunId, "run_");
+identifier!(ScheduleId, "sch_");
 identifier!(SessionId, "ses_");
 identifier!(EffectId, "fx_", "eff_");
 

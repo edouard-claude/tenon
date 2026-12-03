@@ -47,3 +47,10 @@ verify the staged database before publishing it and refuse to overwrite existing
 to inspect revisions. Layout edits have a separate revision. Upgrading a format
 3 home creates an independent backup with its artifact inventory before adding
 the workflow tables.
+
+Use `tenon schedule create FILE` with a registered workspace ID and a published
+workflow revision. `schedule preview ID` shows candidate slots without claiming
+them. `schedule tick ID` processes one bounded batch under the local owner,
+records each disposition, and queues each admitted run in the same transaction.
+Inspect committed slots with `schedule fires ID`. Use `schedule enable`,
+`disable` or `update` with the current `--if-match` revision.

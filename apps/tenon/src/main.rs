@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
+mod schedules;
 mod workflows;
 use workflows::WorkflowCommand;
 
@@ -34,6 +35,11 @@ enum Command {
     Agents {
         #[command(subcommand)]
         command: ProfileCommand,
+    },
+    /// Manage scheduled workflow admissions.
+    Schedule {
+        #[command(subcommand)]
+        command: schedules::ScheduleCommand,
     },
     /// Initialize the local journal.
     Init,
@@ -167,6 +173,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 )?,
             }
         }
+        Command::Schedule { command } => schedules::execute(command, &home)?,
         Command::Init => {
             open()?;
         }

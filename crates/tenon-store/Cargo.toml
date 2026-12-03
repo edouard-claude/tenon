@@ -18,4 +18,8 @@ tenon-protocol.workspace = true
 thiserror.workspace = true
 
 tempfile = "3"
+tenon-scheduler = { path = "../tenon-scheduler" }
 ulid = "1"
+
+[dev-dependencies]
+rusqlite = { version = "0.38", features = ["hooks"] }
