@@ -40,4 +40,5 @@ tenon-sdk = { path = "../../crates/tenon-sdk" }
 serde_jcs = "0.1"
 
 [dev-dependencies]
+tenon-effects = { path = "../../crates/tenon-effects" }
 tower = { version="0.5",features=["util"] }

@@ -340,3 +340,90 @@ fn operator_approval_binds_effect_sequence_and_key() {
     assert!(pending_approval(&mut db, &id).unwrap().is_none());
     assert_eq!(granted.state, tenon_protocol::RunState::Running);
 }
+
+#[test]
+fn racing_claim_with_revoke_or_cancel_obeys_the_first_durable_decision() {
+    use std::sync::{Barrier, Mutex, mpsc};
+    use tenon_runtime::{
+        plugin_tools,
+        runs::{Authority, RunService, request_key},
+    };
+    use tenon_store::{Store, plugin_effects::Step};
+
+    for revoke in [true, false] {
+        for claim_first in [true, false] {
+            let app = Local::new();
+            let digest = app.prepare();
+            app.success(&["plugin", "grant", &digest]);
+            let db = Store::open(&app.home).unwrap();
+            let seal = tenon_effects::SealedEffect::verify_json(
+                &db.read_artifact(&digest).unwrap(),
+                &digest,
+                1 << 20,
+            )
+            .unwrap();
+            let run = seal.effect().run_id.clone();
+            let expected = db.run_projection(&run).unwrap().last_seq;
+            let db = Mutex::new(db);
+            let ready = Barrier::new(2);
+            let claim = || {
+                let mut db = db.lock().unwrap();
+                db.plugin_step(&seal, Step::Claim).is_ok()
+            };
+            let stop = || {
+                let mut db = db.lock().unwrap();
+                if revoke {
+                    plugin_tools::decide(&mut db, &digest, plugin_tools::Decision::Revoke).is_ok()
+                } else {
+                    let owner = Authority::local(&db).unwrap();
+                    RunService::new(&mut db, &owner, None)
+                        .cancel(&run, expected, &request_key())
+                        .is_ok()
+                }
+            };
+            // Both requests have observed the same authority and sequence. Force
+            // each permitted ordering at the exclusive store boundary.
+            let (done, wait) = mpsc::channel();
+            let (claimed, stopped) = std::thread::scope(|threads| {
+                let rendezvous = &ready;
+                let later_claim = &claim;
+                let later_stop = &stop;
+                let second = threads.spawn(move || {
+                    rendezvous.wait();
+                    wait.recv().unwrap();
+                    if claim_first {
+                        later_stop()
+                    } else {
+                        later_claim()
+                    }
+                });
+                ready.wait();
+                let first = if claim_first { claim() } else { stop() };
+                done.send(()).unwrap();
+                let second = second.join().unwrap();
+                if claim_first {
+                    (first, second)
+                } else {
+                    (second, first)
+                }
+            });
+            assert_eq!((claimed, stopped), (claim_first, !claim_first));
+            let mut db = db.into_inner().unwrap();
+            db.recover_now().unwrap();
+            let disposition = db.sealed_effect_state(&seal).unwrap();
+            assert_eq!(
+                disposition["to"],
+                if claimed { "unknown" } else { "unsent" }
+            );
+            let events = db.events_after(&run, Default::default(), 100).unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.kind == "effect.transition" && e.data["to"] == "dispatching")
+                    .count(),
+                usize::from(claimed)
+            );
+            assert!(db.plugin_step(&seal, Step::Claim).is_err());
+        }
+    }
+}
