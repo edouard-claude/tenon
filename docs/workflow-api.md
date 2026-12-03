@@ -1,16 +1,20 @@
 # Local workflow HTTP API
 
-Set `TENON_API_TOKEN` to a random bearer credential with at least 128 bits of
-entropy, then run `tenon --home HOME serve`. The service holds the home owner
-lock and listens on `127.0.0.1:7337`. Select another loopback socket with
-`serve --bind IP:PORT`. Restart the service after rotating the credential.
+Run `tenon --home HOME init`, then `tenon --home HOME serve`. The service
+holds the home owner lock and listens on `127.0.0.1:7337`. Initialization
+creates a random owner credential in `HOME/auth/owner.token` (mode 0600).
+An explicit `TENON_API_TOKEN` overrides it for the server process.
+Restart the service after rotating the credential.
 
 Programmatic requests use `Authorization: Bearer TOKEN`. This profile grants
 the local owner access to the workflow and layout routes. Requests carrying
 both a cookie and an Authorization header are rejected. The Host must match the bound IP or localhost at the
 bound port. An Origin, when present, must identify the same HTTP origin.
 
-Open the listener URL in a browser and enter the token on the sign-in page.
+Open the listener URL in a browser. Run `tenon --home HOME login-code --origin ORIGIN`
+and enter the one-time code on the sign-in page. Use the exact browser origin,
+including port. Each code expires after five minutes and works once. Local
+credential material is kept outside journal backups.
 The local console displays session transcripts and run journals. The workflow
 editor can preview a local JSON file, import pasted definitions, replace a
 revision with an ETag precondition, and export the stored definition. All

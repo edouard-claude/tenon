@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block content %}
-<form class="card narrow" method="post" action="/login"><label for="token">Local access token</label>
-<p id="hint">Use the token configured in <code>TENON_API_TOKEN</code> for this server.</p>
+<form class="card narrow" method="post" action="/login"><label for="token">One-time login code</label>
+<p id="hint">Run <code>tenon login-code --origin ORIGIN</code> with this server’s home and browser origin. The code expires in five minutes.</p>
 <input type="hidden" name="csrf" value="{{ nonce }}"><input id="token" type="password" name="token" autocomplete="off" required maxlength="512" aria-describedby="hint">
 {% if !error.is_empty() %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 <button>Sign in</button></form>{% endblock %}

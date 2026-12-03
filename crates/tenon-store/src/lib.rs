@@ -16,6 +16,7 @@ mod journal;
 mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 mod migration;
+pub mod plugin_effects;
 pub mod plugins;
 mod recovery;
 mod sessions;
@@ -226,7 +227,11 @@ enum Writer<'a> {
 }
 
 fn lock_home(home: &Path) -> Result<File, Error> {
-    fs::create_dir_all(home)?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home)?;
     let ownership = OpenOptions::new()
         .create(true)
         .truncate(false)

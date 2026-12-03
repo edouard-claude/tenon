@@ -427,6 +427,18 @@ impl Server {
         )
     }
     fn browser_session(&self) -> String {
+        let code = Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(self._dir.path())
+            .args(["login-code", "--origin", &format!("http://{}", self.addr)])
+            .output()
+            .unwrap();
+        assert!(
+            code.status.success(),
+            "{}",
+            String::from_utf8_lossy(&code.stderr)
+        );
+        let code = String::from_utf8(code.stdout).unwrap();
         let login = self.browse("GET", "/login", "", &[]);
         assert_eq!(login.status, 200);
         assert_eq!(login.headers["cache-control"], "no-store");
@@ -435,10 +447,7 @@ impl Server {
             "POST",
             "/login",
             pending,
-            &[
-                ("csrf", hidden(&login, "csrf")),
-                ("token", CREDENTIAL.strip_prefix("Bearer ").unwrap()),
-            ],
+            &[("csrf", hidden(&login, "csrf")), ("token", code.trim())],
         );
         assert_eq!(reply.status, 303, "{:?}", reply.body);
         assert_eq!(reply.headers["location"], "/sessions");

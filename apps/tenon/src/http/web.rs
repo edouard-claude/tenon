@@ -128,11 +128,11 @@ struct Credentials {
 async fn exchange(State(api): State<Api>, request: Request) -> Result<Response> {
     let headers = request.headers().clone();
     let data: Credentials = form(request, 4096).await?;
-    match api.login(&headers, &data.csrf, &data.token) {
+    match api.login(&headers, &data.csrf, &data.token).await {
         Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => login_page(
             &api,
             &headers,
-            "Sign-in failed. Enter the current local access token and try again.",
+            "Sign-in failed. Enter a fresh one-time login code and try again.",
             e.0,
         ),
         other => other,

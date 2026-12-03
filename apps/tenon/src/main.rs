@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
+mod auth;
 mod http;
 mod plugins;
 mod schedules;
@@ -24,8 +25,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Issue a single-use five-minute browser credential for this loopback origin.
+    LoginCode {
+        #[arg(long, default_value = "http://127.0.0.1:7337")]
+        origin: String,
+    },
     /// Admit a pending run for an existing managed session.
     Run(runs::RunArgs),
+    /// Claim and execute one pending text run from the local home.
+    Work {
+        #[arg(long)]
+        run: Option<tenon_core::RunId>,
+    },
     /// Request durable cancellation of a run.
     Cancel(runs::ControlArgs),
     /// Recheck an interrupted run and requeue it at the same generation.
@@ -210,6 +221,33 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Work { run } => {
+            let path = cli
+                .config
+                .ok_or_else(|| (2, "worker requires --config".to_owned()))?;
+            let mut store = open()?;
+            store.recover_now().map_err(|e| (4, e.to_string()))?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| (1, e.to_string()))?;
+            let result = runtime
+                .block_on(tenon_runtime::worker::run_one(
+                    std::sync::Arc::new(std::sync::Mutex::new(store)),
+                    path,
+                    run,
+                ))
+                .map_err(|e| (4, e.to_string()))?;
+            print_json(&result)?;
+            if let Some(ref view) = result
+                && view.state == tenon_protocol::RunState::BlockedUnknown
+            {
+                return Err((5, "outcome unknown".into()));
+            }
+            if result.is_some_and(|view| view.state == tenon_protocol::RunState::Failed) {
+                return Err((4, "worker attempt failed".into()));
+            }
+        }
         Command::Run(args) => runs::start(&mut open()?, revision.as_ref(), args)?,
         Command::Cancel(args) => runs::control(&mut open()?, revision.as_ref(), args, false)?,
         Command::Resume(args) => runs::control(&mut open()?, revision.as_ref(), args, true)?,
@@ -354,9 +392,15 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
-        Command::Serve { bind } => http::serve(&home, bind, revision.as_ref().map(|r| r.config()))?,
+        Command::Serve { bind } => http::serve(&home, bind, revision)?,
+        Command::LoginCode { origin } => {
+            println!("{}", auth::issue(&home, &origin)?);
+        }
         Command::Init => {
-            open()?;
+            let store = open()?;
+            let owner = store.owner_id().map_err(|e| (4, e.to_string()))?;
+            auth::initialize(&home, &owner)?;
+            auth::owner(&home)?;
         }
         Command::Backup { destination } => {
             if !home.join("tenon.sqlite").is_file() {

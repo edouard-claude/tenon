@@ -1,0 +1,254 @@
+//! Explicit local-owner approval for installed, capability-free WIT tools.
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant, SystemTime},
+};
+use tenon_core::{Counter, WorkspaceId};
+use tenon_effects::{Effect, Idempotency, Operation, SealError, SealedEffect};
+use tenon_plugin::{Denied, Gate, Limits, Plugin};
+use tenon_protocol::json;
+use tenon_store::{Store, plugin_effects::Step};
+use thiserror::Error;
+
+pub const CEILING: Limits = Limits {
+    fuel: 50_000_000,
+    memory_bytes: 64 << 20,
+    timeout_ms: 10_000,
+    max_output_bytes: 1 << 20,
+};
+const MAX_INPUT: usize = 1 << 20;
+const MAX_SEAL: usize = 8192;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("local tool proposal or lifetime is invalid")]
+    Proposal,
+    #[error("tool execution requires a current explicit owner grant")]
+    Denied,
+    #[error("previous tool dispatch has an unknown outcome")]
+    Unknown,
+    #[error("guest execution failed; receipt {0}")]
+    Guest(String),
+    #[error(transparent)]
+    Store(#[from] tenon_store::Error),
+    #[error(transparent)]
+    Plugin(#[from] tenon_plugin::Error),
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+struct NoServices;
+impl Gate for NoServices {
+    fn invoke(&mut self, _: &str, _: Value, _: Instant) -> Result<Value, Denied> {
+        Err(Denied)
+    }
+}
+fn load(store: &Store, id: &str, revision: &str) -> Result<Plugin, Error> {
+    let installed = store.plugin_revision(id, Some(revision))?;
+    if !installed.active {
+        return Err(Error::Denied);
+    }
+    let manifest = store.read_artifact(revision)?;
+    let bytes = store.read_artifact(&installed.component_digest)?;
+    let plugin = Plugin::stage(&manifest, &bytes, CEILING)?;
+    if plugin.id() != id
+        || plugin.digest() != installed.component_digest
+        || plugin.version() != installed.version
+    {
+        return Err(Error::Denied);
+    }
+    Ok(plugin)
+}
+
+pub struct Proposal<'a> {
+    pub workspace: &'a WorkspaceId,
+    pub plugin: &'a str,
+    pub revision: &'a str,
+    pub operation: &'a str,
+    pub input: &'a [u8],
+    pub ttl_seconds: u32,
+}
+pub fn prepare(store: &mut Store, p: Proposal<'_>) -> Result<Value, Error> {
+    if p.input.len() > MAX_INPUT || !(1..=3600).contains(&p.ttl_seconds) {
+        return Err(Error::Proposal);
+    }
+    let input = json::parse_strict(p.input)?;
+    let plugin = load(store, p.plugin, p.revision)?;
+    let limits = plugin.check_local_tool(p.operation, &input)?;
+    let principal = store.owner_id()?;
+    let workspace = store.open_workspace_root(p.workspace)?.0;
+    let input_ref = store
+        .put_artifact("application/json", &json::canonical(&input)?)?
+        .digest;
+    let expires = SystemTime::now()
+        .checked_add(Duration::from_secs(p.ttl_seconds.into()))
+        .ok_or(Error::Proposal)?;
+    let effect = Effect {
+        version: 1,
+        principal,
+        workspace_id: workspace.id,
+        workspace_revision: workspace.revision,
+        run_id: format!("run_{}", ulid::Ulid::new())
+            .parse()
+            .map_err(|_| Error::Proposal)?,
+        generation: Counter::default().next().ok_or(Error::Proposal)?,
+        effect_id: format!("fx_{}", ulid::Ulid::new())
+            .parse()
+            .map_err(|_| Error::Proposal)?,
+        operation: Operation::Plugin {
+            component_digest: plugin.digest().into(),
+            operation_id: p.operation.into(),
+            input_ref,
+        },
+        adapter_id: p.plugin.into(),
+        adapter_revision: p.revision.into(),
+        policy_revision: store.plugin_policy_revision(p.plugin, p.revision)?,
+        capabilities: vec![],
+        expires_at: DateTime::<Utc>::from(expires).to_rfc3339_opts(SecondsFormat::Millis, true),
+        idempotency: Idempotency::Opaque,
+    };
+    let seal = SealedEffect::prepare(&effect, MAX_SEAL)?;
+    store.put_artifact("application/json", seal.canonical())?;
+    store.plugin_step(&seal, Step::Prepare)?;
+    Ok(
+        json!({"seal":seal.digest(),"effect":effect,"input":input,"limits":limits,"state":"awaiting_approval"}),
+    )
+}
+fn read_seal(store: &Store, digest: &str) -> Result<SealedEffect, Error> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return Err(Error::Proposal);
+    }
+    let seal = SealedEffect::verify_json(&store.read_artifact(digest)?, digest, MAX_SEAL)?;
+    if seal.effect().principal != store.owner_id()?
+        || !matches!(seal.effect().operation, Operation::Plugin { .. })
+    {
+        return Err(Error::Denied);
+    }
+    Ok(seal)
+}
+pub enum Decision {
+    Grant,
+    Deny,
+    Revoke,
+}
+pub fn decide(store: &mut Store, digest: &str, decision: Decision) -> Result<Value, Error> {
+    let seal = read_seal(store, digest)?;
+    let step = match decision {
+        Decision::Grant => Step::Grant,
+        Decision::Deny => Step::Deny,
+        Decision::Revoke => Step::Revoke,
+    };
+    store.plugin_step(&seal, step)?;
+    Ok(store.plugin_effect_state(&seal)?)
+}
+pub fn status(store: &mut Store, digest: &str) -> Result<Value, Error> {
+    let seal = read_seal(store, digest)?;
+    store.recover_plugin_claim(&seal)?;
+    let state = store.plugin_effect_state(&seal)?;
+    let receipt = state["receipt_ref"]
+        .as_str()
+        .map(|r| -> Result<Value, Error> { Ok(json::parse_strict(&store.read_artifact(r)?)?) })
+        .transpose()?;
+    let e = seal.effect();
+    let Operation::Plugin { input_ref, .. } = &e.operation else {
+        return Err(Error::Denied);
+    };
+    let input = json::parse_strict(&store.read_artifact(input_ref)?)?;
+    let manifest = json::parse_strict(&store.read_artifact(&e.adapter_revision)?)?;
+    Ok(
+        json!({"effect":e, "input":input, "limits":manifest["limits"], "transition":state, "receipt":receipt}),
+    )
+}
+pub fn dispatch(store: &mut Store, digest: &str) -> Result<Value, Error> {
+    let seal = read_seal(store, digest)?;
+    store.recover_plugin_claim(&seal)?;
+    let state = store.plugin_effect_state(&seal)?;
+    match state["to"].as_str() {
+        Some("unknown") => return Err(Error::Unknown),
+        Some("authorized") => {}
+        _ => return Err(Error::Denied),
+    }
+    let e = seal.effect();
+    let Operation::Plugin {
+        input_ref,
+        operation_id,
+        component_digest,
+    } = &e.operation
+    else {
+        return Err(Error::Denied);
+    };
+    let mut plugin = load(store, &e.adapter_id, &e.adapter_revision)?;
+    if plugin.digest() != component_digest {
+        return Err(Error::Denied);
+    }
+    let input = json::parse_strict(&store.read_artifact(input_ref)?)?;
+    plugin.check_local_tool(operation_id, &input)?;
+    store.plugin_step(&seal, Step::Claim)?;
+    plugin.activate();
+    let result = plugin.invoke(operation_id, &input, &BTreeSet::new(), Box::new(NoServices));
+    persist_result(store, &seal, result).map_err(|err| match err {
+        Error::Guest(_) => err,
+        // The execution took place, but durable evidence of its outcome is incomplete.
+        _ => Error::Unknown,
+    })
+}
+
+fn persist_result(
+    store: &mut Store,
+    seal: &SealedEffect,
+    result: Result<Value, tenon_plugin::Error>,
+) -> Result<Value, Error> {
+    let e = seal.effect();
+    let (output, reason) = match result {
+        Ok(value) => (Some(value), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let output_ref = match &output {
+        Some(value) => Some(
+            store
+                .put_artifact("application/json", &json::canonical(value)?)?
+                .digest,
+        ),
+        None => None,
+    };
+    let disposition = if output.is_some() {
+        "succeeded"
+    } else {
+        "failed"
+    };
+    let receipt = json!({
+        "version": 1,
+        "run_id": e.run_id,
+        "generation": e.generation,
+        "effect_id": e.effect_id,
+        "principal": e.principal,
+        "workspace_id": e.workspace_id,
+        "workspace_revision": e.workspace_revision,
+        "seal": seal.digest(),
+        "operation": e.operation,
+        "adapter_revision": e.adapter_revision,
+        "policy_revision": e.policy_revision,
+        "disposition": disposition,
+        "output_ref": output_ref,
+        "reason": reason,
+        "observed_at": DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis, true)
+    });
+    let artifact = store.put_artifact("application/json", &json::canonical(&receipt)?)?;
+    match output {
+        Some(output) => {
+            store.plugin_step(seal, Step::Succeeded(&artifact.digest))?;
+            Ok(json!({"receipt_ref":artifact.digest, "receipt":receipt, "output":output}))
+        }
+        None => {
+            store.plugin_step(seal, Step::Failed(&artifact.digest))?;
+            Err(Error::Guest(artifact.digest))
+        }
+    }
+}

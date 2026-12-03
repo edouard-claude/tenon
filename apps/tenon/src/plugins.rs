@@ -5,14 +5,47 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use tenon_plugin::{Limits, Plugin};
+use tenon_core::WorkspaceId;
+use tenon_plugin::Plugin;
 use tenon_protocol::json;
+use tenon_runtime::plugin_tools::{self, Decision};
 use tenon_store::{MAX_ARTIFACT_BYTES, Store};
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Prepare a sealed local tool call for explicit owner approval.
+    Prepare {
+        id: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        workspace: WorkspaceId,
+        #[arg(long)]
+        operation: String,
+        #[arg(long)]
+        input_json: String,
+        #[arg(long, default_value_t = 300)]
+        ttl_seconds: u32,
+    },
+    Grant {
+        seal: String,
+    },
+    Deny {
+        seal: String,
+    },
+    Revoke {
+        seal: String,
+    },
+    Dispatch {
+        seal: String,
+    },
+    Status {
+        seal: String,
+    },
     /// Stage manifest.json and component.wasm from the selected local directory.
-    Install { directory: PathBuf },
+    Install {
+        directory: PathBuf,
+    },
     List {
         #[arg(long, default_value = "")]
         after: String,
@@ -69,13 +102,8 @@ fn install(store: &mut Store, path: &Path) -> Result<(), (u8, String)> {
     );
     let manifest = read_local(&dir, "manifest.json", 1 << 20)?;
     let bytes = read_local(&dir, "component.wasm", MAX_ARTIFACT_BYTES)?;
-    let ceiling = Limits {
-        fuel: 50_000_000,
-        memory_bytes: 64 << 20,
-        timeout_ms: 10_000,
-        max_output_bytes: 1 << 20,
-    };
-    let plugin = Plugin::stage(&manifest, &bytes, ceiling).map_err(|e| (2, e.to_string()))?;
+    let plugin =
+        Plugin::stage(&manifest, &bytes, plugin_tools::CEILING).map_err(|e| (2, e.to_string()))?;
     let canonical = json::parse_strict(&manifest)
         .and_then(|value| json::canonical(&value))
         .map_err(|e| (2, e.to_string()))?;
@@ -110,6 +138,31 @@ pub fn execute(store: &mut Store, cmd: Command) -> Result<(), (u8, String)> {
         )
     };
     match cmd {
+        Command::Prepare {
+            id,
+            revision,
+            workspace,
+            operation,
+            input_json,
+            ttl_seconds,
+        } => tool_result(plugin_tools::prepare(
+            store,
+            plugin_tools::Proposal {
+                workspace: &workspace,
+                plugin: &id,
+                revision: &revision,
+                operation: &operation,
+                input: input_json.as_bytes(),
+                ttl_seconds,
+            },
+        )),
+        Command::Grant { seal } => tool_result(plugin_tools::decide(store, &seal, Decision::Grant)),
+        Command::Deny { seal } => tool_result(plugin_tools::decide(store, &seal, Decision::Deny)),
+        Command::Revoke { seal } => {
+            tool_result(plugin_tools::decide(store, &seal, Decision::Revoke))
+        }
+        Command::Dispatch { seal } => tool_result(plugin_tools::dispatch(store, &seal)),
+        Command::Status { seal } => tool_result(plugin_tools::status(store, &seal)),
         Command::Install { directory } => install(store, &directory),
         Command::List { after } => {
             super::print_json(&store.plugin_ids(&after, 100).map_err(error)?)
@@ -130,4 +183,19 @@ pub fn execute(store: &mut Store, cmd: Command) -> Result<(), (u8, String)> {
                 .map_err(error)?,
         ),
     }
+}
+
+fn tool_result(result: Result<serde_json::Value, plugin_tools::Error>) -> Result<(), (u8, String)> {
+    let value = result.map_err(|e| {
+        let code = match &e {
+            plugin_tools::Error::Unknown => 5,
+            plugin_tools::Error::Denied | plugin_tools::Error::Store(tenon_store::Error::Stale) => {
+                3
+            }
+            plugin_tools::Error::Store(_) | plugin_tools::Error::Guest(_) => 4,
+            _ => 2,
+        };
+        (code, e.to_string())
+    })?;
+    super::print_json(&value)
 }

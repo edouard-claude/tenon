@@ -2242,6 +2242,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "futures-util",
  "getrandom 0.3.4",
  "hmac",
  "http-body-util",
@@ -2261,6 +2262,7 @@ dependencies = [
  "tenon-plugin",
  "tenon-protocol",
  "tenon-runtime",
+ "tenon-sdk",
  "tenon-store",
  "tokio",
  "ulid",
@@ -2389,6 +2391,7 @@ dependencies = [
  "tenon-effects",
  "tenon-inference",
  "tenon-mcp",
+ "tenon-plugin",
  "tenon-protocol",
  "tenon-store",
  "thiserror",
@@ -2409,6 +2412,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenon-sdk"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tenon-core",
+ "tenon-network",
+ "tenon-protocol",
+ "tenon-runtime",
+ "tenon-store",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "tenon-store"
 version = "0.1.0"
 dependencies = [
@@ -2421,6 +2440,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tenon-core",
+ "tenon-effects",
  "tenon-kernel",
  "tenon-protocol",
  "tenon-scheduler",

@@ -111,7 +111,7 @@ impl Api {
         let (secret, pending) = issue(&mut sessions.pending, LOGIN_TTL)?;
         Ok((self.cookie(true, &secret, LOGIN_TTL)?, pending.csrf))
     }
-    pub(super) fn login(
+    pub(super) async fn login(
         &self,
         headers: &HeaderMap,
         csrf: &str,
@@ -119,14 +119,29 @@ impl Api {
     ) -> Result<Response, ApiError> {
         let key = self.cookie_key(headers, true)?.ok_or_else(invalid_csrf)?;
         let old = self.cookie_key(headers, false)?;
-        let mut sessions = self.0.sessions.lock().map_err(|_| unavailable())?;
-        let pending = sessions.pending.remove(&key).ok_or_else(invalid_csrf)?;
-        if pending.expires <= Instant::now() || !equal(&pending.csrf, csrf) {
-            return Err(invalid_csrf());
+        {
+            let mut sessions = self.0.sessions.lock().map_err(|_| unavailable())?;
+            let pending = sessions.pending.remove(&key).ok_or_else(invalid_csrf)?;
+            if pending.expires <= Instant::now() || !equal(&pending.csrf, csrf) {
+                return Err(invalid_csrf());
+            }
         }
-        if !self.valid_token(token) {
+        let origin = single(headers, &header::ORIGIN)?
+            .ok_or_else(denied)?
+            .to_owned();
+        let code = token.to_owned();
+        let home = self.0.home.clone();
+        let principal = self.0.principal.clone();
+        if !tokio::task::spawn_blocking(move || {
+            crate::auth::consume(&home, &principal, &origin, &code)
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
+        {
             return Err(unauthenticated());
         }
+        let mut sessions = self.0.sessions.lock().map_err(|_| unavailable())?;
         if let Some(key) = old {
             sessions.active.remove(&key);
         }

@@ -414,3 +414,68 @@ fn compaction_pins_source_refs_and_preserves_the_exported_transcript() {
     assert_eq!(export["turns"][0]["user"], text);
     assert_eq!(export["turns"][1]["user"], next);
 }
+
+#[test]
+fn worker_executes_pending_text_in_session_admission_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let (config, provider) = fixture(temp.path(), false, 2);
+    let home = temp.path().join("state");
+    let project = temp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let ws = tenon_store::Store::open(&home)
+        .unwrap()
+        .register_workspace(&project, "operator")
+        .unwrap()
+        .id;
+    let session = json_output(invoke(
+        &home,
+        &config,
+        &["sessions", "create", "--workspace", ws.as_str()],
+    ));
+    let sid = session["id"].as_str().unwrap();
+    let a = json_output(invoke(
+        &home,
+        &config,
+        &[
+            "run",
+            "--session",
+            sid,
+            "--agent",
+            "writer",
+            "first managed prompt",
+        ],
+    ));
+    let b = json_output(invoke(
+        &home,
+        &config,
+        &[
+            "run",
+            "--session",
+            sid,
+            "--agent",
+            "writer",
+            "second managed prompt",
+        ],
+    ));
+    assert!(
+        json_output(invoke(
+            &home,
+            &config,
+            &["work", "--run", b["id"].as_str().unwrap()]
+        ))
+        .is_null()
+    );
+    for pending in [&a, &b] {
+        let outcome = json_output(invoke(&home, &config, &["work"]));
+        assert_eq!(outcome["id"], pending["id"]);
+        assert_eq!(outcome["state"], "succeeded");
+        assert_eq!(outcome["generation"], "1");
+    }
+    let sent = provider.join().unwrap();
+    assert_eq!(sent[1]["messages"][1]["content"], "first managed prompt");
+    assert_eq!(sent[1]["messages"][2]["content"], "answer");
+    let transcript = json_output(invoke(&home, &config, &["sessions", "show", sid]));
+    assert_eq!(transcript.as_array().unwrap().len(), 2);
+    assert_eq!(transcript[1]["run"], b["id"]);
+    assert!(json_output(invoke(&home, &config, &["work"])).is_null());
+}

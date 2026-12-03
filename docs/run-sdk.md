@@ -1,0 +1,61 @@
+# Run API and Rust SDK
+
+Start the local server with a selected TOML configuration and a random
+`TENON_API_TOKEN`. Register the workspace before starting the server.
+Bearer clients send the credential in the Authorization header. Browser
+clients can use the login form and a same-origin CSRF token.
+
+Create a session with `POST /v1/sessions` and a JSON body containing
+`workspace_id` and an optional `title`. Use its ID in `POST /v1/runs` with
+`session_id`, `agent` and `input`. Send an independent random Idempotency-Key
+with each mutation and reuse it when retrying the same request. Admission
+returns HTTP 202, a run snapshot and its Location. Inspect the snapshot with
+`GET /v1/runs/{id}`. Use `POST /v1/runs/{id}/cancel` or `/resume` with the
+observed `expected_seq` as a decimal string.
+
+Subscribe to `GET /v1/runs/{id}/events` for committed events. On reconnect
+pass the last delivered sequence in Last-Event-ID or the initial `after`
+query parameter. Heartbeat comments carry no sequence. A cursor beyond the
+journal receives HTTP 409. After terminal replay the stream closes.
+Disconnecting releases the subscription.
+
+The Rust crate `tenon-sdk` offers embedded and remote clients. A single
+embedded client owns the home lock. Clone that client to share its runtime.
+The following example attaches to an existing server and registered workspace.
+
+```rust
+use tenon_sdk::{Client, Counter, StartRun, StartSession, WorkspaceId, request_key};
+
+async fn watch(workspace_id: WorkspaceId, token: &str) -> tenon_sdk::Result<()> {
+    let client = Client::remote("http://127.0.0.1:7337", token).await?;
+    let session = client.create_session(
+        StartSession { workspace_id, title: None },
+        &request_key(),
+    ).await?;
+    let run = client.start(StartRun {
+        session_id: session.id,
+        agent: "reviewer".into(),
+        input: "Review these notes.".into(),
+        contract_revision: None,
+    }, &request_key()).await?;
+    let mut events = run.stream(Counter::default());
+    while let Some(event) = events.next().await? {
+        println!("{} {}", event.seq.get(), event.kind);
+    }
+    Ok(())
+}
+```
+
+Keep the key if the transport fails before admission returns. To reconnect
+to a known run, call `client.run(id)` and subscribe from the last durable
+cursor. `handle.wait(timeout)` bounds the wait. Explicit cancellation needs
+the current projection sequence and a fresh request key.
+
+A configured local server and embedded SDK client service eligible queued text
+runs in the background. Workers serialize turns within a session and respect
+the global active-run ceiling. Start an embedded client inside a Tokio runtime,
+or make its first asynchronous call there. The dispatcher reopens the selected
+configuration and verifies the workspace revision before sending a request.
+Work already sent to an opaque provider can require reconciliation after an
+interruption. The run snapshot and journal distinguish that state from a
+confirmed cancellation.
