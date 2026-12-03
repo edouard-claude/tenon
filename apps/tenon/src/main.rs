@@ -8,14 +8,26 @@ use tenon_store::Store;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    #[arg(long, env = "TENON_HOME", global = true, default_value = ".tenon")]
-    home: PathBuf,
+    #[arg(long, env = "TENON_HOME", global = true)]
+    home: Option<PathBuf>,
+    #[arg(long, env = "TENON_CONFIG", global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect configured model profiles.
+    Models {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+    /// Inspect configured agent profiles.
+    Agents {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
     /// Initialize the local journal.
     Init,
     /// Write a verified SQLite snapshot to a new file.
@@ -47,6 +59,12 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum ProfileCommand {
+    List,
+    Show { id: String },
+}
+
+#[derive(Subcommand)]
 enum ContractCommand {
     Validate { path: PathBuf },
 }
@@ -68,13 +86,59 @@ fn main() -> ExitCode {
 }
 
 fn execute(cli: Cli) -> Result<(), (u8, String)> {
-    let open = || Store::open(&cli.home).map_err(|error| (4, error.to_string()));
+    let revision = cli
+        .config
+        .as_deref()
+        .map(tenon_runtime::config::ConfigRevision::load)
+        .transpose()
+        .map_err(|e| (2, e.to_string()))?;
+    let home = cli
+        .home
+        .or_else(|| revision.as_ref().and_then(|r| r.config().data_dir.clone()))
+        .unwrap_or_else(|| PathBuf::from(".tenon"));
+    let selected = || {
+        revision
+            .as_ref()
+            .map(|revision| revision.config())
+            .ok_or_else(|| {
+                (
+                    2,
+                    "select a profile file with --config or TENON_CONFIG".to_owned(),
+                )
+            })
+    };
+    let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Models { command } => {
+            let models = &selected()?.models;
+            match command {
+                ProfileCommand::List => print_json(&models.keys().collect::<Vec<_>>())?,
+                ProfileCommand::Show { id } => {
+                    let model = models
+                        .get(&id)
+                        .ok_or_else(|| (2, "unknown model profile".into()))?;
+                    print_json(
+                        &serde_json::json!({"id":id,"kind":model.kind,"model":model.model,"tools":model.tools}),
+                    )?;
+                }
+            }
+        }
+        Command::Agents { command } => {
+            let agents = &selected()?.agents;
+            match command {
+                ProfileCommand::List => print_json(&agents.keys().collect::<Vec<_>>())?,
+                ProfileCommand::Show { id } => print_json(
+                    agents
+                        .get(&id)
+                        .ok_or_else(|| (2, "unknown agent profile".into()))?,
+                )?,
+            }
+        }
         Command::Init => {
             open()?;
         }
         Command::Backup { destination } => {
-            if !cli.home.join("tenon.sqlite").is_file() {
+            if !home.join("tenon.sqlite").is_file() {
                 return Err((4, "no Tenon database in the selected home".into()));
             }
             open()?
@@ -82,7 +146,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 .map_err(|error| (4, error.to_string()))?;
         }
         Command::Restore { snapshot } => {
-            Store::restore(&snapshot, &cli.home).map_err(|error| (4, error.to_string()))?
+            Store::restore(&snapshot, &home).map_err(|error| (4, error.to_string()))?
         }
         Command::Recover => {
             let report = open()?
@@ -162,4 +226,12 @@ fn read_definition<T: serde::de::DeserializeOwned>(
         return Err((2, "definition exceeds 4 MiB".to_owned()));
     }
     serde_json::from_slice(&bytes).map_err(|error| (2, error.to_string()))
+}
+
+fn print_json<T: serde::Serialize>(value: &T) -> Result<(), (u8, String)> {
+    println!(
+        "{}",
+        serde_json::to_string(value).map_err(|e| (1, e.to_string()))?
+    );
+    Ok(())
 }

@@ -164,3 +164,33 @@ fn recover_and_inspect_a_migrated_run() {
         Some(2)
     );
 }
+
+#[test]
+fn profiles_respect_config_relative_paths_and_reject_invalid_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("tenon.toml");
+    let example = include_str!("../../../specification/examples/tenon.toml");
+    fs::write(&config, example).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init"]).status.success());
+    assert!(dir.path().join("state/tenon.sqlite").is_file());
+    let models = run(&["models", "list"]);
+    assert_eq!(
+        serde_json::from_slice::<Vec<String>>(&models.stdout).unwrap(),
+        ["delegated", "local", "remote"]
+    );
+    assert!(run(&["agents", "show", "reviewer"]).status.success());
+    fs::write(
+        &config,
+        example.replace("model = \"local\"", "model = \"missing\""),
+    )
+    .unwrap();
+    assert_eq!(run(&["agents", "list"]).status.code(), Some(2));
+}

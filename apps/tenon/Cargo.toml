@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+tenon-runtime = { path = "../../crates/tenon-runtime" }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json.workspace = true
 serde.workspace = true
