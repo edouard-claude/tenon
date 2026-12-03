@@ -158,7 +158,7 @@ impl Api {
 
 async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
     let api_path = req.uri().path().starts_with("/v1/");
-    let asset = req.uri().path() == web::css_path();
+    let asset = web::asset_path(req.uri().path());
     let mut response = match api.authenticate(&mut req) {
         Err(error) => error.into_response(),
         Ok(Some(redirect)) => redirect,
@@ -212,7 +212,7 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+        HeaderValue::from_static("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
     );
     response
 }

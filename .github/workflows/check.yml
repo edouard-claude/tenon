@@ -23,7 +23,40 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo check --locked -p tenon-protocol --target wasm32-unknown-unknown
-      - run: cargo build --release --locked
+      - run: cargo fetch --locked
+      - name: Prepare pinned wasm-bindgen CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$(uname -s)/$(uname -m)" in
+            Darwin/arm64) platform=aarch64-apple-darwin; digest=b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444 ;;
+            Darwin/x86_64) platform=x86_64-apple-darwin; digest=eb209c115b7cb95832423c1aa3f4d06d6c53f63ef74fc4b6fb79ef0b2eea5f10 ;;
+            Linux/x86_64) platform=x86_64-unknown-linux-musl; digest=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f ;;
+            *) exit 2 ;;
+          esac
+          name="wasm-bindgen-0.2.130-$platform"
+          cd "$RUNNER_TEMP"
+          gh release download 0.2.130 -R wasm-bindgen/wasm-bindgen -p "$name.tar.gz"
+          echo "$digest  $name.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$name.tar.gz" "$name/wasm-bindgen"
+          echo "WASM_BINDGEN=$RUNNER_TEMP/$name/wasm-bindgen" >> "$GITHUB_ENV"
+      - run: cargo clippy --target wasm32-unknown-unknown -p tenon-web --locked -- -D warnings
+      - run: cargo xtask dist
+      - name: Exercise the packed binary in pinned offline Chromium
+        run: |
+          case "$(uname -s)/$(uname -m)" in
+            Darwin/arm64) platform=mac-arm64; digest=9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7 ;;
+            Darwin/x86_64) platform=mac-x64; digest=342b6f94805bc36cfd19118e34991d8416956d79189cf027c6c1fd74d75b91b7 ;;
+            Linux/x86_64) platform=linux64; digest=a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af ;;
+            *) exit 2 ;;
+          esac
+          archive="chrome-headless-shell-$platform"
+          url="https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/$platform/$archive.zip"
+          curl --fail --location --retry 3 "$url" -o "$RUNNER_TEMP/$archive.zip"
+          echo "$digest  $RUNNER_TEMP/$archive.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/$archive.zip" -d "$RUNNER_TEMP"
+          if [ -x /opt/google/chrome/chrome-sandbox ]; then export CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox; fi
+          python3 scripts/test-packed-web.py target/dist/tenon --chrome "$RUNNER_TEMP/$archive/chrome-headless-shell"
   schemas:
     runs-on: ubuntu-24.04
     steps:

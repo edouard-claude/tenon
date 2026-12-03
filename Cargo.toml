@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/tenon"]
+members = ["crates/*", "apps/tenon", "apps/tenon-web", "xtask"]
 
 [workspace.package]
 version = "0.1.0"

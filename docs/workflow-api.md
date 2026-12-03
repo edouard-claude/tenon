@@ -16,6 +16,22 @@ editor can preview a local JSON file, import pasted definitions, replace a
 revision with an ETag precondition, and export the stored definition. All
 views and forms work with JavaScript disabled.
 
+The packaged binary also includes a Rust/WASM workflow graph. Add nodes,
+connect them by condition or remove them with the labeled controls, then
+choose **Save definition** to publish. Select a node and enter coordinates
+or drag its box, then choose **Save position**. Positions have an independent
+ETag. A stale save reports the conflict and lets you copy edits before reload.
+
+To package a binary, install the pinned Rust toolchain in `rust-toolchain.toml`
+(including its WASM target), run `cargo fetch --locked`, and provide
+`wasm-bindgen-cli 0.2.130` on PATH or set `WASM_BINDGEN` to its executable.
+Run `cargo xtask dist` to build offline into `target/dist/tenon`. For a
+debug package use `cargo xtask dist --dev`. The output follows
+`CARGO_TARGET_DIR` when configured. On macOS or Linux, run
+`python3 scripts/test-packed-web.py target/dist/tenon --chrome PATH`
+to exercise the installed Chromium binary in an isolated profile with
+external network traffic blocked.
+
 Browser sessions use an HttpOnly, SameSite=Strict cookie. The session ends
 after one hour, at sign-out, or on server restart. Browser mutations require
 a matching Origin and a synchronizer token. API requests authenticated by
