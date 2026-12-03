@@ -1,5 +1,5 @@
 //! Journal-backed dispatches for installed capability-free local tools.
-use crate::{Error, Store, Writer, journal, recovery, write_event};
+use crate::{Error, Store, Writer, journal, recovery, runs, write_event};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -679,4 +679,165 @@ pub(crate) fn recover_restored_tools(
     }
     tx.commit()?;
     Ok(())
+}
+
+pub(crate) fn native_write_marker(
+    db: &Connection,
+    run: &tenon_core::RunId,
+) -> Result<Option<(String, String)>, Error> {
+    let entry:Option<(String,Option<String>)>=db.query_row("SELECT coalesce(json_extract(envelope,'$.data.reason'),''), coalesce(json_extract(envelope,'$.data.seal'),json_extract(envelope,'$.data.pinned_revisions.native_write')) FROM events WHERE run_id=?1 ORDER BY seq DESC LIMIT 1",[run.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    Ok(entry.and_then(|(phase, seal)| {
+        seal.filter(|_| {
+            matches!(
+                phase.as_str(),
+                "native_write_review" | "native_write_granted" | "native_write_result"
+            )
+        })
+        .map(|s| (phase, s))
+    }))
+}
+
+impl Store {
+    pub fn pending_native_write(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
+        Ok(native_write_marker(&self.connection, run)?
+            .filter(|(s, _)| s == "native_write_review")
+            .map(|(_, s)| s))
+    }
+    pub fn expire_native_review(&mut self, run: &tenon_core::RunId) -> Result<bool, Error> {
+        let Some(digest) = self.pending_native_write(run)? else {
+            return Ok(false);
+        };
+        let seal = SealedEffect::verify_json(&self.read_artifact(&digest)?, &digest, 1 << 20)
+            .map_err(|_| Error::Invalid)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let at: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
+            r.get(0)
+        })?;
+        if seal.effect().expires_at > at {
+            return Ok(false);
+        }
+        let ctx = WriterContext {
+            tx: &tx,
+            seal: &seal,
+            at,
+        };
+        ctx.effect(
+            Some("awaiting_approval"),
+            "unsent",
+            "native_write_expired",
+            None,
+        )?;
+        ctx.run("awaiting_approval", "failed", "native_write_expired")?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Sweep a bounded page so waiting reviews expire even without operator traffic.
+    pub fn expire_native_reviews(
+        &mut self,
+        after: Option<&tenon_core::RunId>,
+    ) -> Result<Option<tenon_core::RunId>, Error> {
+        let ids=self.connection.prepare("SELECT e.run_id FROM views e JOIN views r ON r.run_id=e.run_id AND r.collection='run' AND r.key=r.run_id
+            WHERE e.collection='effect' AND e.run_id>?1 AND json_extract(r.value,'$.state')='awaiting_approval'
+            AND json_extract(e.value,'$.reason')='exact_write_grant_required'
+            ORDER BY e.run_id LIMIT 8")?.query_map([after.map_or("",tenon_core::RunId::as_str)],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut next = None;
+        let full = ids.len() == 8;
+        for id in ids {
+            let run = id.parse().map_err(|_| Error::Invalid)?;
+            self.expire_native_review(&run)?;
+            next = Some(run);
+        }
+        Ok(if full { next } else { None })
+    }
+
+    pub fn ready_native_write(
+        &self,
+        selected: Option<&tenon_core::RunId>,
+    ) -> Result<Option<(tenon_core::RunId, String)>, Error> {
+        let row:Option<(String,String)>=self.connection.query_row(
+            "SELECT v.run_id,json_extract(v.value,'$.seal') FROM views v
+             JOIN views r ON r.run_id=v.run_id AND r.collection='run' AND r.key=r.run_id
+             WHERE v.collection='effect' AND (?1 IS NULL OR v.run_id=?1)
+             AND json_extract(r.value,'$.state')='running'
+             AND json_extract(v.value,'$.reason') IN ('native_write_granted','native_write_result')
+             AND json_extract(v.value,'$.seal')=(SELECT json_extract(envelope,'$.data.seal') FROM events e
+               WHERE e.run_id=v.run_id ORDER BY seq DESC LIMIT 1)
+             ORDER BY v.run_id LIMIT 1",[selected.map(tenon_core::RunId::as_str)],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        row.map(|(run, seal)| Ok((run.parse().map_err(|_| Error::Invalid)?, seal)))
+            .transpose()
+    }
+    pub fn decide_native_write(
+        &mut self,
+        id: &tenon_core::RunId,
+        seal: &SealedEffect,
+        body: &ApproveRequest,
+        key: &str,
+    ) -> Result<runs::RunView, runs::RunError> {
+        use runs::RunError;
+        let auth = runs::Authority::local(self)?;
+        let e = seal.effect();
+        if e.run_id != *id
+            || e.principal != auth.principal
+            || !matches!(e.operation, Operation::Write { .. })
+            || e.adapter_id != "workspace_write"
+            || seal.digest() != body.seal
+            || approval_id(seal) != body.approval_id
+        {
+            return Err(RunError::Denied);
+        }
+        let op = format!("/v1/runs/{}/approve", id.as_str());
+        let hash = runs::fingerprint(body)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(view) = runs::cached(&tx, &auth, &op, key, &hash)? {
+            return Ok(view);
+        }
+        let p = journal::projection(&tx, id.as_str())?;
+        if p.generation != e.generation
+            || p.last_seq != body.expected_seq
+            || p.state != Some(RunState::AwaitingApproval)
+            || p.cancel_requested
+            || native_write_marker(&tx, id)?
+                != Some(("native_write_review".into(), body.seal.clone()))
+        {
+            return Err(RunError::Conflict("stale native write approval"));
+        }
+        let at: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
+            r.get(0)
+        })?;
+        let ctx = WriterContext { tx: &tx, seal, at };
+        match body.decision {
+            ApprovalChoice::Grant => {
+                if e.expires_at <= ctx.at {
+                    return Err(RunError::Conflict("native write approval expired"));
+                }
+                ctx.decide("grant")?;
+                ctx.run("awaiting_approval", "running", "native_write_approved")?;
+                ctx.effect(
+                    Some("awaiting_approval"),
+                    "authorized",
+                    "native_write_granted",
+                    None,
+                )?;
+            }
+            ApprovalChoice::Deny => {
+                ctx.decide("deny")?;
+                ctx.effect(
+                    Some("awaiting_approval"),
+                    "denied",
+                    "native_write_denied",
+                    None,
+                )?;
+                ctx.run("awaiting_approval", "failed", "native_write_denied")?;
+            }
+        }
+        let view = runs::view(&tx, id, &auth)?;
+        runs::remember(&tx, &auth, &op, key, &hash, &view)?;
+        tx.commit()?;
+        Ok(view)
+    }
 }

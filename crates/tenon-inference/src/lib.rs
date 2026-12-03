@@ -76,7 +76,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 pub enum Message {
     System {
@@ -87,7 +87,7 @@ pub enum Message {
     },
     Assistant {
         content: String,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tool_calls: Vec<HistoryCall>,
     },
     Tool {
@@ -96,7 +96,7 @@ pub enum Message {
     },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -111,15 +111,15 @@ pub struct Request {
     pub max_output_tokens: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryCall {
     id: String,
     #[serde(rename = "type")]
-    kind: &'static str,
+    kind: String,
     function: FunctionCall,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct FunctionCall {
     name: String,
     arguments: String,
@@ -129,7 +129,7 @@ impl From<&ToolCall> for HistoryCall {
     fn from(call: &ToolCall) -> Self {
         Self {
             id: call.id.clone(),
-            kind: "function",
+            kind: "function".into(),
             function: FunctionCall {
                 name: call.name.clone(),
                 arguments: Value::Object(call.arguments.clone()).to_string(),

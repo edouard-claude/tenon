@@ -71,6 +71,7 @@ mod context;
 mod history;
 mod native;
 pub use history::{HistoryTurn, SessionExport, export, fork, fork_keyed, history};
+pub(crate) use native::write;
 #[derive(Debug, Serialize)]
 pub struct Answer {
     pub run: RunId,
@@ -80,6 +81,7 @@ pub struct Answer {
     pub usage: Option<Value>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Journal {
     assistant_message: String,
     run: RunId,
@@ -286,6 +288,14 @@ async fn run_local(
         let outcome = turn.infer(&mut on_delta).await;
         if let Some(answer) = turn.settle(store, outcome)? {
             return Ok(answer);
+        }
+        if store.run_projection(&turn.audit.run)?.state == Some(RunState::AwaitingApproval) {
+            return Err(ChatError::Provider {
+                run: turn.audit.run.as_str().into(),
+                session: turn.audit.session.as_str().into(),
+                reason: "inspect the pending workspace write and approve its exact seal before resuming",
+                code: 3,
+            });
         }
     }
 }

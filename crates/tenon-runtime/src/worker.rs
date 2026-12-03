@@ -51,6 +51,32 @@ pub(crate) enum Work {
 }
 
 pub(crate) fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) -> Result<Work> {
+    if let Some(id) = selected
+        && store.expire_native_review(id)?
+    {
+        return Ok(Work::Rejected(
+            store.run_view(&Authority::local(store)?, id)?,
+        ));
+    }
+    if let Some((run, digest)) = store.ready_native_write(selected)? {
+        return match chat::write::resume(store, path, &run, &digest) {
+            Ok(turn) => Ok(Work::Dispatch(Box::new(turn))),
+            Err(ChatError::Provider { .. }) => Ok(Work::Rejected(
+                store.run_view(&Authority::local(store)?, &run)?,
+            )),
+            Err(e) => {
+                let seal = chat::write::read_seal(store, &digest)?;
+                if store.sealed_effect_state(&seal)?["to"] == "dispatching" {
+                    store.recover_abandoned_claim(&seal)?;
+                    Ok(Work::Rejected(
+                        store.run_view(&Authority::local(store)?, &run)?,
+                    ))
+                } else {
+                    Err(e.into())
+                }
+            }
+        };
+    }
     if !store.has_queued_request()? {
         return Ok(Work::Idle);
     }
@@ -161,7 +187,10 @@ async fn dispatch(
         let id = id.clone();
         let (continued, done) = access(store.clone(), move |db| {
             let finished = match turn.settle(db, outcome) {
-                Ok(answer) => answer.is_some(),
+                Ok(answer) => {
+                    answer.is_some()
+                        || db.run_projection(&id)?.state == Some(RunState::AwaitingApproval)
+                }
                 Err(ChatError::Provider { .. }) => true,
                 Err(e) => return Err(e.into()),
             };
@@ -196,9 +225,22 @@ pub fn spawn_worker_with_updates(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut active = tokio::task::JoinSet::new();
+        let mut review_cursor = None;
+        let mut sweep = tokio::time::Instant::now();
         loop {
             // Reap completed tasks even if the input queue stays nonempty.
             while active.try_join_next().is_some() {}
+            if tokio::time::Instant::now() >= sweep {
+                let cursor = review_cursor.take();
+                if let Ok(next) = access(store.clone(), move |db| {
+                    Ok(db.expire_native_reviews(cursor.as_ref())?)
+                })
+                .await
+                {
+                    review_cursor = next;
+                }
+                sweep = tokio::time::Instant::now() + Duration::from_secs(1);
+            }
             let path = config_path.clone();
             let idle = match access(store.clone(), move |db| claim(db, &path, None)).await {
                 Ok(Work::Dispatch(turn)) => {

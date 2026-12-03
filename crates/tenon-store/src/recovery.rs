@@ -75,20 +75,66 @@ pub(crate) fn recover_run(
 ) -> Result<(), Error> {
     let mut projection = journal::projection(db, run.as_str())?;
     let original = projection.state.ok_or(Error::Invalid)?;
+    // These checkpoints bracket the filesystem claim. Dispatching always follows
+    // the normal quarantine path; a completed receipt is safe to feed to inference.
+    if !projection.cancel_requested
+        && let Some((phase, digest)) = crate::plugin_effects::native_write_marker(db, run)?
+    {
+        let item = crate::artifact::lookup(db, &digest)?.ok_or(Error::ArtifactNotFound)?;
+        let seal = tenon_effects::SealedEffect::verify_json(&blobs.read(&item)?, &digest, 1 << 20)
+            .map_err(|_| Error::Invalid)?;
+        let effect = seal.effect();
+        if effect.run_id != *run
+            || effect.generation != projection.generation
+            || !matches!(effect.operation, tenon_effects::Operation::Write { .. })
+            || effect.adapter_id != "workspace_write"
+        {
+            return Err(Error::Invalid);
+        }
+        if effect.expires_at.as_str() <= at {
+            let from = match phase.as_str() {
+                "native_write_review" => Some("awaiting_approval"),
+                "native_write_granted" => Some("authorized"),
+                _ => None,
+            };
+            if let Some(from) = from {
+                append_recovery_event(
+                    db,
+                    run,
+                    &mut projection,
+                    at,
+                    "effect.transition",
+                    json!({"from":from,"to":"unsent","reason":"native_write_expired","effect_id":effect.effect_id,"seal":digest}),
+                )?;
+                report.unsent_effects += 1;
+            }
+            append_recovery_event(
+                db,
+                run,
+                &mut projection,
+                at,
+                "run.transition",
+                json!({"from":original,"to":"failed","reason":"native_write_expired"}),
+            )?;
+        }
+        return Ok(());
+    }
     let mcp:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.mcp_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|row|row.get(0)).optional()?.flatten();
     let delegated:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.codex_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|r|r.get(0)).optional()?.flatten();
     let mut ambiguous =
         original == RunState::BlockedUnknown || external_runner_at_loss(db, run, projection)?;
     let mut cursor = String::new();
     loop {
-        let next: Option<(String,String,String)> = db.query_row(
-            "SELECT key, json_extract(value,'$.to'), json_extract(value,'$.seal') FROM views
+        let next: Option<(String,String,String,String)> = db.query_row(
+            "SELECT key, json_extract(value,'$.to'), json_extract(value,'$.seal'),json_extract(value,'$.reason') FROM views
              WHERE run_id=?1 AND collection='effect' AND key>?2
              AND json_extract(value,'$.to') IN ('prepared','awaiting_approval','authorized','intent_recorded','dispatching','unknown')
              ORDER BY key LIMIT 1",
-            params![run.as_str(), cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            params![run.as_str(), cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?,row.get(3)?))
         ).optional()?;
-        let Some((id, from, seal)) = next else { break };
+        let Some((id, from, seal, reason)) = next else {
+            break;
+        };
         cursor.clone_from(&id);
         if from == "unknown" {
             ambiguous = true;
@@ -104,6 +150,32 @@ pub(crate) fn recover_run(
         };
         let mut data =
             json!({"from":from,"to":to,"reason":"runtime_lost","effect_id":id,"seal":seal});
+        if matches!(
+            reason.as_str(),
+            "native_write_dispatch" | "native_write_intent"
+        ) {
+            let item = crate::artifact::lookup(db, &seal)?.ok_or(Error::ArtifactNotFound)?;
+            let writer =
+                tenon_effects::SealedEffect::verify_json(&blobs.read(&item)?, &seal, 1 << 20)
+                    .map_err(|_| Error::Invalid)?;
+            let effect = writer.effect();
+            if effect.run_id != *run
+                || effect.effect_id.as_str() != id
+                || effect.adapter_id != "workspace_write"
+                || !matches!(effect.operation, tenon_effects::Operation::Write { .. })
+            {
+                return Err(Error::Invalid);
+            }
+            let item = crate::artifact::lookup(db, &effect.policy_revision)?
+                .ok_or(Error::ArtifactNotFound)?;
+            let ctx: Value = serde_json::from_slice(&blobs.read(&item)?)?;
+            let receipt = json!({"effect_id":effect.effect_id,"seal":seal,"run_id":run,"generation":effect.generation,"adapter_revision":effect.adapter_revision,
+                "provider_receipt_ref":ctx["provider_receipt"],"tool_call_id":ctx["call_id"],"disposition":to,"observed_at":at,"reason":"runtime_lost"});
+            data["receipt_ref"] = json!(
+                crate::artifact::put(db, blobs, "application/json", &serde_jcs::to_vec(&receipt)?)?
+                    .digest
+            );
+        }
         if mcp.as_deref() == Some(&seal) {
             let item = crate::artifact::lookup(db, &seal)?.ok_or(Error::ArtifactNotFound)?;
             let effect = tenon_effects::SealedEffect::verify_json(

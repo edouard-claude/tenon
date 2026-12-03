@@ -392,3 +392,270 @@ fn bound_workspace_read_requires_both_named_capabilities_and_enabled_model() {
         assert!(f.listener.accept().is_err());
     }
 }
+
+const WRITE_CONTENT: &str = "operator-reviewed replacement";
+fn write_proposal() -> (
+    Fixture,
+    tokio::runtime::Runtime,
+    Store,
+    tenon_runtime::runs::RunView,
+    Value,
+) {
+    use sha2::{Digest, Sha256};
+    use tenon_protocol::RunState;
+    use tenon_runtime::plugin_tools;
+    let f = Fixture::new(2, 3);
+    let config = fs::read_to_string(&f.config)
+        .unwrap()
+        .replace("workspace_read", "workspace_write")
+        .replace("wall_seconds=10", "wall_seconds=120");
+    fs::write(&f.config, config).unwrap();
+    let before = format!("{:x}", Sha256::digest(b"fixture text"));
+    let content = WRITE_CONTENT;
+    let listener = f.listener.try_clone().unwrap();
+    let provider = std::thread::spawn(move || {
+        let socket = accept(&listener);
+        let request = read_request(&socket);
+        assert_eq!(request["tools"][0]["function"]["name"], "workspace_write");
+        let args = json!({"path":"readme","content":content,"expected_digest":before});
+        let call = json!({"role":"assistant","tool_calls":[{"index":0,"id":"write_1","type":"function","function":{"name":"workspace_write","arguments":args.to_string()}}]});
+        respond(socket, call, "tool_calls");
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut db = Store::open(&f.home).unwrap();
+    let auth = Authority::local(&db).unwrap();
+    let cfg = ConfigRevision::load(&f.config).unwrap();
+    let mut svc = RunService::new(&mut db, &auth, Some(&cfg));
+    let session = svc
+        .start_session(
+            StartSession {
+                workspace_id: f.ws.clone(),
+                title: None,
+            },
+            &request_key(),
+        )
+        .unwrap();
+    let run = svc
+        .start_run(
+            StartRun {
+                session_id: session.id,
+                agent: "reader".into(),
+                input: "update the file".into(),
+                contract_revision: None,
+            },
+            &request_key(),
+        )
+        .unwrap();
+    let shared = Arc::new(Mutex::new(db));
+    let view = runtime
+        .block_on(run_one(
+            shared.clone(),
+            f.config.clone(),
+            Some(run.id.clone()),
+        ))
+        .unwrap()
+        .unwrap();
+    provider.join().unwrap();
+    assert_eq!(view.state, RunState::AwaitingApproval);
+    assert_eq!(
+        fs::read_to_string(f.root.join("readme")).unwrap(),
+        "fixture text"
+    );
+    drop(shared);
+    let mut db = Store::open(&f.home).unwrap();
+    db.recover_now().unwrap();
+    let pending = plugin_tools::pending_approval(&mut db, &run.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending["input"]["content"], content);
+    assert_eq!(pending["input"]["path"], "readme");
+    (f, runtime, db, run, pending)
+}
+#[test]
+fn native_write_waits_for_exact_owner_grant_and_resumes_after_restart() {
+    use sha2::{Digest, Sha256};
+    use tenon_protocol::RunState;
+    use tenon_runtime::plugin_tools::{self, ApproveRequest};
+    let (f, runtime, mut db, run, pending) = write_proposal();
+    let content = WRITE_CONTENT;
+    let make = |seal: Value| {
+        serde_json::from_value::<ApproveRequest>(json!({"approval_id":pending["approval_id"],"expected_seq":pending["expected_seq"],"seal":seal,"decision":"grant"})).unwrap()
+    };
+    assert!(
+        plugin_tools::decide_run(
+            &mut db,
+            &run.id,
+            &make(json!("0".repeat(64))),
+            &request_key()
+        )
+        .is_err()
+    );
+    let grant = make(pending["seal"].clone());
+    let key = request_key();
+    plugin_tools::decide_run(&mut db, &run.id, &grant, &key).unwrap();
+    assert_eq!(
+        fs::read_to_string(f.root.join("readme")).unwrap(),
+        "fixture text"
+    );
+    drop(db);
+    let mut db = Store::open(&f.home).unwrap();
+    db.recover_now().unwrap();
+    let listener = f.listener.try_clone().unwrap();
+    let provider = std::thread::spawn(move || {
+        let socket = accept(&listener);
+        let req = read_request(&socket);
+        let result = req["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["role"], "tool");
+        assert_eq!(result["tool_call_id"], "write_1");
+        let data: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            data["sha256"],
+            format!("{:x}", Sha256::digest(content.as_bytes()))
+        );
+        respond(
+            socket,
+            json!({"role":"assistant","content":"written"}),
+            "stop",
+        );
+    });
+    let shared = Arc::new(Mutex::new(db));
+    let view = runtime
+        .block_on(run_one(
+            shared.clone(),
+            f.config.clone(),
+            Some(run.id.clone()),
+        ))
+        .unwrap()
+        .unwrap();
+    provider.join().unwrap();
+    assert_eq!(view.state, RunState::Succeeded);
+    assert_eq!(fs::read_to_string(f.root.join("readme")).unwrap(), content);
+    fs::write(f.root.join("readme"), "subsequent operator edit").unwrap();
+    drop(shared);
+    let mut db = Store::open(&f.home).unwrap();
+    db.recover_now().unwrap();
+    plugin_tools::decide_run(&mut db, &run.id, &grant, &key).unwrap();
+    let events = db.events_after(&run.id, Default::default(), 128).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.data.get("reason") == Some(&json!("native_write_dispatch")))
+            .count(),
+        1
+    );
+    let completed = events
+        .iter()
+        .find(|e| e.data.get("reason") == Some(&json!("native_write_result")))
+        .unwrap();
+    let receipt: Value = serde_json::from_slice(
+        &db.read_artifact(completed.data["receipt_ref"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt["seal"], grant.seal);
+    assert_eq!(receipt["disposition"], "succeeded");
+    assert!(
+        runtime
+            .block_on(run_one(
+                Arc::new(Mutex::new(db)),
+                f.config.clone(),
+                Some(run.id)
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("readme")).unwrap(),
+        "subsequent operator edit"
+    );
+}
+
+#[test]
+fn denied_changed_and_ambiguous_writes_never_overwrite_files() {
+    use tenon_protocol::RunState;
+    use tenon_runtime::plugin_tools::{self, ApproveRequest};
+    for case in ["deny", "changed", "dispatch_lost", "expired"] {
+        let (f, runtime, mut db, run, pending) = write_proposal();
+        let decision:ApproveRequest=serde_json::from_value(json!({"approval_id":pending["approval_id"],"expected_seq":pending["expected_seq"],"seal":pending["seal"],"decision":if case=="deny"{"deny"}else{"grant"}})).unwrap();
+        if case == "expired" {
+            db.recover("2099-01-01T00:00:00.000Z").unwrap();
+            assert_eq!(
+                db.run_projection(&run.id).unwrap().state,
+                Some(RunState::Failed)
+            );
+            assert!(plugin_tools::decide_run(&mut db, &run.id, &decision, &request_key()).is_err());
+            assert_eq!(
+                fs::read_to_string(f.root.join("readme")).unwrap(),
+                "fixture text"
+            );
+            continue;
+        }
+        let view = plugin_tools::decide_run(&mut db, &run.id, &decision, &request_key()).unwrap();
+        match case {
+            "deny" => assert_eq!(view.state, RunState::Failed),
+            "changed" => fs::write(f.root.join("readme"), "operator edit").unwrap(),
+            _ => {
+                let mut event = db.events_after(&run.id, view.last_seq, 1).unwrap();
+                assert!(event.is_empty());
+                let mut last = db
+                    .events_after(&run.id, Default::default(), 128)
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                for (from, to) in [
+                    ("authorized", "intent_recorded"),
+                    ("intent_recorded", "dispatching"),
+                ] {
+                    last.seq = last.seq.next().unwrap();
+                    last.projection_delta_ref = None;
+                    last.data.insert("from".into(), json!(from));
+                    last.data.insert("to".into(), json!(to));
+                    last.data
+                        .insert("reason".into(), json!("native_write_dispatch"));
+                    event.push(last.clone());
+                }
+                db.append_run_batch(&event, view.generation).unwrap();
+                drop(db);
+                db = Store::open(&f.home).unwrap();
+                db.recover_now().unwrap();
+                assert_eq!(
+                    db.run_projection(&run.id).unwrap().state,
+                    Some(RunState::BlockedUnknown)
+                );
+                let events = db.events_after(&run.id, view.last_seq, 16).unwrap();
+                let lost = events
+                    .iter()
+                    .find(|e| e.data.get("to") == Some(&json!("unknown")))
+                    .unwrap();
+                let receipt: Value = serde_json::from_slice(
+                    &db.read_artifact(lost.data["receipt_ref"].as_str().unwrap())
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(receipt["seal"], decision.seal);
+                assert_eq!(receipt["disposition"], "unknown");
+            }
+        }
+        let db = Arc::new(Mutex::new(db));
+        let outcome = runtime
+            .block_on(run_one(db.clone(), f.config.clone(), Some(run.id.clone())))
+            .unwrap();
+        if case == "changed" {
+            assert_eq!(outcome.unwrap().state, RunState::Failed);
+        } else {
+            assert!(outcome.is_none());
+        }
+        assert_eq!(
+            fs::read_to_string(f.root.join("readme")).unwrap(),
+            if case == "changed" {
+                "operator edit"
+            } else {
+                "fixture text"
+            }
+        );
+        assert!(f.listener.accept().is_err());
+    }
+}

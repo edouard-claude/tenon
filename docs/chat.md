@@ -139,3 +139,16 @@ Run `tenon --config tenon.toml chat --workspace WORKSPACE_ID --agent reader --js
 Each inference round and each read consumes a separate effect. A read takes a relative file path and a limit of 1 to 16,384 bytes. Oversized files, links, protected metadata and non-UTF-8 input return a structured error. The runtime checks the workspace, config, generation, deadline and remaining authority before continuing. Each result references its originating provider receipt and call ID, and the next inference seal covers the new message history.
 
 The runtime allows up to 32 model rounds, 128 total effects and eight calls per provider response, within the smaller profile limits. It divides the total token budget across the selected rounds, accounts conservatively for prompt and tool configuration bytes, and reserves the full allocation even when a provider omits usage. A missing receipt after a dispatch requires reconciliation. Per-effect receipts carry provider usage when available. The final response carries the last inference round’s usage. The CLI streams text-only turns and emits the final response for tool-enabled profiles.
+
+For conditional edits, add `workspace_write` to both the agent's tools and
+capabilities. The model proposes one UTF-8 file of at most 16 KiB in a write
+round. Its expected digest must match the current bytes. A JSON null requires
+the path to be absent. Inspect the path, replacement and content digest in
+the run inspector. The owner can approve or deny that exact seal. A grant
+applies to one run, effect, generation, workspace revision and deadline.
+
+The worker rechecks authority and the file precondition before publication.
+It records a receipt, returns the resulting digest to the model and continues
+within the original limits. Restart preserves a pending review or grant. A
+durable result can resume inference without another write. Losing the
+runtime after dispatch and before its receipt requires reconciliation.

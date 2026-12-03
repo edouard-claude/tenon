@@ -337,6 +337,20 @@ pub fn pending_approval(
             input,
             json!({"frame_bytes":limits.frame_bytes,"request_timeout_ms":limits.timeout.as_millis() as u64}),
         )
+    } else if let Some(digest) = store.pending_native_write(id)? {
+        let seal = crate::chat::write::read_seal(store, &digest).map_err(|_| RunError::Denied)?;
+        let Operation::Write {
+            path,
+            content_ref,
+            expected_digest,
+        } = &seal.effect().operation
+        else {
+            return Err(RunError::Denied);
+        };
+        let content = String::from_utf8(store.read_artifact(content_ref)?)
+            .map_err(|_| RunError::Unavailable)?;
+        let input = json!({"path":path,"expected_digest":expected_digest,"content":content,"content_ref":content_ref});
+        (seal, input, json!({"max_bytes":16384}))
     } else {
         return Ok(None);
     };
@@ -353,6 +367,9 @@ pub fn decide_run(
     request: &ApproveRequest,
     key: &str,
 ) -> Result<tenon_store::runs::RunView, tenon_store::runs::RunError> {
+    if let Ok(seal) = crate::chat::write::read_seal(store, &request.seal) {
+        return store.decide_native_write(id, &seal, request, key);
+    }
     let seal = read_seal(store, &request.seal)
         .or_else(|_| crate::mcp_tools::read_seal(store, &request.seal).map_err(|_| Error::Denied))
         .or_else(|_| crate::delegation::read(store, &request.seal).map_err(|_| Error::Denied))
