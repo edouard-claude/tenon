@@ -82,7 +82,7 @@ fn definition(e: DefinitionError) -> Error {
         _ => service(422, "invalid_definition"),
     }
 }
-fn resource_error(e: ResourceError) -> Error {
+pub(super) fn resource_error(e: ResourceError) -> Error {
     match e {
         ResourceError::Precondition => service(412, "precondition_failed"),
         ResourceError::Run(e) => e.into(),

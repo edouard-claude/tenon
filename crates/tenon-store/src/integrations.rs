@@ -34,6 +34,10 @@ pub enum Change {
     McpProfile(ProfileSelection),
 }
 impl Change {
+    /// The canonical manifest digest must match the revision recorded by the trusted installer.
+    pub fn plugin_manifest(manifest: &Value) -> Result<Self, RunError> {
+        Ok(Self::PluginRevision(runs::fingerprint(manifest)?))
+    }
     pub fn registry(&self) -> Registry {
         match self {
             Self::McpProfile(_) => Registry::Mcp,

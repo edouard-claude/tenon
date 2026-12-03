@@ -88,6 +88,22 @@ impl Remote {
         self.snapshot_request(req.body(serde_json::to_vec(body).map_err(|_| Error::Protocol)?))
             .await
     }
+    pub async fn post_snapshot(
+        &self,
+        path: &str,
+        expected: &str,
+        key: &str,
+        body: &serde_json::Value,
+    ) -> Result<super::management::Snapshot> {
+        let request = self
+            .client
+            .post(self.url(path)?)
+            .header("idempotency-key", key)
+            .header(header::IF_MATCH, format!("\"{expected}\""))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(body).map_err(|_| Error::Protocol)?);
+        self.snapshot_request(request).await
+    }
     async fn snapshot_request(&self, req: RequestBuilder) -> Result<super::management::Snapshot> {
         let reply = self.send(req).await?;
         let revision = reply

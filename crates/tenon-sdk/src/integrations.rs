@@ -1,11 +1,13 @@
 //! Operator inspection and revision-checked schedule management in embedded and HTTP modes.
 use super::{
     Backend, Client, Error, Result,
-    management::{Snapshot, check_name, valid_revision},
+    management::{Snapshot, check_name, resource_error, valid_revision},
     operator::Page,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 pub use tenon_core::ScheduleId;
+pub use tenon_store::integrations::ProfileSelection;
+use tenon_store::integrations::{Change, IntegrationSnapshot, Registry};
 pub use tenon_store::schedules::ScheduleDefinition;
 use tenon_store::{Store, schedules::ScheduleStoreError};
 
@@ -46,6 +48,7 @@ fn registry_error(error: tenon_store::Error) -> Error {
 enum Collection {
     Schedules,
     Plugins,
+    Mcp,
     Audit,
 }
 
@@ -54,6 +57,7 @@ impl Collection {
         match self {
             Self::Schedules => "schedules",
             Self::Plugins => "plugins",
+            Self::Mcp => "mcp",
             Self::Audit => "audit",
         }
     }
@@ -72,6 +76,12 @@ impl Collection {
                 .map_err(registry_error)?
                 .pop()
                 .map(|id| db.public_plugin(&id).map_err(registry_error))
+                .transpose(),
+            Self::Mcp => db
+                .mcp_list(cursor, 1)
+                .map_err(registry_error)?
+                .pop()
+                .map(|c| db.public_mcp(&c.name).map_err(registry_error))
                 .transpose(),
             Self::Audit => {
                 let after = cursor
@@ -97,6 +107,12 @@ fn snapshot(body: Value) -> Result<Snapshot> {
     Ok(Snapshot { revision, body })
 }
 
+fn convert(data: IntegrationSnapshot) -> Snapshot {
+    Snapshot {
+        body: data.body,
+        revision: data.revision,
+    }
+}
 impl Client {
     pub async fn doctor(&self) -> Result<Value> {
         match &self.0 {
@@ -122,25 +138,130 @@ impl Client {
         self.integration_page(Collection::Plugins, cursor, limit)
             .await
     }
+    pub async fn mcp_connections(&self, cursor: Option<&str>, limit: u8) -> Result<Page> {
+        self.integration_page(Collection::Mcp, cursor, limit).await
+    }
     pub async fn plugin(&self, id: &str) -> Result<Value> {
+        Ok(self.plugin_snapshot(id).await?.body)
+    }
+    pub async fn mcp_connection(&self, id: &str) -> Result<Value> {
+        Ok(self.mcp_snapshot(id).await?.body)
+    }
+    pub async fn plugin_snapshot(&self, id: &str) -> Result<Snapshot> {
+        self.integration_snapshot(Registry::Plugins, id).await
+    }
+    pub async fn mcp_snapshot(&self, id: &str) -> Result<Snapshot> {
+        self.integration_snapshot(Registry::Mcp, id).await
+    }
+    async fn integration_snapshot(&self, registry: Registry, id: &str) -> Result<Snapshot> {
         check_name(id)?;
+        let group = match registry {
+            Registry::Mcp => "mcp",
+            Registry::Plugins => "plugins",
+        };
         match &self.0 {
-            Backend::Remote(h) => h.get(&format!("plugins/{id}")).await,
+            Backend::Remote(h) => h.snapshot(&format!("{group}/{id}")).await,
             Backend::Embedded(e) => {
                 let id = id.to_owned();
-                e.owner(move |db, _| db.public_plugin(&id).map_err(registry_error))
-                    .await
+                e.owner(move |db, _| {
+                    db.integration_snapshot(registry, &id)
+                        .map(convert)
+                        .map_err(resource_error)
+                })
+                .await
             }
         }
     }
-    pub async fn mcp_connection(&self, id: &str) -> Result<Value> {
+    /// Stage an exact manifest previously approved by the host's local component installer.
+    pub async fn stage_plugin(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        manifest: &Value,
+        key: &str,
+    ) -> Result<Snapshot> {
+        if manifest["id"].as_str() != Some(id) {
+            return Err(service(400, "invalid_request"));
+        }
+        self.change_integration(
+            id,
+            expected,
+            Change::plugin_manifest(manifest)?,
+            manifest.clone(),
+            key,
+        )
+        .await
+    }
+    pub async fn activate_plugin(
+        &self,
+        id: &str,
+        expected: &str,
+        enabled: bool,
+        key: &str,
+    ) -> Result<Snapshot> {
+        self.change_integration(
+            id,
+            Some(expected),
+            Change::PluginActivation(enabled),
+            json!({"enabled":enabled}),
+            key,
+        )
+        .await
+    }
+    /// Name and revision must identify a profile approved by the local owner.
+    pub async fn select_mcp_profile(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        profile: &ProfileSelection,
+        key: &str,
+    ) -> Result<Snapshot> {
+        self.change_integration(
+            id,
+            expected,
+            Change::McpProfile(profile.clone()),
+            serde_json::to_value(profile).map_err(|_| Error::Protocol)?,
+            key,
+        )
+        .await
+    }
+    async fn change_integration(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        change: Change,
+        body: Value,
+        key: &str,
+    ) -> Result<Snapshot> {
         check_name(id)?;
+        if expected.is_some_and(|s| !valid_revision(s)) {
+            return Err(Error::Protocol);
+        }
         match &self.0 {
-            Backend::Remote(h) => h.get(&format!("mcp/{id}")).await,
-            Backend::Embedded(e) => {
-                let id = id.to_owned();
-                e.owner(move |db, _| db.public_mcp(&id).map_err(registry_error))
+            Backend::Remote(h) => match change {
+                Change::PluginRevision(_) => {
+                    h.put(&format!("plugins/{id}"), expected, key, &body).await
+                }
+                Change::PluginActivation(_) => {
+                    h.post_snapshot(
+                        &format!("plugins/{id}/activation"),
+                        expected.ok_or(Error::Protocol)?,
+                        key,
+                        &body,
+                    )
                     .await
+                }
+                Change::McpProfile(_) => h.put(&format!("mcp/{id}"), expected, key, &body).await,
+            },
+            Backend::Embedded(e) => {
+                let (id, expected, key) =
+                    (id.to_owned(), expected.map(str::to_owned), key.to_owned());
+                e.owner(move |db, _| {
+                    db.mutate_integration(&id, &change, expected.as_deref(), &key)
+                        .map(convert)
+                        .map_err(resource_error)
+                })
+                .await
             }
         }
     }

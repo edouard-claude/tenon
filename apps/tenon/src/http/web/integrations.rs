@@ -455,11 +455,7 @@ async fn mutate(
             if body.get("id").and_then(Value::as_str) != Some(id.as_str()) {
                 return Err(invalid());
             }
-            use sha2::{Digest, Sha256};
-            Change::PluginRevision(format!(
-                "{:x}",
-                Sha256::digest(tenon_protocol::json::canonical(&body).map_err(|_| invalid())?)
-            ))
+            Change::plugin_manifest(&body).map_err(crate::http::runs::failure)?
         }
         ActionKind::Activate => {
             #[derive(Deserialize)]

@@ -2031,6 +2031,26 @@ async fn sdk_catalog_sessions_contracts_and_workflows_match_across_transports() 
             None,
         )
         .unwrap();
+        let component = db
+            .put_artifact("application/wasm", b"SDK operator fixture")
+            .unwrap();
+        let mut manifest: Value =
+            serde_json::from_str(include_str!("../../../examples/plugins/echo/manifest.json"))
+                .unwrap();
+        manifest["sha256"] = json!(component.digest);
+        let artifact = db
+            .put_artifact(
+                "application/json",
+                &tenon_protocol::json::canonical(&manifest).unwrap(),
+            )
+            .unwrap();
+        db.approve_plugin(
+            "echo",
+            manifest["version"].as_str().unwrap(),
+            &artifact.digest,
+            &component.digest,
+        )
+        .unwrap();
         let contract = include_bytes!("../../../examples/contracts/output.contract.json");
         let rules = include_bytes!("../../../examples/contracts/output.rules.json");
         tenon_runtime::contracts::publish(&mut db, contract, rules).unwrap();
@@ -2142,6 +2162,65 @@ async fn sdk_catalog_sessions_contracts_and_workflows_match_across_transports() 
         assert_eq!(
             connection["definition"],
             json!({"transport":"streamable_http","url":"https://example.test"})
+        );
+        assert_eq!(
+            client.mcp_connections(None, 1).await.unwrap().items,
+            vec![connection.clone()]
+        );
+        let tag = client.mcp_snapshot("private").await.unwrap().revision;
+        let disabled = tenon_sdk::integrations::ProfileSelection {
+            revision: connection["revision"].as_str().unwrap().to_owned(),
+            enabled: false,
+        };
+        let revoked = client
+            .select_mcp_profile("private", Some(&tag), &disabled, KEY_B)
+            .await
+            .unwrap();
+        assert_ne!(revoked.revision, tag);
+        assert_eq!(revoked.body["status"], "revoked");
+        assert_eq!(
+            client
+                .select_mcp_profile("private", Some(&tag), &disabled, KEY_B)
+                .await
+                .unwrap()
+                .revision,
+            revoked.revision
+        );
+        assert!(matches!(
+            client
+                .select_mcp_profile("private", Some(&tag), &disabled, KEY_C)
+                .await,
+            Err(Error::Service { status: 412, .. })
+        ));
+        let staged = client
+            .stage_plugin("echo", None, &manifest, KEY_A)
+            .await
+            .unwrap();
+        assert_eq!(
+            client.plugin_snapshot("echo").await.unwrap().revision,
+            staged.revision
+        );
+        let activated = client
+            .activate_plugin("echo", &staged.revision, true, KEY_B)
+            .await
+            .unwrap();
+        assert_eq!(activated.body["status"], "active");
+        let deactivated = client
+            .activate_plugin("echo", &activated.revision, false, KEY_C)
+            .await
+            .unwrap();
+        assert_eq!(deactivated.body["status"], "inactive");
+        assert_eq!(
+            client
+                .activate_plugin("echo", &staged.revision, true, KEY_B)
+                .await
+                .unwrap()
+                .revision,
+            activated.revision
+        );
+        assert_eq!(
+            client.plugin_snapshot("echo").await.unwrap().revision,
+            deactivated.revision
         );
         let mut schedule:tenon_sdk::integrations::ScheduleDefinition=serde_json::from_value(json!({
             "workflow_revision":first.revision,"workspace_id":workspace,"inputs":{},"trigger":{"at":"2099-01-01T00:00:00Z"},
