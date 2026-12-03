@@ -309,7 +309,7 @@ fn profiles(api: &Api, s: &Session, q: After, agents: bool) -> Result<Response> 
     } else {
         ("Model profiles", "models")
     };
-    let mut entries: Vec<(String, String)> = match api.0.config.as_ref() {
+    let mut entries: Vec<(String, String)> = match api.config() {
         Some(revision) if agents => revision
             .config()
             .agents
@@ -359,7 +359,7 @@ async fn agent(
     Path(id): Path<String>,
 ) -> Result<Response> {
     api.require_current(&s, &s.csrf)?;
-    let cfg = api.0.config.as_ref().ok_or_else(not_found)?;
+    let cfg = api.config().ok_or_else(not_found)?;
     let agent = cfg.config().agents.get(&id).ok_or_else(not_found)?;
     html(&AgentProfile {
         page: page(&id, "profiles", &s.csrf),
@@ -384,7 +384,7 @@ async fn model(
     Path(id): Path<String>,
 ) -> Result<Response> {
     api.require_current(&s, &s.csrf)?;
-    let cfg = api.0.config.as_ref().ok_or_else(not_found)?;
+    let cfg = api.config().ok_or_else(not_found)?;
     let m = cfg.config().models.get(&id).ok_or_else(not_found)?;
     let (status, action) = tenon_runtime::diagnostics::model_status(m);
     html(&ModelProfile {

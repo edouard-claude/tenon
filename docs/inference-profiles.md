@@ -1,5 +1,7 @@
 # Tested inference profiles
 
+Create and update model definitions through the [operator settings editor or API](settings.md).
+
 On 3 December 2026, Tenon streamed text and decoded one schema-validated
 function call with each profile below. Both services reported token usage.
 The test validates the function name and arguments before returning. Its

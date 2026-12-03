@@ -105,10 +105,10 @@ impl Api {
         lease: Caller,
         op: impl FnOnce(&mut RunService<'_>) -> std::result::Result<T, RunError> + Send + 'static,
     ) -> Result<T> {
-        let config = self.0.config.clone();
         let api = self.clone();
         self.query(move |db| {
             let scope = lease.scope(&api)?;
+            let config = api.config();
             op(&mut RunService::new(db, &scope, config.as_deref())).map_err(failure)
         })
         .await

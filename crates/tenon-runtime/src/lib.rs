@@ -18,3 +18,4 @@ pub mod diagnostics;
 pub mod mcp_tools;
 
 pub mod delegation;
+pub mod settings;

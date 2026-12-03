@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block content %}
 <p><a href="/agents">All agents</a></p>
+<p><a class="button" href="/profiles/agents/{{ page.title }}/edit">Edit profile</a></p>
 <dl><dt>Model profile</dt><dd><a href="/models/{{ agent.model }}">{{ agent.model }}</a></dd>
 <dt>Instructions</dt><dd><pre>{{ agent.instructions }}</pre></dd>
 <dt>Tools</dt><dd>{% if agent.tools.is_empty() %}None{% else %}<ul>{% for item in agent.tools %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>

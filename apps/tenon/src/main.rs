@@ -289,7 +289,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(cli: Cli) -> Result<(), (u8, String)> {
+fn execute(mut cli: Cli) -> Result<(), (u8, String)> {
+    if cli.config.is_none() {
+        let path = tenon_runtime::settings::default_path(
+            cli.home
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new(".tenon")),
+        );
+        if path.is_file() {
+            cli.config = Some(path);
+        }
+    }
     let revision = cli
         .config
         .as_deref()
@@ -545,6 +555,9 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             let owner = store.owner_id().map_err(|e| (4, e.to_string()))?;
             auth::initialize(&home, &owner)?;
             auth::owner(&home)?;
+            if cli.config.is_none() {
+                tenon_runtime::settings::ensure_default(&home).map_err(|e| (4, e.to_string()))?;
+            }
         }
         Command::Backup { destination } => {
             Store::backup_home(&home, &destination).map_err(|error| (4, error.to_string()))?;

@@ -283,3 +283,4 @@ fn lock_home(home: &Path) -> Result<File, Error> {
 pub mod definitions;
 
 pub mod schedules;
+pub mod settings;

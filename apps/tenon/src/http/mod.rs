@@ -36,6 +36,7 @@ mod mcp;
 mod operator;
 mod runs;
 mod scheduler;
+mod settings;
 mod tls;
 mod web;
 mod workflows;
@@ -61,7 +62,7 @@ struct ServerState {
     body_limit: usize,
     db_slots: Arc<Semaphore>,
     stream_slots: Arc<Semaphore>,
-    config: Option<Arc<ConfigRevision>>,
+    config: std::sync::RwLock<Option<Arc<ConfigRevision>>>,
 }
 
 struct ApiError(StatusCode, &'static str, &'static str);
@@ -128,6 +129,13 @@ fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Result<Option<&'a st
 }
 
 impl Api {
+    fn config(&self) -> Option<Arc<ConfigRevision>> {
+        self.0
+            .config
+            .read()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .clone()
+    }
     fn check_origin(&self, request: &Request) -> Result<(), ApiError> {
         let headers = request.headers();
         let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
@@ -246,7 +254,15 @@ pub(super) fn serve(
     revision: Option<ConfigRevision>,
     mcp_tools: Vec<crate::runs::Enabled>,
 ) -> Result<(), (u8, String)> {
-    let revision = revision.map(Arc::new);
+    let path = match revision {
+        Some(cfg) => cfg.path().to_owned(),
+        None => tenon_runtime::settings::ensure_default(home).map_err(|e| (4, e.to_string()))?,
+    };
+    let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+    tenon_runtime::settings::recover(&mut store, &path).map_err(|e| (4, e.to_string()))?;
+    let revision = Some(Arc::new(
+        ConfigRevision::load(&path).map_err(|e| (2, e.to_string()))?,
+    ));
     let config = revision.as_ref().map(|r| r.config());
     let server = config.map(|c| &c.server);
     let tls = tls::load(server)?;
@@ -314,7 +330,6 @@ pub(super) fn serve(
             }
             (authority, Some(localhost), "http", origin)
         };
-        let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
         store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         crate::auth::initialize(home, &principal)?;
@@ -338,7 +353,7 @@ pub(super) fn serve(
                     .clamp(1, 24) as usize,
             )),
             live: Default::default(),
-            config: revision.clone(),
+            config: std::sync::RwLock::new(revision.clone()),
         }));
         let worker = revision.as_ref().map(|r| {
             tenon_runtime::worker::spawn_worker_with_updates(
@@ -387,6 +402,7 @@ fn router(api: Api, mcp: Router<Api>) -> Router {
         .merge(management::router())
         .merge(contracts::routes())
         .merge(workspaces::router())
+        .merge(settings::routes())
         .route("/v1/workflows", get(workflows::list))
         .route(
             "/v1/workflows/{name}",

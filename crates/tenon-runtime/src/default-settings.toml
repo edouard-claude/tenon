@@ -1,0 +1,17 @@
+version = 1
+
+# Start MLX on this loopback endpoint with the configured model.
+[models.local]
+kind = "mlx"
+model = "Qwen/Qwen3-0.6B"
+endpoint = "http://127.0.0.1:8080/v1"
+tools = false
+
+[agents.local]
+model = "local"
+instructions = "Help the user with the supplied input."
+
+[agents.local.limits]
+max_turns = 1
+max_tokens = 4096
+wall_seconds = 60

@@ -104,6 +104,11 @@ fn publish_snapshot(
                     let blobs = Blobs::open(home)?;
                     packed_inventory(&copy, |item, bytes| blobs.install(item, bytes))?;
                     if version >= 8 {
+                        // A restored backup must not publish a historical edit into a host file.
+                        copy.execute(
+                            "DELETE FROM idempotency WHERE operation LIKE 'settings-pending/%'",
+                            [],
+                        )?;
                         crate::runs::close_restored_children(&mut copy, &blobs)?;
                     }
                     if version >= 7 {

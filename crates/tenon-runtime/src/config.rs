@@ -31,6 +31,8 @@ pub enum Error {
     Syntax(usize),
     #[error("configuration violates schema at {0} ({1})")]
     Schema(String, String),
+    #[error("endpoint and origin URLs cannot contain credentials, query strings or fragments")]
+    SensitiveUrl,
     #[error("agent {0} references an unknown model profile")]
     Model(String),
     #[error(transparent)]
@@ -132,6 +134,7 @@ pub struct Limits {
 }
 
 pub struct ConfigRevision {
+    raw: Value,
     path: PathBuf,
     config: Config,
     revision: String,
@@ -149,6 +152,9 @@ impl ConfigRevision {
         }
         let raw: Value =
             toml::from_str(&content).map_err(|e| Error::Syntax(e.span().map_or(0, |s| s.start)))?;
+        Self::from_document(path, raw)
+    }
+    pub(crate) fn from_document(path: &Path, raw: Value) -> Result<Self, Error> {
         if let Err(e) = SCHEMA.validate(&raw) {
             return Err(Error::Schema(
                 e.instance_path.to_string(),
@@ -156,7 +162,22 @@ impl ConfigRevision {
             ));
         }
         let revision = format!("{:x}", Sha256::digest(serde_jcs::to_vec(&raw)?));
-        let mut config: Config = serde_json::from_value(raw)?;
+        let mut config: Config = serde_json::from_value(raw.clone())?;
+        for endpoint in config
+            .models
+            .values()
+            .filter_map(|m| m.endpoint.as_deref())
+            .chain(config.server.public_origin.as_deref())
+        {
+            if url::Url::parse(endpoint).is_ok_and(|url| {
+                !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+            }) {
+                return Err(Error::SensitiveUrl);
+            }
+        }
         for (id, agent) in &config.agents {
             if !config.models.contains_key(&agent.model) {
                 return Err(Error::Model(id.clone()));
@@ -177,12 +198,16 @@ impl ConfigRevision {
             }
         }
         Ok(Self {
+            raw,
             path: std::path::absolute(path)?,
             config,
             revision,
         })
     }
 
+    pub fn document(&self) -> &Value {
+        &self.raw
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }

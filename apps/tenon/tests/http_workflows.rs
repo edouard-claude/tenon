@@ -44,11 +44,18 @@ impl Server {
             ),
         )
         .unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        Self::start_config(dir, Some(config))
+    }
+    fn start_config(dir: tempfile::TempDir, config: Option<std::path::PathBuf>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tenon"));
+        command.env_remove("TENON_CONFIG");
+        if let Some(config) = config {
+            command.env("TENON_CONFIG", config);
+        }
+        let mut child = command
             .arg("--home")
             .arg(dir.path())
             .args(["serve", "--bind", "127.0.0.1:0"])
-            .env("TENON_CONFIG", &config)
             .env(
                 "TENON_API_TOKEN",
                 CREDENTIAL.strip_prefix("Bearer ").unwrap(),
@@ -668,25 +675,7 @@ fn browser_transcript_and_run_inspection_show_durable_text() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let config = dir.path().join("chat.toml");
     std::fs::write(&config,format!("version=1\n[models.local]\nkind='mlx'\nmodel='fixture'\nendpoint='http://{}/v1'\n[agents.reader]\nmodel='local'\ninstructions='Read.'\n[agents.reader.limits]\nwall_seconds=10\nmax_tokens=4096\nmax_turns=1",listener.local_addr().unwrap())).unwrap();
-    let responder = std::thread::spawn(move || {
-        let (mut sock, _) = listener.accept().unwrap();
-        let mut stream = BufReader::new(&mut sock);
-        let mut size = 0;
-        loop {
-            let mut line = String::new();
-            stream.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                size = value.trim().parse().unwrap();
-            }
-        }
-        let mut request = vec![0; size];
-        stream.read_exact(&mut request).unwrap();
-        let content = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"<b>assistant text</b>\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}\n\ndata: [DONE]\n\n";
-        write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",content.len(),content).unwrap();
-    });
+    let responder = provider_request(listener);
     let output = Command::new(env!("CARGO_BIN_EXE_tenon"))
         .arg("--home")
         .arg(dir.path())
@@ -875,6 +864,273 @@ fn authenticated_catalog_captures_compares_and_replays_selected_files() {
             && page.contains("configured-remote-model")
             && !page.contains("openrouter_key")
             && !page.contains("api/v1")
+    );
+}
+
+#[test]
+fn settings_default_profiles_survive_restart_and_replay() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start_config(home, None);
+    let initial = server.get("/v1/settings");
+    assert_eq!(initial.status, 200);
+    assert_eq!(initial.body["models"]["local"]["kind"], "mlx");
+    assert_eq!(initial.body["agents"]["local"]["model"], "local");
+    assert_eq!(
+        std::fs::metadata(server._dir.path().join("tenon.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let path = "/v1/models/fresh";
+    let model = json!({"model":"my-local","kind":"mlx","endpoint":"http://127.0.0.1:9011/v1"});
+    let create = server.put(path, ("If-None-Match", "*"), KEY_A, &model);
+    assert_eq!(create.status, 200, "{}", create.body);
+    assert_eq!(create.body["definition"], model);
+    assert_eq!(
+        server
+            .put(path, ("If-None-Match", "*"), KEY_B, &model)
+            .status,
+        412
+    );
+    let change = json!({"model":"my-updated","kind":"mlx","endpoint":"http://127.0.0.1:9012/v1"});
+    let updated = server.put(path, ("If-Match", &create.headers["etag"]), KEY_B, &change);
+    assert_eq!(updated.status, 200);
+    assert_ne!(updated.headers["etag"], create.headers["etag"]);
+    assert_eq!(
+        server
+            .put(path, ("If-None-Match", "*"), KEY_A, &change)
+            .status,
+        409
+    );
+    let agent = json!({"model":"fresh","instructions":"write","limits":{"max_turns":1,"max_tokens":128,"wall_seconds":60}});
+    let a = server.put("/v1/agents/writer", ("If-None-Match", "*"), KEY_C, &agent);
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert!(server.get("/v1/agents").body.to_string().contains("writer"));
+    let mut broken = agent.clone();
+    broken["model"] = json!("absent");
+    assert_eq!(
+        server
+            .put(
+                "/v1/agents/writer",
+                ("If-Match", &a.headers["etag"]),
+                KEY_D,
+                &broken
+            )
+            .status,
+        422
+    );
+    let current = server.get("/v1/settings");
+    let mut complete = current.body.clone();
+    complete["limits"] = json!({"max_input_bytes":8192});
+    assert_eq!(
+        server
+            .put(
+                "/v1/settings",
+                ("If-Match", &initial.headers["etag"]),
+                KEY_C,
+                &complete
+            )
+            .status,
+        412
+    );
+    let saved = server.put(
+        "/v1/settings",
+        ("If-Match", &current.headers["etag"]),
+        KEY_C,
+        &complete,
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(saved.body, complete);
+    assert!(saved.headers["x-tenon-reload"].contains("restart"));
+    let home_path = server._dir.path().to_owned();
+    // Keep ownership of the directory while ending the actual server process.
+    let mut server = server;
+    let dummy = tempfile::tempdir().unwrap();
+    let home = std::mem::replace(&mut server._dir, dummy);
+    drop(server);
+    let server = Server::start_config(home, None);
+    assert_eq!(server._dir.path(), home_path);
+    assert_eq!(server.get("/v1/settings").body, complete);
+    let replay = server.put(path, ("If-None-Match", "*"), KEY_A, &model);
+    assert_eq!(replay.body, create.body);
+    assert_eq!(replay.headers["etag"], create.headers["etag"]);
+    assert_eq!(server.get(path).body, updated.body);
+}
+
+#[test]
+fn settings_editor_checks_session_revision_and_secret_references() {
+    let server = Server::start();
+    let cookie = server.browser_session();
+    let path = "/profiles/agents/reviewer/edit";
+    let page = server.browse("GET", path, &cookie, &[]);
+    assert_eq!(page.status, 200, "{}", page.body);
+    let mut agent = server.get("/v1/agents/reviewer").body["definition"].clone();
+    agent["instructions"] = json!("review <source>");
+    let body = agent.to_string();
+    let values = |csrf| {
+        [
+            ("csrf", csrf),
+            ("base", hidden(&page, "base")),
+            ("key", hidden(&page, "key")),
+            ("source", body.as_str()),
+        ]
+    };
+    assert_eq!(
+        server.browse("POST", path, &cookie, &values("bad")).status,
+        403
+    );
+    let ok = server.browse("POST", path, &cookie, &values(hidden(&page, "csrf")));
+    assert_eq!(ok.status, 303, "{}", ok.body);
+    let display = server.browse("GET", "/agents/reviewer", &cookie, &[]);
+    let html = display.body.as_str().unwrap();
+    assert!(html.contains("review ") && html.contains("source") && !html.contains("<source>"));
+    assert_eq!(server.get("/v1/agents/reviewer").body["definition"], agent);
+    let stale = server.browse(
+        "POST",
+        path,
+        &cookie,
+        &[
+            ("csrf", hidden(&page, "csrf")),
+            ("key", KEY_A),
+            ("base", hidden(&page, "base")),
+            ("source", &body),
+        ],
+    );
+    assert_eq!(stale.status, 412);
+    let model_page = server.browse("GET", "/profiles/models/-/new", &cookie, &[]);
+    let m = json!({"kind":"openrouter","model":"missing-credential","endpoint":"https://openrouter.ai/api/v1","secret_ref":"missing_test_secret"});
+    let form = |source| {
+        [
+            ("csrf", hidden(&model_page, "csrf")),
+            ("key", hidden(&model_page, "key")),
+            ("base", "*"),
+            ("name", "example"),
+            ("source", source),
+        ]
+    };
+    let mut bad = m.clone();
+    bad["endpoint"] = json!("https://user:private-value@example.com/v1");
+    let bad_text = bad.to_string();
+    let valid_text = m.to_string();
+    let invalid = server.browse("POST", "/profiles/models/-/new", &cookie, &form(&bad_text));
+    assert_eq!(invalid.status, 422, "{}", invalid.body);
+    assert!(!invalid.body.as_str().unwrap().contains("private-value"));
+    let ok = server.browse(
+        "POST",
+        "/profiles/models/-/new",
+        &cookie,
+        &form(&valid_text),
+    );
+    assert_eq!(ok.status, 303, "{}", ok.body);
+    assert_eq!(server.get("/v1/models/example").body["definition"], m);
+    assert!(
+        server
+            .browse("GET", "/models/example", &cookie, &[])
+            .body
+            .to_string()
+            .contains("unavailable")
+    );
+    assert_eq!(server.browse("GET", "/settings", &cookie, &[]).status, 200);
+}
+
+fn provider_request(listener: std::net::TcpListener) -> std::thread::JoinHandle<Value> {
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut stream = BufReader::new(&mut sock);
+        let mut size = 0;
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = value.trim().parse().unwrap();
+            }
+        }
+        let mut request = vec![0; size];
+        stream.read_exact(&mut request).unwrap();
+        let content = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"<b>assistant text</b>\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}\n\ndata: [DONE]\n\n";
+        write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",content.len(),content).unwrap();
+        serde_json::from_slice(&request).unwrap()
+    })
+}
+
+#[test]
+fn settings_new_profile_reaches_active_worker() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let registration = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .arg("--home")
+        .arg(home.path())
+        .args(["workspace", "register"])
+        .arg(root.path())
+        .args(["--label", "fixture"])
+        .output()
+        .unwrap();
+    assert!(registration.status.success());
+    let ws: Value = serde_json::from_slice(&registration.stdout).unwrap();
+    let server = Server::start_config(home, None);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let model = json!({"kind":"mlx","model":"just-published","endpoint":format!("http://{}/v1",listener.local_addr().unwrap())});
+    assert_eq!(
+        server
+            .put("/v1/models/created", ("If-None-Match", "*"), KEY_A, &model)
+            .status,
+        200
+    );
+    let agent = json!({"model":"created","instructions":"Answer as the newly published agent.","limits":{"max_turns":1,"max_tokens":4096,"wall_seconds":10}});
+    assert_eq!(
+        server
+            .put("/v1/agents/fresh", ("If-None-Match", "*"), KEY_B, &agent)
+            .status,
+        200
+    );
+    let post = |path, key, body: Value| {
+        server.raw(
+            "POST",
+            path,
+            &server.addr.to_string(),
+            &[
+                ("Authorization", CREDENTIAL),
+                ("Idempotency-Key", key),
+                ("Content-Type", "application/json"),
+            ],
+            &serde_json::to_vec(&body).unwrap(),
+        )
+    };
+    let session = post("/v1/sessions", KEY_C, json!({"workspace_id":ws["id"]}));
+    assert_eq!(session.status, 201, "{}", session.body);
+    let responder = provider_request(listener);
+    let admitted = post(
+        "/v1/runs",
+        KEY_D,
+        json!({"session_id":session.body["id"],"agent":"fresh","input":"Use the new configuration."}),
+    );
+    assert_eq!(admitted.status, 202, "{}", admitted.body);
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    let uri = &admitted.headers["location"];
+    loop {
+        let state = server.get(uri).body;
+        if state["state"] == "succeeded" {
+            break;
+        }
+        assert!(
+            matches!(state["state"].as_str(), Some("queued" | "running"))
+                && std::time::Instant::now() < deadline,
+            "{state}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let request = responder.join().unwrap();
+    assert_eq!(request["model"], "just-published");
+    assert!(
+        request["messages"]
+            .to_string()
+            .contains("newly published agent")
     );
 }
 

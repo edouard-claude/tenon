@@ -23,6 +23,7 @@ mod catalog;
 mod integrations;
 mod live;
 pub(super) mod schedules;
+mod settings;
 use live::LiveRun;
 
 type Result<T> = std::result::Result<T, ApiError>;
@@ -47,6 +48,7 @@ pub(super) fn routes() -> Router<Api> {
     }
     routes
         .merge(catalog::routes())
+        .merge(settings::routes())
         .merge(schedules::routes())
         .merge(integrations::routes())
         .route("/", get(|| async { Redirect::to("/sessions") }))

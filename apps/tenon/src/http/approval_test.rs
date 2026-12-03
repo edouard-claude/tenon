@@ -79,7 +79,7 @@ async fn pending_plugin_decisions_bind_the_visible_seal_and_sequence() {
         body_limit: BODY_LIMIT,
         db_slots: Arc::new(Semaphore::new(8)),
         stream_slots: Arc::new(Semaphore::new(2)),
-        config: None,
+        config: Default::default(),
     }));
     let app = router(api, axum::Router::new());
     let (_, headers, login) = send(&app, Method::GET, "/login", "", &[]).await;

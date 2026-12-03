@@ -10,6 +10,7 @@
 <a href="/agents"{% if page.area == "profiles" %} aria-current="page"{% endif %}>Profiles</a>
 <a href="/schedules"{% if page.area == "schedules" %} aria-current="page"{% endif %}>Schedules</a>
 <a href="/plugins"{% if page.area == "plugins" %} aria-current="page"{% endif %}>Plugins</a>
-<a href="/mcp-connections"{% if page.area == "mcp" %} aria-current="page"{% endif %}>MCP</a></nav>
+<a href="/mcp-connections"{% if page.area == "mcp" %} aria-current="page"{% endif %}>MCP</a>
+<a href="/settings"{% if page.area == "settings" %} aria-current="page"{% endif %}>Settings</a></nav>
 <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="quiet">Sign out</button></form>{% endif %}</header>
 <main id="content" tabindex="-1"><h1>{{ page.title }}</h1>{% block content %}{% endblock %}</main></body></html>

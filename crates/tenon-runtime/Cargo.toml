@@ -16,6 +16,9 @@ serde_jcs = "0.1"
 sha2 = "0.10"
 thiserror.workspace = true
 toml = "0.9"
+toml_edit = "0.25"
+url = "2"
+rustix = { version="1", features=["fs"] }
 tenon-inference = { path = "../tenon-inference" }
 tenon-effects = { path = "../tenon-effects" }
 tenon-core.workspace = true

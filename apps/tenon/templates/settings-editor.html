@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block content %}
+{% if group != "settings" %}<p><a href="/{{ group }}">All {{ group }}</a></p>{% endif %}
+{% if !error.is_empty() %}<p class="error" role="alert">{{ error }}. <a href="{{ action }}">Reload current revision</a></p>{% endif %}
+<form action="{{ action }}" method="post" class="card">
+<input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="base" value="{{ base }}"><input type="hidden" name="key" value="{{ key }}">
+{% if new_name %}<label for="name">Profile name</label><input id="name" name="name" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}" value="{{ name }}">{% endif %}
+<label for="source">{% if group == "settings" %}Configuration{% else %}Profile definition{% endif %} (JSON)</label>
+<textarea id="source" name="source" rows="18" spellcheck="false" required>{{ source }}</textarea>
+{% if group != "agents" %}<p>Use secret references for credentials. Supply their values through the server environment.</p>{% endif %}
+<p>Saved profiles apply to new runs. Restart the service for listener, TLS, home, HTTP limits or scheduler capacity changes.</p>
+<button type="submit">Save changes</button>
+</form>
+{% endblock %}

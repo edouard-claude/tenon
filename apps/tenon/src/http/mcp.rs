@@ -32,7 +32,8 @@ impl McpService for Connection {
                         role: Role::Operator,
                     },
                 };
-                let mut service = RunService::new(db, &scope, api.0.config.as_deref());
+                let config = api.config();
+                let mut service = RunService::new(db, &scope, config.as_deref());
                 Ok(service.mcp_command(command))
             })
             .await
@@ -44,7 +45,9 @@ pub(super) fn routes(
     origin: &str,
     allow: Vec<Enabled>,
 ) -> Result<Router<Api>, (u8, String)> {
-    if api.0.config.is_none() && allow.iter().any(|t| matches!(t, Enabled::Start)) {
+    if api.config().is_none_or(|c| c.config().agents.is_empty())
+        && allow.iter().any(|t| matches!(t, Enabled::Start))
+    {
         return Err((2, "MCP start requires an agent configuration".into()));
     }
     let host = api.clone();

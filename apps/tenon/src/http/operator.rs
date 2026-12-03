@@ -8,9 +8,9 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use tenon_core::{Counter, RunId, SessionId};
 use tenon_runtime::{chat, plugin_tools};
 use tenon_store::Store;
@@ -23,8 +23,6 @@ pub(super) fn router() -> Router<Api> {
         .route("/v1/sessions/{id}/fork", post(fork))
         .route("/v1/models", get(models))
         .route("/v1/agents", get(agents))
-        .route("/v1/agents/{name}", get(agent))
-        .route("/v1/models/{name}", get(model))
         .route("/v1/runs/{id}/reconcile", post(adjudicate))
         .route("/v1/runs/{id}/approval", get(approval))
         .route("/v1/runs/{id}/approve", post(decide))
@@ -166,44 +164,35 @@ async fn fork(
         .await?;
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }
-fn profile(id: &str, def: &impl Serialize) -> Result<Value> {
-    let mut v = serde_json::to_value(def).map_err(|_| unavailable())?;
-    for key in ["limits", ""] {
-        let object = if key.is_empty() {
-            v.as_object_mut()
+fn profiles(api: &Api, q: Page, group: &str) -> Result<Json<Value>> {
+    use tenon_runtime::settings::{Resource, active_view};
+    let (limit, after) = q.bounds(api, group)?;
+    let cfg = api.config().ok_or_else(unavailable)?;
+    let profiles = cfg.document()[group].as_object().ok_or_else(unavailable)?;
+    let mut used = 0usize;
+    let mut items = Vec::new();
+    for id in profiles
+        .keys()
+        .filter(|k| k.as_str() > after.as_deref().unwrap_or(""))
+        .take(limit + 1)
+    {
+        let which = if group == "models" {
+            Resource::Model(id)
         } else {
-            v.get_mut(key).and_then(Value::as_object_mut)
+            Resource::Agent(id)
         };
-        if let Some(object) = object {
-            object.retain(|_, value| !value.is_null());
+        let body = active_view(&cfg, which)
+            .map_err(super::settings::error)?
+            .body;
+        used += serde_json::to_vec(&body).map_err(|_| unavailable())?.len();
+        if !items.is_empty() && used > super::BODY_LIMIT {
+            let n = items.len();
+            items.push(body);
+            return Ok(page(api, group, items, n));
         }
+        items.push(body);
     }
-    let revision = format!(
-        "{:x}",
-        Sha256::digest(serde_jcs::to_vec(&v).map_err(|_| unavailable())?)
-    );
-    Ok(json!({"id":id,"revision":revision,"definition":v,"status":"configured"}))
-}
-fn profiles(api: &Api, q: Page, kind: &str) -> Result<Json<Value>> {
-    let (limit, after) = q.bounds(api, kind)?;
-    let cfg = api.0.config.as_ref().ok_or_else(unavailable)?.config();
-    let after = after.as_deref().unwrap_or("");
-    let items = if kind == "agents" {
-        cfg.agents
-            .iter()
-            .filter(|(k, _)| k.as_str() > after)
-            .take(limit + 1)
-            .map(|(k, v)| profile(k, v))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        cfg.models
-            .iter()
-            .filter(|(k, _)| k.as_str() > after)
-            .take(limit + 1)
-            .map(|(k, v)| profile(k, v))
-            .collect::<Result<Vec<_>>>()?
-    };
-    Ok(page(api, kind, items, limit))
+    Ok(page(api, group, items, limit))
 }
 async fn models(State(api): State<Api>, Query(q): Query<Page>) -> Result<Json<Value>> {
     profiles(&api, q, "models")
@@ -247,25 +236,6 @@ async fn decide(
         })
         .await?;
     Ok(super::runs::accepted(result))
-}
-
-async fn agent(State(api): State<Api>, Path(name): Path<String>) -> Result<Json<Value>> {
-    let cfg = api.0.config.as_ref().ok_or_else(unavailable)?.config();
-    let entry = cfg.agents.get(&name).ok_or(ApiError(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "No such agent",
-    ))?;
-    Ok(Json(profile(&name, entry)?))
-}
-async fn model(State(api): State<Api>, Path(name): Path<String>) -> Result<Json<Value>> {
-    let cfg = api.0.config.as_ref().ok_or_else(unavailable)?.config();
-    let entry = cfg.models.get(&name).ok_or(ApiError(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "No such model",
-    ))?;
-    Ok(Json(profile(&name, entry)?))
 }
 
 async fn adjudicate(

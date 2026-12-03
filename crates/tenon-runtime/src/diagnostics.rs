@@ -33,6 +33,10 @@ pub fn model_status(m: &Model) -> (&'static str, &'static str) {
         Ok(_) if matches!(m.kind, Provider::Mlx) && m.secret_ref.is_some() => {
             ("unavailable", "use a credential-free loopback MLX profile")
         }
+        Ok(_) if matches!(m.kind, Provider::Mlx) => (
+            "configured",
+            "start the local MLX service with this model, then run models probe",
+        ),
         Ok(_) => ("configured", "run models probe for catalog availability"),
     }
 }

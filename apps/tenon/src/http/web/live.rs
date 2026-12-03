@@ -56,7 +56,7 @@ impl LiveRun {
     }
 }
 pub(super) fn agents(api: &Api) -> Vec<String> {
-    let Some(config) = api.0.config.as_ref() else {
+    let Some(config) = api.config() else {
         return Vec::new();
     };
     let cfg = config.config();

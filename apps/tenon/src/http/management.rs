@@ -30,7 +30,7 @@ pub(super) fn router() -> Router<Api> {
         .route("/v1/schedules/{id}", get(show).put(replace))
 }
 async fn doctor(State(api): State<Api>, lease: Option<Extension<Session>>) -> Result<Json<Value>> {
-    let config = api.0.config.clone();
+    let config = api.config();
     api.operator(lease, move |db| {
         db.verify_projections().map_err(|_| unavailable())?;
         Ok(Json(tenon_runtime::diagnostics::report(config.as_deref())))
@@ -164,7 +164,7 @@ async fn launch(
     let (key, body) = json_mutation(req, api.0.body_limit).await?;
     let raw = tenon_protocol::json::parse_strict(&body).map_err(|_| invalid())?;
     let request = serde_json::from_value(raw).map_err(|_| invalid())?;
-    let config = api.0.config.clone();
+    let config = api.config();
     let view = api
         .operator(lease, move |db| {
             tenon_runtime::workflow::admit_in_session(db, &name, request, &key, config.as_deref())
