@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block content %}
+<form class="card narrow" action="/sessions/-/new" method="post">
+  <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ key }}">
+  <label for="workspace">Registered workspace ID</label>
+  <input id="workspace" name="workspace_id" list="workspaces" required>
+  <datalist id="workspaces">{% for id in workspaces %}<option value="{{ id }}"></option>{% endfor %}</datalist>
+  <label for="title">Session title (optional)</label><input name="title" id="title" maxlength="128">
+  <button>Create session</button>
+</form>{% endblock %}

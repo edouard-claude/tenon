@@ -137,7 +137,7 @@ async fn dispatch(
 ) -> Result<RunView> {
     let (id, generation) = turn.fence();
     let id = id.clone();
-    let preview = live.and_then(|hub| hub.begin(&id, generation));
+    let preview = live.and_then(|hub| hub.begin(&id, generation, turn.assistant_message()));
     let cancelled = turn.uncertain("cancelled after dispatch without receipt");
     let outcome = {
         let provider = turn.infer(|text| {

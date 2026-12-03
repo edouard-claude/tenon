@@ -9,6 +9,7 @@ const RUNS: usize = 64;
 const BYTES: usize = 32 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preview {
+    pub message_id: String,
     pub generation: Counter,
     pub text: String,
     pub truncated: bool,
@@ -19,7 +20,12 @@ impl LiveText {
     pub fn preview(&self, id: &RunId) -> Option<Preview> {
         self.0.lock().ok()?.get(id).cloned()
     }
-    pub(super) fn begin(&self, id: &RunId, generation: Counter) -> Option<Active> {
+    pub(super) fn begin(
+        &self,
+        id: &RunId,
+        generation: Counter,
+        message_id: &str,
+    ) -> Option<Active> {
         let mut map = self.0.lock().ok()?;
         if map.len() >= RUNS {
             return None;
@@ -27,6 +33,7 @@ impl LiveText {
         map.insert(
             id.clone(),
             Preview {
+                message_id: message_id.to_owned(),
                 generation,
                 text: String::new(),
                 truncated: false,

@@ -43,7 +43,7 @@ pub(super) fn scope_allows(method: &Method, path: &str, role: Role) -> bool {
     }
 }
 #[derive(Clone)]
-struct Caller {
+pub(super) struct Caller {
     session: Option<Session>,
     credential: Option<crate::auth::tokens::Credential>,
 }
@@ -60,6 +60,12 @@ impl FromRequestParts<Api> for Caller {
     }
 }
 impl Caller {
+    pub(super) fn browser(session: Session) -> Self {
+        Self {
+            session: Some(session),
+            credential: None,
+        }
+    }
     fn scope(&self, api: &Api) -> Result<Authority> {
         if let Some(session) = &self.session {
             api.require_current(session, &session.csrf)?;
@@ -77,7 +83,7 @@ impl Caller {
         })
     }
 }
-fn failure(error: RunError) -> ApiError {
+pub(super) fn failure(error: RunError) -> ApiError {
     let status =
         StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let message = match error {
@@ -94,7 +100,7 @@ fn failure(error: RunError) -> ApiError {
 }
 
 impl Api {
-    async fn run_service<T: Send + 'static>(
+    pub(super) async fn run_service<T: Send + 'static>(
         &self,
         lease: Caller,
         op: impl FnOnce(&mut RunService<'_>) -> std::result::Result<T, RunError> + Send + 'static,
@@ -197,6 +203,8 @@ struct Subscription {
     id: RunId,
     cursor: Counter,
     pending: VecDeque<Event>,
+    preview: Option<tenon_runtime::worker::Preview>,
+    delivered_preview: Option<(Counter, usize, bool)>,
     at_end: bool,
     _slot: OwnedSemaphorePermit,
 }
@@ -208,10 +216,19 @@ impl Subscription {
         let lease = self.lease.clone();
         // Both reads share the exclusive journal owner. Polling the committed cursor closes
         // the catch-up/live race without a second unbounded per-subscriber channel.
-        let (page, view) = self
+        let live = self.api.0.live.clone();
+        let (page, view, preview) = self
             .api
             .run_service(lease, move |s| {
-                Ok((s.events(&id, cursor, 16)?, s.status(&id)?))
+                let page = s.events(&id, cursor, 16)?;
+                let view = s.status(&id)?;
+                let preview = if page.is_empty() && view.state == RunState::Running {
+                    live.preview(&id)
+                        .filter(|p| p.generation == view.generation && !p.text.is_empty())
+                } else {
+                    None
+                };
+                Ok((page, view, preview))
             })
             .await?;
         self.at_end = page.last().map_or(cursor, |e| e.seq) == view.last_seq
@@ -219,6 +236,8 @@ impl Subscription {
                 view.state,
                 RunState::Failed | RunState::Succeeded | RunState::Cancelled
             );
+        self.preview = preview
+            .filter(|p| Some((p.generation, p.text.len(), p.truncated)) != self.delivered_preview);
         self.pending = page.into();
         Ok(())
     }
@@ -254,6 +273,8 @@ async fn events(
         id,
         cursor,
         pending: VecDeque::new(),
+        preview: None,
+        delivered_preview: None,
         at_end: false,
         _slot: slot,
     };
@@ -263,7 +284,7 @@ async fn events(
             if let Some(lease) = &sub.lease.session {
                 sub.api.require_current(lease, &lease.csrf).ok()?;
             }
-            if let Some(event) = sub.pending.pop_front() {
+            if !sub.pending.is_empty() || sub.preview.is_some() {
                 if let Some(credential) = sub.lease.credential.clone() {
                     let home = sub.api.0.home.clone();
                     let owner = sub.api.0.principal.clone();
@@ -272,6 +293,17 @@ async fn events(
                         .ok()?
                         .ok()??;
                 }
+            }
+            if let Some(preview) = sub.preview.take() {
+                sub.delivered_preview =
+                    Some((preview.generation, preview.text.len(), preview.truncated));
+                let frame = Frame::default()
+                    .event("message.preview")
+                    .json_data(&preview)
+                    .ok()?;
+                return Some((Ok::<_, Infallible>(frame), sub));
+            }
+            if let Some(event) = sub.pending.pop_front() {
                 let frame = Frame::default()
                     .event(&event.kind)
                     .id(event.seq.get().to_string())

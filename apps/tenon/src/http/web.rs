@@ -19,6 +19,9 @@ use tenon_core::{Counter, RunId, SessionId};
 use tenon_runtime::chat::{self, ChatError};
 use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
+mod live;
+use live::LiveRun;
+
 type Result<T> = std::result::Result<T, ApiError>;
 include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 
@@ -48,6 +51,9 @@ pub(super) fn routes() -> Router<Api> {
         .route("/login", get(sign_in).post(exchange))
         .route("/logout", post(sign_out))
         .route("/sessions", get(sessions))
+        .route("/sessions/-/new", get(live::new_session).post(live::create))
+        .route("/sessions/{id}/messages", post(live::send))
+        .route("/runs/{id}/cancel", post(live::cancel))
         .route("/sessions/{id}", get(history))
         .route("/runs", get(lookup))
         .route("/runs/{id}", get(inspect))
@@ -209,6 +215,11 @@ async fn sessions(
 #[derive(Template)]
 #[template(path = "history.html")]
 struct History<'a> {
+    bootstrap: &'static str,
+    managed: bool,
+    agents: Vec<String>,
+    key: String,
+    stream: Option<LiveRun>,
     page: Page<'a>,
     id: String,
     turns: Vec<Turn>,
@@ -226,35 +237,84 @@ fn not_found() -> ApiError {
         "No matching record was found",
     )
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryQuery {
+    run: Option<RunId>,
+}
 async fn history(
     State(api): State<Api>,
     Extension(session): Extension<Session>,
-    Path(id): Path<String>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<HistoryQuery>,
 ) -> Result<Response> {
-    let sid: SessionId = id.parse().map_err(|_| invalid())?;
-    let turns = api
+    let sid = id.clone();
+    let (mut turns, managed, mut stream) = api
         .query(move |store| {
-            chat::history(store, &sid).map_err(|e| match e {
+            let exported = chat::export(store, &sid).map_err(|e| match e {
                 ChatError::Input("unknown chat session") => not_found(),
                 ChatError::Input(msg) => {
                     ApiError(StatusCode::UNPROCESSABLE_ENTITY, "history_limit", msg)
                 }
                 _ => unavailable(),
-            })
+            })?;
+            let auth =
+                tenon_runtime::runs::Authority::local(store).map_err(super::runs::failure)?;
+            let managed = store
+                .managed_session_exists(&sid)
+                .map_err(|_| unavailable())?;
+            let run = query.run.or_else(|| {
+                exported
+                    .turns
+                    .last()
+                    .filter(|t| {
+                        !matches!(
+                            t.state,
+                            tenon_protocol::RunState::Succeeded
+                                | tenon_protocol::RunState::Failed
+                                | tenon_protocol::RunState::Cancelled
+                        )
+                    })
+                    .map(|t| t.run.clone())
+            });
+            let stream = run
+                .map(|run| {
+                    let view = store.run_view(&auth, &run).map_err(super::runs::failure)?;
+                    if view.session_id != sid {
+                        return Err(not_found());
+                    }
+                    LiveRun::new(view)
+                })
+                .transpose()?;
+            let turns = exported
+                .turns
+                .into_iter()
+                .map(|turn| Turn {
+                    agent: turn.agent,
+                    run: turn.run.as_str().into(),
+                    user: turn.user,
+                    assistant: turn.assistant,
+                })
+                .collect::<Vec<_>>();
+            Ok((turns, managed, stream))
         })
-        .await?
-        .into_iter()
-        .map(|turn| Turn {
-            agent: turn.agent,
-            run: turn.run.as_str().into(),
-            user: turn.user,
-            assistant: turn.assistant,
-        })
-        .collect();
+        .await?;
+    if let Some(stream) = stream.as_mut()
+        && let Some(i) = turns.iter().position(|t| t.run == stream.id)
+    {
+        let row = turns.remove(i);
+        stream.user = row.user;
+        stream.answer = row.assistant.unwrap_or_default();
+    }
     html(&History {
         page: page("Session history", "sessions", &session.csrf),
-        id,
+        bootstrap: BOOTSTRAP,
+        id: id.as_str().into(),
         turns,
+        managed,
+        agents: live::agents(&api),
+        key: random()?,
+        stream,
     })
 }
 #[derive(Deserialize)]
@@ -265,6 +325,8 @@ struct Lookup {
 #[derive(Template)]
 #[template(path = "run.html")]
 struct Inspector<'a> {
+    bootstrap: &'static str,
+    stream: Option<LiveRun>,
     page: Page<'a>,
     id: String,
     state: String,
@@ -289,6 +351,8 @@ async fn lookup(
     }
     html(&Inspector {
         page: page("Run inspector", "runs", &session.csrf),
+        bootstrap: BOOTSTRAP,
+        stream: None,
         id: String::new(),
         state: String::new(),
         generation: 0,
@@ -306,7 +370,7 @@ async fn inspect(
     let run: RunId = id.parse().map_err(|_| invalid())?;
     let cursor =
         Counter::try_from(query.after.unwrap_or_else(|| "0".into())).map_err(|_| invalid())?;
-    let (projection, state, events, next) = api
+    let (projection, state, events, next, stream) = api
         .query(move |store| {
             let projection = store.run_projection(&run).map_err(|_| unavailable())?;
             let state = projection.state.ok_or_else(not_found)?;
@@ -343,11 +407,22 @@ async fn inspect(
                 .ok()
                 .and_then(|s| s.as_str().map(str::to_owned))
                 .ok_or_else(unavailable)?;
-            Ok((projection, state, rows, next))
+            let stream = if next.is_empty() {
+                let auth =
+                    tenon_runtime::runs::Authority::local(store).map_err(super::runs::failure)?;
+                Some(LiveRun::new(
+                    store.run_view(&auth, &run).map_err(super::runs::failure)?,
+                )?)
+            } else {
+                None
+            };
+            Ok((projection, state, rows, next, stream))
         })
         .await?;
     html(&Inspector {
         page: page("Run inspector", "runs", &session.csrf),
+        bootstrap: BOOTSTRAP,
+        stream,
         id,
         state,
         generation: projection.generation.get(),

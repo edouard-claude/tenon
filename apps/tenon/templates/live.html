@@ -1,0 +1,12 @@
+<section class="card" id="live-run" data-run="{{ live.id }}" data-session="{{ live.session }}" data-seq="{{ live.seq }}" data-generation="{{ live.generation }}" data-state="{{ live.state }}" data-observe="{{ live.observe }}">
+  <h2>{% if page.area == "sessions" %}Current turn{% else %}Live run{% endif %}</h2>
+  <p class="meta"><span id="live-state">{{ live.state }}</span> <a href="/runs/{{ live.id }}">{{ live.id }}</a></p>
+  {% if page.area == "sessions" %}<h3>You</h3><pre class="message" id="live-user">{{ live.user }}</pre>
+  <h3>Assistant</h3><pre class="message" id="live-answer">{{ live.answer }}</pre>{% endif %}
+  <p role="status" id="live-status">{% if live.observe %}Refresh this page for the latest snapshot.{% endif %}</p>
+  {% if live.can_cancel %}<form action="/runs/{{ live.id }}/cancel" method="post" id="cancel-form">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ live.key }}">
+    <input id="live-expected" type="hidden" name="expected_seq" value="{{ live.seq }}"><button>Cancel run</button>
+  </form>{% endif %}
+</section>
+{% if !bootstrap.is_empty() %}<script type="module" src="{{ bootstrap }}"></script>{% endif %}
