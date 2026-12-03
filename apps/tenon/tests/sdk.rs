@@ -1,6 +1,5 @@
 use std::{
     io::{BufRead, BufReader},
-    path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -31,8 +30,8 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
         .unwrap();
     let key = request_key();
     let req = StartRun {
-        session_id: session.id,
-        agent: "reviewer".into(),
+        session_id: session.id.clone(),
+        agent: "deferred".into(),
         input: "test".into(),
         contract_revision: None,
     };
@@ -62,16 +61,80 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
         handle.stream(beyond).next().await,
         Err(Error::Service { status: 409, .. })
     ));
+    let run = client
+        .start(
+            StartRun {
+                session_id: session.id,
+                agent: "reviewer".into(),
+                input: "execute".into(),
+                contract_revision: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let mut stream = run.stream(Counter::default());
+    let mut final_message = false;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        if event.kind == "message.finalized" && event.data["role"] == "assistant" {
+            final_message = true;
+        }
+    }
+    assert!(final_message);
+    assert_eq!(
+        run.wait(Duration::from_secs(2)).await.unwrap().state,
+        RunState::Succeeded
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn embedded_and_http_admission_and_cursor_replay_match() {
-    let config = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../specification/examples/tenon.toml"
-    ));
     for remote in [false, true] {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let provider = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(raw) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = raw.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut input = vec![0; length];
+            reader.read_exact(&mut input).await.unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&input).unwrap();
+            assert_eq!(
+                req["messages"].as_array().unwrap().last().unwrap()["content"],
+                "execute"
+            );
+            let events = concat!(
+                r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"#,
+                "\n\ndata: [DONE]\n\n"
+            );
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",events.len()).as_bytes()).await.unwrap();
+        });
         let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config.toml");
+        let toml = include_str!("../../../specification/examples/tenon.toml")
+            .replace("127.0.0.1:8080", &addr.to_string());
+        let deferred = toml
+            .split_once("[agents.reviewer]")
+            .unwrap()
+            .1
+            .replace("model = \"local\"", "model = \"delegated\"")
+            .replace("agents.reviewer", "agents.deferred");
+        std::fs::write(&config, format!("{toml}\n[agents.deferred]{deferred}")).unwrap();
         let home = temp.path().join("home");
         let root = temp.path().join("workspace");
         std::fs::create_dir(&root).unwrap();
@@ -88,7 +151,7 @@ async fn embedded_and_http_admission_and_cursor_replay_match() {
                     .arg("--home")
                     .arg(&home)
                     .arg("--config")
-                    .arg(config)
+                    .arg(&config)
                     .args(["serve", "--bind", "127.0.0.1:0"])
                     .env("TENON_API_TOKEN", TOKEN)
                     .stderr(Stdio::piped())
@@ -108,8 +171,9 @@ async fn embedded_and_http_admission_and_cursor_replay_match() {
             .unwrap()
         } else {
             _server = None;
-            Client::embedded(&home, Some(ConfigRevision::load(config).unwrap())).unwrap()
+            Client::embedded(&home, Some(ConfigRevision::load(&config).unwrap())).unwrap()
         };
         exercise(client, workspace).await;
+        provider.await.unwrap();
     }
 }

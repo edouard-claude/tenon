@@ -50,3 +50,12 @@ Keep the key if the transport fails before admission returns. To reconnect
 to a known run, call `client.run(id)` and subscribe from the last durable
 cursor. `handle.wait(timeout)` bounds the wait. Explicit cancellation needs
 the current projection sequence and a fresh request key.
+
+A configured local server and embedded SDK client service eligible queued text
+runs in the background. Workers serialize turns within a session and respect
+the global active-run ceiling. Start an embedded client inside a Tokio runtime,
+or make its first asynchronous call there. The dispatcher reopens the selected
+configuration and verifies the workspace revision before sending a request.
+Work already sent to an opaque provider can require reconciliation after an
+interruption. The run snapshot and journal distinguish that state from a
+confirmed cancellation.

@@ -106,6 +106,7 @@ pub struct Limits {
 }
 
 pub struct ConfigRevision {
+    path: PathBuf,
     config: Config,
     revision: String,
 }
@@ -149,7 +150,15 @@ impl ConfigRevision {
                 *binary = base.join(&*binary);
             }
         }
-        Ok(Self { config, revision })
+        Ok(Self {
+            path: std::path::absolute(path)?,
+            config,
+            revision,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn config(&self) -> &Config {

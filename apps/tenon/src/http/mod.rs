@@ -42,7 +42,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 struct Api(Arc<ServerState>);
 struct ServerState {
     home: std::path::PathBuf,
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
     port: u16,
     sessions: Mutex<browser_auth::Sessions>,
     principal: PrincipalId,
@@ -302,9 +302,13 @@ pub(super) fn serve(
         store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         crate::auth::initialize(home, &principal)?;
+        let store = Arc::new(Mutex::new(store));
+        let worker = revision
+            .as_ref()
+            .map(|r| tenon_runtime::worker::spawn_worker(store.clone(), r.path().to_owned()));
         let api = Api(Arc::new(ServerState {
             home: home.to_owned(),
-            store: Mutex::new(store),
+            store,
             port: bound.port(),
             sessions: Mutex::default(),
             principal,
@@ -337,7 +341,12 @@ pub(super) fn serve(
             .layer(middleware::from_fn_with_state(api.clone(), guard))
             .with_state(api);
         eprintln!("Listening on http://{bound}");
-        listen(listener, app).await.map_err(|e| (4, e.to_string()))
+        let result = listen(listener, app).await;
+        if let Some(worker) = worker {
+            worker.abort();
+            let _ = worker.await;
+        }
+        result.map_err(|e| (4, e.to_string()))
     })
 }
 

@@ -44,16 +44,34 @@ impl From<RunError> for Error {
 }
 
 struct Embedded {
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
+    worker: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
     config: Option<ConfigRevision>,
     authority: Authority,
     slots: Arc<tokio::sync::Semaphore>,
 }
+impl Drop for Embedded {
+    fn drop(&mut self) {
+        if let Some(task) = self.worker.get() {
+            task.abort();
+        }
+    }
+}
 impl Embedded {
+    fn start_worker(&self) {
+        if let Some(config) = &self.config
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            self.worker.get_or_init(|| {
+                tenon_runtime::worker::spawn_worker(self.store.clone(), config.path().to_owned())
+            });
+        }
+    }
     async fn query<T: Send + 'static>(
         self: &Arc<Self>,
         op: impl FnOnce(&mut RunService<'_>) -> std::result::Result<T, RunError> + Send + 'static,
     ) -> Result<T> {
+        self.start_worker();
         let inner = self.clone();
         let slot = self
             .slots
@@ -88,12 +106,15 @@ impl Client {
         let mut db = Store::open(home).map_err(|_| Error::Unavailable)?;
         db.recover_now().map_err(|_| Error::Unavailable)?;
         let authority = Authority::local(&db)?;
-        Ok(Self(Backend::Embedded(Arc::new(Embedded {
-            store: Mutex::new(db),
+        let inner = Arc::new(Embedded {
+            store: Arc::new(Mutex::new(db)),
             config,
             authority,
+            worker: std::sync::OnceLock::new(),
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
-        }))))
+        });
+        inner.start_worker();
+        Ok(Self(Backend::Embedded(inner)))
     }
     pub async fn remote(origin: &str, token: &str) -> Result<Self> {
         Ok(Self(Backend::Remote(Arc::new(
