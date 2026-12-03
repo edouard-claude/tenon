@@ -38,3 +38,26 @@ tenon --config "$TENON_CONFIG" models probe openrouter --live
 ```
 
 Run these commands with the verified executable from the macOS release package to validate the shipped build. The JSON result records the catalog match, model, provider, streamed text check, structured call check, usage availability and elapsed time.
+
+## Candidate evidence outside Git
+
+Use Python 3.11 or later on Apple Silicon and the original Actions artifact ZIP from the candidate's `Check` attempt. Preserve this ZIP alongside the result. The collector checks the Actions digest and upload job, verifies the release manifest, SBOM and executable hash, then extracts the executable to a temporary directory. The operator supplies the actual MLX service version and immutable model revision. A Hugging Face snapshot path is converted to its public model identifier and checked against that revision.
+
+The configuration must select the live loopback MLX endpoint and the official OpenRouter HTTPS endpoint with structured tools enabled. Both probes issue a catalog request and two synthetic inference requests. Capture the selected release with the service already running and its credential in the existing process environment.
+
+```sh
+mkdir -p "$PROOF_DIR"
+gh api "repos/edouard-claude/tenon/actions/artifacts/$ARTIFACT_ID/zip" > "$PROOF_DIR/distribution.zip"
+python3 -B scripts/t10_evidence.py \
+  --repository edouard-claude/tenon --run-id "$RUN_ID" --attempt "$ATTEMPT" --commit "$COMMIT" \
+  --distribution "$PROOF_DIR/distribution.zip" --output "$PROOF_DIR/T10.json" \
+  --config "$TENON_CONFIG" --home "$PROOF_DIR/home" \
+  --mlx-profile "$MLX_PROFILE" --openrouter-profile "$OPENROUTER_PROFILE" \
+  --mlx-version "$MLX_VERSION" --mlx-revision "$MLX_REVISION"
+python3 -B scripts/conformance.py \
+  --repository edouard-claude/tenon --run-id "$RUN_ID" --attempt "$ATTEMPT" --expected-commit "$COMMIT" \
+  --t10-live "$PROOF_DIR/T10.json" --t10-distribution "$PROOF_DIR/distribution.zip" \
+  --output "$PROOF_DIR/acceptance.json"
+```
+
+`ARTIFACT_ID` identifies the `unsigned-distribution-macos-15` upload from that attempt. The evidence files remain in the operator’s chosen directory. Each result records a public model identifier, profile, catalog tool capability, streamed-text and schema-validation checks, duration and usage availability. A provider can omit token usage. The operator’s live observations and the GitHub package identity have separate provenance. Reusing a different binary, archive, commit or upload invalidates the binding.

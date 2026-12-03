@@ -29,4 +29,6 @@ An assertion can specify a later source baseline when an existing test name gain
 
 On commit `9f8626f`, the workflow itself produced an artifact with two passed, fifteen partial and one failed acceptance row. The downloaded ZIP SHA-256 was `3bf704e76ea5f990b883d6405f290df985030115160e3e2728f34f354387a06b`. Recollecting against that checkout reproduced its JSON byte for byte, including the failed macOS journal-reopen case and the successful Linux result. [GitHub job](https://github.com/edouard-claude/tenon/actions/runs/47096034849/job/144220653471)
 
+T10 can consume an operator-captured live record outside Git. Supply both `--t10-live` and `--t10-distribution` to validate its package and Actions attempt. The dated record remains contextual. [Capture instructions](inference-profiles.md#candidate-evidence-outside-git)
+
 For release evaluation, pass `--strict` with the candidate's run ID, attempt and commit. It exits unsuccessfully after writing the report if any T row remains open. Normal CI retains partial reports so failures can be inspected. G1–G6 also require their own release evidence. [Release contract](../specification/RELEASE-CONTRACT.md)

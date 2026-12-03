@@ -117,7 +117,7 @@ def lineage(repository, baseline, tested):
     return json.loads(api(f"repos/{repository}/compare/{baseline}...{tested}?per_page=1"))["status"]
 
 
-def collect(repository, run_id, attempt, expected_commit=None):
+def collect(repository, run_id, attempt, expected_commit=None, t10_live=None, t10_distribution=None):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository) or min(run_id, attempt) < 1:
         raise ValueError("invalid GitHub repository or run attempt")
     endpoint = f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"
@@ -162,11 +162,28 @@ def collect(repository, run_id, attempt, expected_commit=None):
     if list(scope) != IDS or list(catalog) != IDS:
         raise ValueError("specification and mapping must cover exactly T01 to T18")
     checks, references = {}, {}
+    live = {"status": "not_observed"}
+    if bool(t10_live) != bool(t10_distribution):
+        raise ValueError("supply --t10-live and --t10-distribution together")
+    if t10_live:
+        import t10_evidence as t10
+        with t10.verified_package(t10_distribution, run["head_sha"]) as (identity, _):
+            aid = t10.artifact_id(api, repository, run_id, run["head_sha"], jobs, identity["zip_sha256"])
+            record = t10.read_json(t10_live)
+            t10.validate(record, identity)
+            coordinates = {"repository": repository, "run_id": run_id, "attempt": attempt, "artifact_id": aid}
+            if t10.date(record["tested_at"]) < t10.date(jobs["rust (macos-15)"]["started_at"]):
+                raise ValueError("live probe predates the candidate build")
+            if record["actions"] != coordinates:
+                raise ValueError("live probes refer to a different Check artifact or attempt")
+            live = {"status": "passed", "record_sha256": t10.file_digest(t10_live),
+                    "actions": coordinates, "package": identity, "tested_at": record["tested_at"],
+                    "host": record["host"], "results": record["results"]}
     for identifier, assertions in catalog.items():
         for a in assertions:
             for key in a["checks"]:
                 if key not in checks:
-                    checks[key] = check_results(key, jobs, cases, references)
+                    checks[key] = live if key == "live:T10" else check_results(key, jobs, cases, references)
                     if key.startswith("rust:"):
                         path = catalog_info["test_sources"][key]
                         name = key.split("/")[-1].split("::")[-1]
@@ -201,10 +218,12 @@ def main():
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
     parser.add_argument("--expected-commit")
+    parser.add_argument("--t10-live", type=Path, help="operator-captured results for this exact candidate")
+    parser.add_argument("--t10-distribution", type=Path, help="original macOS Actions artifact ZIP")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--strict", action="store_true", help="fail unless every acceptance row passed")
     args = parser.parse_args()
-    report = collect(args.repository, args.run_id, args.attempt, args.expected_commit)
+    report = collect(args.repository, args.run_id, args.attempt, args.expected_commit, args.t10_live, args.t10_distribution)
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(f"{report['tested_commit']} {report['counts']}")
     return int(args.strict and report["counts"].get("passed", 0) != len(IDS))

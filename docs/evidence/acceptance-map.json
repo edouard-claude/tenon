@@ -41,13 +41,13 @@
         "reviewed_from": "660d656d5e53613abf354a70aef7431e3d49c5fc8245b527052b47b0b8448004"
       },
       {
-        "assertion": "Contending cancel, write, generation bump and late delta have one order",
+        "assertion": "One run rejects late settlements and deltas across replacement, cancellation and terminal state; preclaim cancellation and postclaim cancellation retain their documented dispositions",
         "checks": [
           "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome",
           "rust:tenon/http::runs::transport_tests::cancel_before_worker_claim_and_after_provider_acceptance_fences_late_text_over_http",
           "rust:tenon_runtime/worker::fencing_tests::retained_worker_callback_is_fenced_before_resume_and_after_the_next_claim"
         ],
-        "gap": "The HTTP fixture races cancellation with late text, while the retained-callback fixture fences generation replacement. A three-contender trace on one run is still missing."
+        "reviewed_from": "7178d50560f08ceb9586de7dfe3e33c010573347e6277e323a959c39fc2eb662"
       }
     ],
     "T03": [
@@ -241,9 +241,15 @@
         "assertion": "Explicit credential routing and pinned real OpenRouter/MLX text and schema-validated calls",
         "checks": [
           "rust:chat/missing_remote_credential_denies_the_turn_before_admission",
+          "live:T10"
+        ]
+      },
+      {
+        "assertion": "Dated Apple Silicon MLX and OpenRouter profile record",
+        "checks": [
           "external:docs/evidence/T10-2026-12-03.json"
         ],
-        "gap": "The dated live report applies to its recorded source revision and environment. A candidate must carry its own compatible live evidence."
+        "context_only": true
       }
     ],
     "T11": [
