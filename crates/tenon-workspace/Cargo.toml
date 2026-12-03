@@ -1,0 +1,17 @@
+[package]
+name = "tenon-workspace"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+rustix = { version = "1", features = ["fs"] }
+sha2 = "0.10"
+tenon-core.workspace = true
+tenon-effects = { path = "../tenon-effects" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
