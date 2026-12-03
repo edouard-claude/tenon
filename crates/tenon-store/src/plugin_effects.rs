@@ -79,7 +79,7 @@ impl WriterContext<'_, '_> {
     fn decide(&self, decision: &str) -> Result<(), Error> {
         let e = self.seal.effect();
         let data = json!({
-            "approval_id": format!("ap_{}",ulid::Ulid::new()),
+            "approval_id": if matches!(decision,"grant"|"deny"){approval_id(self.seal)}else{format!("ap_{}",ulid::Ulid::new())},
             "effect_id": e.effect_id,
             "seal": self.seal.digest(),
             "decision": decision,
@@ -129,120 +129,205 @@ impl Store {
     /// The trusted tool executor must validate capability intersection and operation
     /// schema before requesting a claim. A committed claim is single-use.
     pub fn plugin_step(&mut self, seal: &SealedEffect, step: Step<'_>) -> Result<(), Error> {
+        self.check_plugin_root(seal, &step)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        apply_step(&tx, seal, step)?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn check_plugin_root(&self, seal: &SealedEffect, step: &Step<'_>) -> Result<(), Error> {
         let e = seal.effect();
-        let Operation::Plugin {
-            component_digest, ..
-        } = &e.operation
-        else {
-            return Err(Error::Invalid);
-        };
-        if !e.capabilities.is_empty() || e.idempotency != Idempotency::Opaque {
-            return Err(Error::Invalid);
-        }
         let positive = matches!(step, Step::Prepare | Step::Grant | Step::Claim);
         if positive && self.open_workspace_root(&e.workspace_id)?.0.revision != e.workspace_revision
         {
             return Err(Error::Stale);
         }
+        Ok(())
+    }
+    pub fn pending_plugin_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
+        Ok(self.connection.query_row("SELECT json_extract(a.value,'$.pinned_revisions.plugin_seal') FROM views a
+            JOIN views r ON r.run_id=a.run_id AND r.collection='run' AND r.key=r.run_id
+            WHERE a.run_id=?1 AND a.collection='run' AND a.key='admission' AND json_extract(r.value,'$.state')='awaiting_approval'",[run.as_str()],|r|r.get(0)).optional()?.flatten())
+    }
+    pub fn approve_plugin_run(
+        &mut self,
+        id: &tenon_core::RunId,
+        seal: &SealedEffect,
+        body: &ApproveRequest,
+        key: &str,
+    ) -> Result<crate::runs::RunView, crate::runs::RunError> {
+        use crate::runs::{self, Authority, RunError};
+        let actor = Authority::local(self)?;
+        let effect = seal.effect();
+        if &effect.run_id != id
+            || actor.principal != effect.principal
+            || body.seal != seal.digest()
+            || body.approval_id != approval_id(seal)
+        {
+            return Err(RunError::Denied);
+        }
+        let step = match body.decision {
+            ApprovalChoice::Grant => Step::Grant,
+            ApprovalChoice::Deny => Step::Deny,
+        };
+        self.check_plugin_root(seal, &step)
+            .map_err(|_| RunError::Denied)?;
+        let op = format!("/v1/runs/{}/approve", id.as_str());
+        let hash = runs::fingerprint(body)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let state = journal::projection(&tx, e.run_id.as_str())?;
-        let at = now(&tx)?;
-        let ctx = WriterContext { tx: &tx, seal, at };
-        if matches!(step, Step::Prepare) {
-            if state.state.is_some() || Counter::default().next() != Some(e.generation) {
-                return Err(Error::Stale);
-            }
-        } else {
-            if state.generation != e.generation || !state.attempt_active || state.cancel_requested {
-                return Err(Error::Stale);
-            }
-            let bound: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='run'
-                 AND key='admission' AND json_extract(value,'$.pinned_revisions.plugin_seal')=?2)",
-                params![e.run_id.as_str(), seal.digest()],
-                |r| r.get(0),
-            )?;
-            if !bound {
-                return Err(Error::Stale);
-            }
+        if let Some(view) = runs::cached(&tx, &actor, &op, key, &hash)? {
+            return Ok(view);
         }
-        if positive {
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
+        let p = journal::projection(&tx, id.as_str())?;
+        if p.last_seq != body.expected_seq || p.state != Some(RunState::AwaitingApproval) {
+            return Err(RunError::Conflict("stale approval"));
+        }
+        apply_step(&tx, seal, step).map_err(|e| match e {
+            Error::Stale => RunError::Conflict("approval expired, revoked or stale"),
+            other => other.into(),
+        })?;
+        let result = runs::view(&tx, id, &actor)?;
+        runs::remember(&tx, &actor, &op, key, &hash, &result)?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
+pub fn approval_id(seal: &SealedEffect) -> String {
+    format!(
+        "ap_{}",
+        seal.effect()
+            .effect_id
+            .as_str()
+            .split_once('_')
+            .expect("typed effect id")
+            .1
+    )
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalChoice {
+    Grant,
+    Deny,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveRequest {
+    pub expected_seq: Counter,
+    pub approval_id: String,
+    pub seal: String,
+    pub decision: ApprovalChoice,
+}
+fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Result<(), Error> {
+    let e = seal.effect();
+    let Operation::Plugin {
+        component_digest, ..
+    } = &e.operation
+    else {
+        return Err(Error::Invalid);
+    };
+    if !e.capabilities.is_empty() || e.idempotency != Idempotency::Opaque {
+        return Err(Error::Invalid);
+    }
+    let state = journal::projection(tx, e.run_id.as_str())?;
+    let at = now(tx)?;
+    let ctx = WriterContext { tx, seal, at };
+    if matches!(step, Step::Prepare) {
+        if state.state.is_some() || Counter::default().next() != Some(e.generation) {
+            return Err(Error::Stale);
+        }
+    } else {
+        if state.generation != e.generation || !state.attempt_active || state.cancel_requested {
+            return Err(Error::Stale);
+        }
+        let bound: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='run'
+                 AND key='admission' AND json_extract(value,'$.pinned_revisions.plugin_seal')=?2)",
+            params![e.run_id.as_str(), seal.digest()],
+            |r| r.get(0),
+        )?;
+        if !bound {
+            return Err(Error::Stale);
+        }
+    }
+    if matches!(step, Step::Prepare | Step::Grant | Step::Claim) {
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
                  JOIN plugin_versions v ON p.id=v.id AND p.active=v.revision
                  WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND p.id=?4
                  AND p.active=?5 AND v.component_digest=?6 AND julianday(?7)>julianday('now'))",
-                params![
-                    e.principal.as_str(),
-                    e.workspace_id.as_str(),
-                    e.workspace_revision,
-                    e.adapter_id,
-                    e.adapter_revision,
-                    component_digest,
-                    e.expires_at
-                ],
-                |r| r.get(0),
+            params![
+                e.principal.as_str(),
+                e.workspace_id.as_str(),
+                e.workspace_revision,
+                e.adapter_id,
+                e.adapter_revision,
+                component_digest,
+                e.expires_at
+            ],
+            |r| r.get(0),
+        )?;
+        if !current
+            || format!(
+                "{:x}",
+                Sha256::digest(policy(tx, &e.adapter_id, &e.adapter_revision)?)
+            ) != e.policy_revision
+        {
+            return Err(Error::Stale);
+        }
+    }
+    match step {
+        Step::Prepare => {
+            let pins = json!({
+                "plugin_seal": seal.digest(),
+                "plugin": e.adapter_revision,
+                "workspace": e.workspace_revision,
+                "policy": e.policy_revision
+            });
+            ctx.append("run.transition",json!({"from":null,"to":"queued","reason":"local_tool_admitted","pinned_revisions":pins}),false)?;
+            ctx.run("queued", "running", "local_owner")?;
+            ctx.effect(None, "prepared", "sealed", None)?;
+            ctx.effect(
+                Some("prepared"),
+                "awaiting_approval",
+                "explicit_grant_required",
+                None,
             )?;
-            if !current
-                || format!(
-                    "{:x}",
-                    Sha256::digest(policy(&tx, &e.adapter_id, &e.adapter_revision)?)
-                ) != e.policy_revision
-            {
+            ctx.run("running", "awaiting_approval", "explicit_grant_required")?;
+        }
+        Step::Grant => {
+            ctx.decide("grant")?;
+            ctx.effect(
+                Some("awaiting_approval"),
+                "authorized",
+                "local_owner_grant",
+                None,
+            )?;
+            ctx.run("awaiting_approval", "running", "local_owner_grant")?;
+        }
+        Step::Deny => {
+            ctx.decide("deny")?;
+            ctx.effect(
+                Some("awaiting_approval"),
+                "denied",
+                "local_owner_deny",
+                None,
+            )?;
+            ctx.run("awaiting_approval", "failed", "local_owner_deny")?;
+        }
+        Step::Revoke => {
+            ctx.decide("deny")?;
+            ctx.effect(Some("authorized"), "unsent", "local_owner_revocation", None)?;
+            ctx.run("running", "failed", "local_owner_revocation")?;
+        }
+        Step::Claim => {
+            if state.state != Some(RunState::Running) {
                 return Err(Error::Stale);
             }
-        }
-        match step {
-            Step::Prepare => {
-                let pins = json!({
-                    "plugin_seal": seal.digest(),
-                    "plugin": e.adapter_revision,
-                    "workspace": e.workspace_revision,
-                    "policy": e.policy_revision
-                });
-                ctx.append("run.transition",json!({"from":null,"to":"queued","reason":"local_tool_admitted","pinned_revisions":pins}),false)?;
-                ctx.run("queued", "running", "local_owner")?;
-                ctx.effect(None, "prepared", "sealed", None)?;
-                ctx.effect(
-                    Some("prepared"),
-                    "awaiting_approval",
-                    "explicit_grant_required",
-                    None,
-                )?;
-                ctx.run("running", "awaiting_approval", "explicit_grant_required")?;
-            }
-            Step::Grant => {
-                ctx.decide("grant")?;
-                ctx.effect(
-                    Some("awaiting_approval"),
-                    "authorized",
-                    "local_owner_grant",
-                    None,
-                )?;
-                ctx.run("awaiting_approval", "running", "local_owner_grant")?;
-            }
-            Step::Deny => {
-                ctx.decide("deny")?;
-                ctx.effect(
-                    Some("awaiting_approval"),
-                    "denied",
-                    "local_owner_deny",
-                    None,
-                )?;
-                ctx.run("awaiting_approval", "failed", "local_owner_deny")?;
-            }
-            Step::Revoke => {
-                ctx.decide("deny")?;
-                ctx.effect(Some("authorized"), "unsent", "local_owner_revocation", None)?;
-                ctx.run("running", "failed", "local_owner_revocation")?;
-            }
-            Step::Claim => {
-                if state.state != Some(RunState::Running) {
-                    return Err(Error::Stale);
-                }
-                let decision: Option<String> = tx.query_row(
+            let decision: Option<String> = tx.query_row(
                     "SELECT json_extract(envelope,'$.data.decision') FROM events WHERE run_id=?1
                      AND json_extract(envelope,'$.kind')='approval.decision'
                      AND json_extract(envelope,'$.generation')=?2 AND json_extract(envelope,'$.data.effect_id')=?3
@@ -252,40 +337,38 @@ impl Store {
                             seal.digest(), e.principal.as_str(), e.expires_at],
                     |row| row.get(0),
                 ).optional()?;
-                if decision.as_deref() != Some("grant") {
-                    return Err(Error::Stale);
-                }
-                ctx.effect(
-                    Some("authorized"),
-                    "intent_recorded",
-                    "local_tool_intent",
-                    None,
-                )?;
-                ctx.effect(
-                    Some("intent_recorded"),
-                    "dispatching",
-                    "local_tool_claim",
-                    None,
-                )?;
+            if decision.as_deref() != Some("grant") {
+                return Err(Error::Stale);
             }
-            Step::Succeeded(receipt) | Step::Failed(receipt) => {
-                let outcome = if matches!(step, Step::Succeeded(_)) {
-                    "succeeded"
-                } else {
-                    "failed"
-                };
-                ctx.effect(
-                    Some("dispatching"),
-                    outcome,
-                    "local_tool_receipt",
-                    Some(receipt),
-                )?;
-                ctx.run("running", outcome, "local_tool_receipt")?;
-            }
+            ctx.effect(
+                Some("authorized"),
+                "intent_recorded",
+                "local_tool_intent",
+                None,
+            )?;
+            ctx.effect(
+                Some("intent_recorded"),
+                "dispatching",
+                "local_tool_claim",
+                None,
+            )?;
         }
-        tx.commit()?;
-        Ok(())
+        Step::Succeeded(receipt) | Step::Failed(receipt) => {
+            let outcome = if matches!(step, Step::Succeeded(_)) {
+                "succeeded"
+            } else {
+                "failed"
+            };
+            ctx.effect(
+                Some("dispatching"),
+                outcome,
+                "local_tool_receipt",
+                Some(receipt),
+            )?;
+            ctx.run("running", outcome, "local_tool_receipt")?;
+        }
     }
+    Ok(())
 }
 fn now(db: &Connection) -> Result<String, Error> {
     Ok(

@@ -9,7 +9,7 @@ tempfile = "3"
 rusqlite = { version = "0.38", features = ["bundled"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tenon-plugin = { path="../../crates/tenon-plugin" }
-rustix = { version="1", features=["fs","process"] }
+rustix = { version="1", features=["fs","process","termios"] }
 tenon-mcp = { path = "../../crates/tenon-mcp" }
 askama = "0.14"
 getrandom = "0.3"
@@ -33,5 +33,5 @@ tenon-kernel.workspace = true
 tenon-store.workspace = true
 tenon-protocol.workspace = true
 
-[dev-dependencies]
 tenon-sdk = { path = "../../crates/tenon-sdk" }
+serde_jcs = "0.1"
