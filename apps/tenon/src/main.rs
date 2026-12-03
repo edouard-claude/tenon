@@ -22,6 +22,10 @@ enum Command {
     Backup { destination: PathBuf },
     /// Restore a verified snapshot into a fresh home.
     Restore { snapshot: PathBuf },
+    /// Fence abandoned attempts and classify outstanding effects after runtime loss.
+    Recover,
+    /// Show the current projection of one run as JSON.
+    Inspect { run: RunId },
     /// Check the local journal against its run projections.
     Doctor,
     /// Check the shape and static topology of a workflow.
@@ -69,6 +73,31 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         }
         Command::Restore { snapshot } => {
             Store::restore(&snapshot, &cli.home).map_err(|error| (4, error.to_string()))?
+        }
+        Command::Recover => {
+            let report = open()?
+                .recover_now()
+                .map_err(|error| (4, error.to_string()))?;
+            println!(
+                "{}",
+                serde_json::to_string(&report).map_err(|error| (1, error.to_string()))?
+            );
+            if report.quarantined != 0 {
+                return Err((5, "quarantined runs require reconciliation".to_owned()));
+            }
+        }
+        Command::Inspect { run } => {
+            let state = open()?
+                .run_projection(&run)
+                .map_err(|error| (4, error.to_string()))?;
+            if state.state.is_none() {
+                return Err((2, "unknown run".to_owned()));
+            }
+            println!(
+                "{}",
+                serde_json::json!({"id":run, "state":state.state, "last_seq":state.last_seq,
+                "generation":state.generation, "cancel_requested":state.cancel_requested, "attempt_active":state.attempt_active})
+            );
         }
         Command::Doctor => open()?
             .verify_projections()

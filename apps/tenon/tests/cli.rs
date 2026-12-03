@@ -130,3 +130,37 @@ fn backs_up_and_restores_history_without_overwriting_an_existing_home() {
     );
     assert!(!failed.join("tenon.sqlite").exists());
 }
+
+#[test]
+fn recover_and_inspect_a_migrated_run() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+        home.path().join("tenon.sqlite"),
+        include_bytes!("../../../crates/tenon-store/tests/fixtures/pre-r2.sqlite"),
+    )
+    .unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(home.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let recovered = cli(&["recover"]);
+    assert!(recovered.status.success(), "{:?}", recovered.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(report["interrupted"], 1);
+    let inspected = cli(&["inspect", "run_00000000000000000000000000"]);
+    assert!(inspected.status.success(), "{:?}", inspected.stderr);
+    let run: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(run["state"], "interrupted");
+    assert_eq!(run["generation"], "2");
+    assert_eq!(run["attempt_active"], false);
+    assert_eq!(
+        cli(&["inspect", "run_00000000000000000000000001"])
+            .status
+            .code(),
+        Some(2)
+    );
+}

@@ -12,6 +12,8 @@ use tenon_protocol::{Event, RunState};
 mod backup;
 mod journal;
 mod migration;
+mod recovery;
+pub use recovery::RecoveryReport;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

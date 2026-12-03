@@ -1,0 +1,172 @@
+use crate::{Error, Store, journal};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use tenon_core::RunId;
+use tenon_kernel::Projection;
+use tenon_protocol::{Event, RunState};
+
+#[derive(Debug, Default, Serialize)]
+pub struct RecoveryReport {
+    pub interrupted: u64,
+    pub quarantined: u64,
+    pub unsent_effects: u64,
+    pub unknown_effects: u64,
+}
+
+impl Store {
+    /// Recover abandoned attempts under the exclusive home lock, before starting any workers.
+    /// Each run is atomic. A subsequent pass resumes after any previously committed runs.
+    pub fn recover(&mut self, at: &str) -> Result<RecoveryReport, Error> {
+        let mut report = RecoveryReport::default();
+        let mut cursor = String::new();
+        loop {
+            let id: Option<String> = self.connection.query_row(
+                "SELECT run_id FROM views WHERE run_id > ?1 AND collection='run' AND key=run_id
+                 AND json_extract(value,'$.state') IN
+                 ('running','awaiting_approval','verifying','cancelling','interrupted','blocked_unknown')
+                 ORDER BY run_id LIMIT 1", [&cursor], |row| row.get(0),
+            ).optional()?;
+            let Some(id) = id else { break };
+            let run: RunId = id.parse().map_err(|_| Error::Invalid)?;
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            recover_run(&tx, &run, at, &mut report)?;
+            tx.commit()?;
+            cursor = id;
+        }
+        Ok(report)
+    }
+
+    pub fn recover_now(&mut self) -> Result<RecoveryReport, Error> {
+        let at: String = self.connection.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+            [],
+            |row| row.get(0),
+        )?;
+        self.recover(&at)
+    }
+}
+
+fn recover_run(
+    db: &Connection,
+    run: &RunId,
+    at: &str,
+    report: &mut RecoveryReport,
+) -> Result<(), Error> {
+    let mut projection = journal::projection(db, run.as_str())?;
+    let original = projection.state.ok_or(Error::Invalid)?;
+    let mut ambiguous =
+        original == RunState::BlockedUnknown || external_runner_at_loss(db, run, projection)?;
+    let mut cursor = String::new();
+    loop {
+        let next: Option<(String,String,String)> = db.query_row(
+            "SELECT key, json_extract(value,'$.to'), json_extract(value,'$.seal') FROM views
+             WHERE run_id=?1 AND collection='effect' AND key>?2
+             AND json_extract(value,'$.to') IN ('prepared','awaiting_approval','authorized','intent_recorded','dispatching','unknown')
+             ORDER BY key LIMIT 1",
+            params![run.as_str(), cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        ).optional()?;
+        let Some((id, from, seal)) = next else { break };
+        cursor.clone_from(&id);
+        if from == "unknown" {
+            ambiguous = true;
+            continue;
+        }
+        let to = if from == "dispatching" {
+            ambiguous = true;
+            report.unknown_effects += 1;
+            "unknown"
+        } else {
+            report.unsent_effects += 1;
+            "unsent"
+        };
+        append_recovery_event(
+            db,
+            run,
+            &mut projection,
+            at,
+            "effect.transition",
+            json!({
+                "from": from, "to": to, "reason": "runtime_lost", "effect_id": id, "seal": seal,
+            }),
+        )?;
+    }
+    let next = if ambiguous {
+        report.quarantined += 1;
+        RunState::BlockedUnknown
+    } else {
+        RunState::Interrupted
+    };
+    if next != original {
+        append_recovery_event(
+            db,
+            run,
+            &mut projection,
+            at,
+            "run.transition",
+            json!({"from":original, "to":next, "reason":"runtime_lost"}),
+        )?;
+        if next == RunState::Interrupted {
+            report.interrupted += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Losing the coordinator process alone cannot prove that its external runner has stopped.
+fn external_runner_at_loss(
+    db: &Connection,
+    run: &RunId,
+    projection: Projection,
+) -> Result<bool, Error> {
+    if !projection.attempt_active {
+        return Ok(false);
+    }
+    // The opaque reference may have appeared on creation and been omitted on activation.
+    let bound: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE run_id=?1
+         AND json_extract(envelope,'$.kind')='attempt.transition'
+         AND json_extract(envelope,'$.generation')=?2
+         AND json_extract(envelope,'$.data.runner_ref') IS NOT NULL)",
+        params![run.as_str(), String::from(projection.generation)],
+        |row| row.get(0),
+    )?;
+    if !bound {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT coalesce(json_extract(value,'$.to'),json_extract(value,'$.state')) NOT IN ('completed','aborted')
+         FROM views WHERE run_id=?1 AND collection='attempt' AND key=?2",
+        params![run.as_str(), String::from(projection.generation)], |row| row.get(0)
+    ).map_err(Into::into)
+}
+
+fn append_recovery_event(
+    db: &Connection,
+    run: &RunId,
+    projection: &mut Projection,
+    at: &str,
+    kind: &str,
+    data: Value,
+) -> Result<(), Error> {
+    let data: Map<String, Value> = serde_json::from_value(data)?;
+    let seq = projection.last_seq.next().ok_or(Error::Invalid)?;
+    let event = Event {
+        version: 1,
+        run_id: run.clone(),
+        seq,
+        generation: projection.generation,
+        kind: kind.into(),
+        at: at.into(),
+        data,
+        caused_by: None,
+        effect_id: None,
+        projection_delta_ref: None,
+    };
+    journal::append(db, *projection, &event)?;
+    // Only the sequence changes on effect events; the run transition is always the final event.
+    projection.last_seq = seq;
+    Ok(())
+}
