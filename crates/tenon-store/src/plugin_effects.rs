@@ -183,7 +183,25 @@ impl Store {
         Ok(())
     }
     pub fn pending_plugin_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
-        self.pending_tool_seal(run, "$.pinned_revisions.plugin_seal")
+        if let Some(seal) = self.pending_tool_seal(run, "$.pinned_revisions.plugin_seal")? {
+            return Ok(Some(seal));
+        }
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT json_extract(e.value,'$.seal')
+               FROM views n JOIN views e ON e.run_id=n.run_id AND e.collection='effect'
+                AND json_extract(e.value,'$.seal')=json_extract(n.value,'$.output_ref')
+               JOIN views p ON p.run_id=n.run_id AND p.collection='run' AND p.key=p.run_id
+              WHERE n.collection='node' AND n.run_id=?1
+                AND json_extract(n.value,'$.reason')='tool_approval_required'
+                AND json_extract(e.value,'$.to')='awaiting_approval'
+                AND json_extract(p.value,'$.state') IN ('running','awaiting_approval')
+              ORDER BY n.key LIMIT 1",
+                [run.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
     pub fn pending_delegation_seal(
         &self,

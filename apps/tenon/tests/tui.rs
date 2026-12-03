@@ -215,7 +215,8 @@ fn terminal_commands(origin: &str, run: &str, input: &str) -> std::process::Outp
 
 #[tokio::test(flavor = "current_thread")]
 async fn terminal_decisions_require_the_displayed_seal_and_input() {
-    use tenon_runtime::plugin_tools::{self, Proposal};
+    use tenon_runtime::workflow::SessionLaunch;
+    use tenon_store::definitions::WorkflowDefinition;
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let plugin =
@@ -236,23 +237,11 @@ async fn terminal_decisions_require_the_displayed_seal_and_input() {
     let revision = db.plugin_revision("echo", None).unwrap().revision;
     db.set_plugin_active("echo", &revision, true).unwrap();
     let ws = db.register_workspace(root.path(), "terminal").unwrap().id;
-    let mut proposals = Vec::new();
-    for _ in 0..2 {
-        proposals.push(
-            plugin_tools::prepare(
-                &mut db,
-                Proposal {
-                    workspace: &ws,
-                    plugin: "echo",
-                    revision: &revision,
-                    operation: "echo",
-                    input: br#"{"message":"operator-reviewed\u202e"}"#,
-                    ttl_seconds: 120,
-                },
-            )
-            .unwrap(),
-        );
-    }
+    let graph = serde_json::json!({"version":1,"id":"terminal","max_parallel":1,"edges":[],"nodes":[
+        {"id":"echo","kind":"tool","target":format!("echo/echo@{revision}"),"inputs":{"message":{"literal":"operator-reviewed\u{202e}"}}}
+    ]});
+    let def = WorkflowDefinition::parse(&serde_json::to_vec(&graph).unwrap()).unwrap();
+    db.publish_workflow(&def, None).unwrap();
     drop(db);
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_tenon"))
@@ -271,9 +260,43 @@ async fn terminal_decisions_require_the_displayed_seal_and_input() {
         .unwrap();
     let origin = line.trim().strip_prefix("Listening on ").expect(&line);
     let api = Operator::connect(origin, TOKEN).await.unwrap();
-    for (proposal, decision) in proposals.iter().zip(["grant", "deny"]) {
-        let run = proposal["effect"]["run_id"].as_str().unwrap();
-        let id = run.parse().unwrap();
+    let session = api
+        .runs
+        .create_session(
+            StartSession {
+                workspace_id: ws,
+                title: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    for decision in ["grant", "deny"] {
+        let handle = api
+            .runs
+            .start_workflow(
+                "terminal",
+                SessionLaunch {
+                    session_id: session.id.clone(),
+                    revision: def.revision().to_owned(),
+                    inputs: Default::default(),
+                },
+                &request_key(),
+            )
+            .await
+            .unwrap();
+        let id = handle.status().await.unwrap().id;
+        let run = id.as_str();
+        let proposal = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if let Some(pending) = api.approval(&id).await.unwrap() {
+                    break pending;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
         let seal = proposal["seal"].as_str().unwrap();
         let unseen = terminal_commands(origin, run, &format!("/{decision} {seal}\n"));
         assert_eq!(unseen.status.code(), Some(2));
