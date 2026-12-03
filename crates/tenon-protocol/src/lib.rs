@@ -52,3 +52,4 @@ pub mod workflow;
 pub mod record;
 
 pub mod contract;
+pub mod json;
