@@ -1,0 +1,281 @@
+:root {
+  color-scheme: light;
+  font: 100%/1.55 "IBM Plex Sans",system-ui,sans-serif;
+  color: #172f42;
+  background: #f5f7f6;
+  --line: #c3d1d3;
+  --ink: #154f74;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+header {
+  background: #233e52;
+  color: #fff;
+  padding: .8rem max(1.25rem,calc((100vw - 70rem)/2));
+  display: flex;
+  gap: 2.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+a {
+  color: var(--ink);
+  text-underline-offset: .18em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+header a {
+  color: #fff;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .65rem;
+  font-size: 1.3rem;
+  letter-spacing: -.025em;
+  font-weight: 680;
+  text-decoration: none;
+}
+
+.mark {
+  width: 1rem;
+  height: 1.15rem;
+  border: 3px solid #cce6e2;
+  border-top-width: 7px;
+  transform: skewY(-12deg);
+}
+
+nav {
+  display: flex;
+  gap: 1.3rem;
+  flex-wrap: wrap;
+}
+
+nav a {
+  padding: .35rem 0;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+
+nav a[aria-current] {
+  border-bottom-color: #abdad2;
+}
+
+header form {
+  margin-left: auto;
+}
+
+main {
+  width: min(63rem,calc(100% - 2.5rem));
+  margin: clamp(2rem,5vw,4rem) auto 5rem;
+}
+
+h1,h2,h3 {
+  color: #193549;
+  line-height: 1.2;
+}
+
+h1 {
+  font-weight: 620;
+  font-size: clamp(2.1rem,5vw,3.6rem);
+  letter-spacing: -.05em;
+  margin: 0 0 1.4rem;
+}
+
+h2 {
+  margin-top: 1.75rem;
+  font-size: 1.35rem;
+}
+
+h3,dt,label {
+  font-size: .93rem;
+  font-weight: 650;
+}
+
+code,pre,textarea {
+  font-family: "IBM Plex Mono",ui-monospace,monospace;
+  font-size: .91rem;
+}
+
+pre,.identifier,code {
+  overflow-wrap: anywhere;
+}
+
+pre {
+  white-space: pre-wrap;
+}
+
+.card,.entries,.event,.summary {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+}
+
+.card {
+  padding: clamp(1rem,3vw,2rem);
+  margin: 1.25rem 0;
+}
+
+.card h2 {
+  margin-top: 0;
+}
+
+.narrow {
+  max-width: 32rem;
+}
+
+.meta,.actions,.summary {
+  display: flex;
+  gap: 1.2rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.meta,.identifier,dt {
+  color: #495e67;
+}
+
+.entries {
+  padding: 0;
+  list-style: none;
+}
+
+.entries li {
+  display: flex;
+  justify-content: space-between;
+  gap: .65rem;
+  padding: 1rem;
+  flex-wrap: wrap;
+}
+
+.entries li+li,.event+.event {
+  border-top: 1px solid var(--line);
+}
+
+.entries a {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.entries code {
+  color: #526168;
+  font-size: .77rem;
+}
+
+.summary {
+  padding: 1rem 1.4rem;
+  gap: 3rem;
+}
+
+dd {
+  margin: .25em 0 0;
+}
+
+.event {
+  margin: .5rem 0;
+  padding: .85rem 1rem;
+}
+
+.event summary {
+  cursor: pointer;
+}
+
+.event time {
+  font-size: .83em;
+  color: #526168;
+  margin-left: .8rem;
+}
+
+label {
+  display: block;
+  margin: 0 0 .4rem;
+}
+
+input:not([type=hidden]),textarea {
+  display: block;
+  color: inherit;
+  background: #fbfcfc;
+  border: 1px solid #829ba5;
+  border-radius: .25rem;
+  width: 100%;
+  padding: .7rem .8rem;
+  margin-bottom: 1rem;
+  font: inherit;
+}
+
+textarea {
+  font:  .9rem/1.55 ui-monospace,monospace;
+  resize: vertical;
+}
+
+button,.button {
+  cursor: pointer;
+  display: inline-block;
+  background: var(--ink);
+  color: white;
+  border: 1px solid var(--ink);
+  border-radius: .25rem;
+  font: inherit;
+  font-weight: 600;
+  padding: .5rem .95rem;
+  text-decoration: none;
+}
+
+.quiet {
+  color: #e8f4f2;
+  border-color: #698693;
+  background: transparent;
+}
+
+.error {
+  border-left: 4px solid #ae382e;
+  background: #fcebe5;
+  padding: .8rem;
+  color: #672720;
+}
+
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -6rem;
+  padding: .6rem;
+  color: #163548;
+  background: white;
+  z-index: 1;
+}
+
+.skip:focus {
+  top: .3rem;
+}
+
+:focus-visible {
+  outline: 3px solid #b67508;
+  outline-offset: 3px;
+}
+
+@media(max-width:38rem) {
+  header {
+    gap: .65rem 1.25rem;
+  }
+  header nav {
+    order: 3;
+    width: 100%;
+  }
+  main {
+    width: calc(100% - 2rem);
+  }
+  .summary {
+    gap: 1rem;
+  }
+}

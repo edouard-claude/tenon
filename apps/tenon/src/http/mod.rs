@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use subtle::ConstantTimeEq;
+
 use tenon_core::PrincipalId;
 use tenon_runtime::config::Config;
 use tenon_store::Store;
@@ -29,6 +29,8 @@ use tokio::{
     task::JoinSet,
 };
 
+mod browser_auth;
+mod web;
 mod workflows;
 
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
@@ -39,6 +41,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 struct Api(Arc<ServerState>);
 struct ServerState {
     store: Mutex<Store>,
+    port: u16,
+    sessions: Mutex<browser_auth::Sessions>,
     principal: PrincipalId,
     token_hash: [u8; 32],
     authority: String,
@@ -83,7 +87,7 @@ fn unauthenticated() -> ApiError {
     ApiError(
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
-        "A valid bearer credential is required",
+        "Authentication is required",
     )
 }
 fn denied() -> ApiError {
@@ -108,7 +112,7 @@ fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Result<Option<&'a st
 }
 
 impl Api {
-    fn authorize(&self, request: &Request) -> Result<(), ApiError> {
+    fn check_origin(&self, request: &Request) -> Result<(), ApiError> {
         let headers = request.headers();
         let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
         if !host.eq_ignore_ascii_case(&self.0.authority)
@@ -128,24 +132,6 @@ impl Api {
             .is_some_and(|origin| !origin.eq_ignore_ascii_case(&format!("http://{host}")))
         {
             return Err(denied());
-        }
-        let auth = single(headers, &header::AUTHORIZATION)?;
-        if headers.contains_key(header::COOKIE) {
-            return Err(if auth.is_some() {
-                invalid()
-            } else {
-                unauthenticated()
-            });
-        }
-        let (scheme, token) = auth
-            .and_then(|value| value.split_once(' '))
-            .ok_or_else(unauthenticated)?;
-        if !scheme.eq_ignore_ascii_case("Bearer") || token.len() > 512 {
-            return Err(unauthenticated());
-        }
-        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        if !bool::from(digest.ct_eq(&self.0.token_hash)) {
-            return Err(unauthenticated());
         }
         Ok(())
     }
@@ -170,10 +156,13 @@ impl Api {
     }
 }
 
-async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
-    let mut response = match api.authorize(&req) {
+async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
+    let api_path = req.uri().path().starts_with("/v1/");
+    let asset = req.uri().path() == web::css_path();
+    let mut response = match api.authenticate(&mut req) {
         Err(error) => error.into_response(),
-        Ok(()) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(Some(redirect)) => redirect,
+        Ok(None) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
             Ok(response) => response,
             Err(_) => ApiError(
                 StatusCode::REQUEST_TIMEOUT,
@@ -184,7 +173,8 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
         },
     };
     // Axum path decoding and extractor failures can precede the handler.
-    if response.status().is_client_error()
+    if api_path
+        && response.status().is_client_error()
         && !response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -201,8 +191,20 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
             response.headers_mut().insert(header::ALLOW, allow);
         }
     }
+    let immutable = asset && response.status().is_success();
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        }),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -210,7 +212,7 @@ async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+        HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
     );
     response
 }
@@ -285,6 +287,8 @@ pub(super) fn serve(
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         let api = Api(Arc::new(ServerState {
             store: Mutex::new(store),
+            port: bound.port(),
+            sessions: Mutex::default(),
             principal,
             token_hash,
             authority,
@@ -293,6 +297,7 @@ pub(super) fn serve(
             db_slots: Arc::new(Semaphore::new(8)),
         }));
         let app = Router::new()
+            .merge(web::routes())
             .route("/v1/workflows", get(workflows::list))
             .route(
                 "/v1/workflows/{name}",
