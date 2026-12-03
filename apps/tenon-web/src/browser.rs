@@ -465,6 +465,55 @@ async fn init(graph: &Rc<Graph>) -> Result<()> {
     graph.info("Select a node to inspect or move it.");
     Ok(())
 }
+fn link_session_selectors(document: &Document) {
+    let select = |id: &str| {
+        document
+            .get_element_by_id(id)?
+            .dyn_into::<HtmlSelectElement>()
+            .ok()
+    };
+    let (Some(agent), Some(model)) = (select("session-profile"), select("session-model")) else {
+        return;
+    };
+    let listen = |source: &HtmlSelectElement, listener: Closure<dyn FnMut(Event)>| {
+        if source
+            .add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            listener.forget();
+        }
+    };
+    let pick = agent.clone();
+    let target = model.clone();
+    listen(
+        &agent,
+        Closure::new(move |_| {
+            if let Ok(Some(option)) = pick.query_selector("option:checked")
+                && let Some(value) = option.get_attribute("data-model")
+            {
+                target.set_value(&value);
+            }
+        }),
+    );
+    let pick = model.clone();
+    listen(
+        &model,
+        Closure::new(move |_| {
+            let value = pick.value();
+            if let Ok(Some(current)) = agent.query_selector("option:checked")
+                && current.get_attribute("data-model").as_deref() == Some(&value)
+            {
+                return;
+            }
+            if let Ok(Some(option)) = agent.query_selector(&format!("option[data-model='{value}']"))
+                && let Some(name) = option.get_attribute("value")
+            {
+                agent.set_value(&name);
+            }
+        }),
+    );
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     let Some(window) = web_sys::window() else {
@@ -473,6 +522,7 @@ pub fn start() {
     let Some(document) = window.document() else {
         return;
     };
+    link_session_selectors(&document);
     if let Some(root) = document.get_element_by_id("live-run") {
         crate::live::start(window.clone(), document.clone(), root);
     }

@@ -68,6 +68,24 @@ impl<'a> RunService<'a> {
         self.store
             .create_managed_session(self.authority, request, key)
     }
+    pub fn start_profiled_session(
+        &mut self,
+        request: StartSession,
+        key: &str,
+        agent: &str,
+        model: &str,
+    ) -> Result<SessionView, RunError> {
+        self.authority.authorize_write(self.store)?;
+        let revision = self.config.ok_or(RunError::Unavailable)?;
+        let (profile, adapter) = session_profiles(revision, agent)?;
+        if profile.model != model || !crate::chat::supports_session_tools(profile, adapter) {
+            return Err(RunError::Invalid(
+                "Choisissez le modèle configuré pour ce profil d’agent.",
+            ));
+        }
+        self.store
+            .create_session_with_profile(self.authority, request, key, Some((agent, model)))
+    }
     pub fn start_run(&mut self, request: StartRun, key: &str) -> Result<RunView, RunError> {
         self.start_bound_run(request, key, None)
     }

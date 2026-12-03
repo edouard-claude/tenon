@@ -90,6 +90,14 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
     if version < 14 {
         tx.execute_batch(include_str!("mcp_profiles.sql"))?;
     }
+    if version < 15 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_profiles (
+            session_id TEXT PRIMARY KEY REFERENCES managed_sessions(id),
+            agent TEXT NOT NULL, model TEXT NOT NULL
+        ) STRICT;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())

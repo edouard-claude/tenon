@@ -57,41 +57,114 @@ impl LiveRun {
         })
     }
 }
-pub(super) fn agents(api: &Api) -> Vec<String> {
+struct Profile {
+    name: String,
+    model: String,
+    provider: &'static str,
+    upstream: String,
+}
+fn profiles(api: &Api) -> Vec<Profile> {
     let Some(config) = api.config() else {
-        return Vec::new();
+        return vec![];
     };
     let cfg = config.config();
     cfg.agents
         .iter()
-        .filter(|(_, agent)| {
-            agent.tools.is_empty()
-                && cfg
-                    .models
-                    .get(&agent.model)
-                    .is_some_and(|m| matches!(m.kind, Provider::Mlx | Provider::Openrouter))
+        .filter_map(|(name, a)| {
+            let m = cfg.models.get(&a.model)?;
+            let provider = match m.kind {
+                Provider::Mlx => "MLX",
+                Provider::Openrouter => "OpenRouter",
+                Provider::Codex => return None,
+            };
+            tenon_runtime::chat::supports_session_tools(a, m).then(|| Profile {
+                name: name.clone(),
+                model: a.model.clone(),
+                provider,
+                upstream: m.model.clone(),
+            })
         })
-        .map(|(name, _)| name.clone())
         .collect()
+}
+pub(super) fn agents(api: &Api) -> Vec<String> {
+    profiles(api).into_iter().map(|p| p.name).collect()
+}
+pub(super) fn session_agents(api: &Api, preferred: Option<(String, String)>) -> Vec<String> {
+    let mut available = profiles(api);
+    if let Some((name, model)) = preferred
+        && let Some(i) = available
+            .iter()
+            .position(|p| p.name == name && p.model == model)
+    {
+        available[..=i].rotate_right(1);
+    }
+    available.into_iter().map(|p| p.name).collect()
+}
+struct WorkspaceChoice {
+    id: String,
+    label: String,
 }
 #[derive(Template)]
 #[template(path = "new-session.html")]
 struct NewSession<'a> {
     page: Page<'a>,
-    workspaces: Vec<String>,
+    workspaces: Vec<WorkspaceChoice>,
+    next: String,
+    profiles: Vec<Profile>,
+    models: Vec<(String, String)>,
     key: String,
+    bootstrap: &'static str,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkspacePage {
+    after: Option<WorkspaceId>,
 }
 pub(super) async fn new_session(
     State(api): State<Api>,
     Extension(session): Extension<Session>,
+    axum::extract::Query(query): axum::extract::Query<WorkspacePage>,
 ) -> Result<Response> {
-    let ids = api
-        .query(|db| db.workspace_ids(None, 100).map_err(|_| unavailable()))
+    let mut rows = api
+        .query(move |db| {
+            db.workspace_records(query.after.as_ref(), 101)
+                .map_err(|_| unavailable())
+        })
         .await?;
+    let more = rows.len() > 100;
+    rows.truncate(100);
+    let workspaces = rows
+        .into_iter()
+        .map(|v| {
+            Ok(WorkspaceChoice {
+                id: v["id"].as_str().ok_or_else(unavailable)?.into(),
+                label: v["definition"]["label"]
+                    .as_str()
+                    .ok_or_else(unavailable)?
+                    .into(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let next = if more {
+        workspaces.last().map(|w| w.id.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let profiles = profiles(&api);
+    let mut seen = std::collections::BTreeSet::new();
+    let models = profiles
+        .iter()
+        .filter(|p| seen.insert(p.model.clone()))
+        .map(|p| (p.model.clone(), format!("{} · {}", p.provider, p.upstream)))
+        .collect();
     html(&NewSession {
-        page: page("New session", "sessions", &session),
-        workspaces: ids.into_iter().map(|id| id.as_str().into()).collect(),
+        page: page("Nouvelle session", "sessions", &session),
+        workspaces,
+        profiles,
+        models,
+        next,
         key: random()?,
+        bootstrap: super::BOOTSTRAP,
     })
 }
 #[derive(Template)]
@@ -118,6 +191,8 @@ struct Create {
     key: String,
     workspace_id: WorkspaceId,
     title: String,
+    agent: String,
+    model: String,
 }
 pub(super) async fn create(
     State(api): State<Api>,
@@ -132,7 +207,7 @@ pub(super) async fn create(
     };
     match api
         .run_service(Caller::browser(session.clone()), move |s| {
-            s.start_session(req, &data.key)
+            s.start_profiled_session(req, &data.key, &data.agent, &data.model)
         })
         .await
     {

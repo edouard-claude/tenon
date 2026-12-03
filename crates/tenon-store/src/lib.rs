@@ -76,7 +76,7 @@ pub mod mcp;
 pub mod resources;
 pub mod runs;
 pub mod uploads;
-pub const STORE_VERSION: i64 = 14;
+pub const STORE_VERSION: i64 = 15;
 pub mod workspaces;
 
 pub struct Store {

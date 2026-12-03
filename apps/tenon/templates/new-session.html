@@ -1,9 +1,26 @@
 {% extends "base.html" %}{% block content %}
-<form class="card narrow" action="/sessions/-/new" method="post">
+<form class="card narrow session-create" action="/sessions/-/new" method="post">
   <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ key }}">
-  <label for="workspace">Registered workspace ID</label>
-  <input id="workspace" name="workspace_id" list="workspaces" required>
-  <datalist id="workspaces">{% for id in workspaces %}<option value="{{ id }}"></option>{% endfor %}</datalist>
-  <label for="title">Session title (optional)</label><input name="title" id="title" maxlength="128">
-  <button>Create session</button>
-</form>{% endblock %}
+  <label class="field" for="title">Nom de la session <span>(facultatif)</span></label>
+  <input id="title" name="title" maxlength="128" placeholder="Ex. Revue du réducteur">
+  <label class="field" for="workspace">Espace de travail</label>
+  {% if workspaces.is_empty() %}<p>Aucun espace de travail sur cette page. <a href="/workspaces">Consulter les espaces de travail</a>.</p>
+  {% else %}<select id="workspace" name="workspace_id" required>{% for w in workspaces %}<option value="{{ w.id }}">{{ w.label }} · {{ w.id }}</option>{% endfor %}</select>{% endif %}
+  {% if !next.is_empty() %}<a href="/sessions/-/new?after={{ next }}">Espaces de travail suivants</a>{% endif %}
+  {% if profiles.is_empty() %}
+  <p>Aucun profil de conversation compatible. <a href="/profiles/agents/-/new">Créer un profil d’agent</a> ou <a href="/profiles/models/-/new">configurer un modèle</a>.</p>
+  {% else %}
+  <label class="field" for="session-profile">Profil d’agent</label>
+  <select id="session-profile" name="agent" required>{% for p in profiles %}<option value="{{ p.name }}" data-model="{{ p.model }}">{{ p.name }} · {{ p.model }}</option>{% endfor %}</select>
+  <label class="field" for="session-model">Modèle</label>
+  <select id="session-model" name="model" aria-describedby="model-hint" required>{% for m in models %}<option value="{{ m.0 }}">{{ m.0 }} · {{ m.1 }}</option>{% endfor %}</select>
+  <p class="hint" id="model-hint">Le profil et le modèle doivent correspondre à la même configuration.</p>
+  {% endif %}
+  <div class="actions"><button type="submit" class="btn primary"{% if profiles.is_empty() || workspaces.is_empty() %} disabled{% endif %}>Créer la session</button> <a href="/sessions">Annuler</a></div>
+</form>
+{% if !profiles.is_empty() %}
+<details class="card narrow"><summary>Modifier les profils et les modèles</summary>
+<ul class="entries">{% for p in profiles %}<li><a href="/profiles/agents/{{ p.name }}/edit">Modifier le profil {{ p.name }}</a> · <a href="/profiles/models/{{ p.model }}/edit">Modifier le modèle {{ p.model }}</a></li>{% endfor %}</ul>
+</details>{% endif %}
+{% if !bootstrap.is_empty() %}<script type="module" src="{{ bootstrap }}"></script>{% endif %}
+{% endblock %}

@@ -338,7 +338,7 @@ async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response> {
     let sid = id.clone();
-    let (mut turns, managed, mut stream) = api
+    let (mut turns, managed, preferred, mut stream) = api
         .query(move |store| {
             let exported = chat::export(store, &sid).map_err(|e| match e {
                 ChatError::Input("unknown chat session") => not_found(),
@@ -389,7 +389,8 @@ async fn history(
                     assistant: turn.assistant,
                 })
                 .collect::<Vec<_>>();
-            Ok((turns, managed, stream))
+            let preferred = store.session_profile(&sid).map_err(super::runs::failure)?;
+            Ok((turns, managed, preferred, stream))
         })
         .await?;
     if let Some(stream) = stream.as_mut()
@@ -406,7 +407,7 @@ async fn history(
         id: id.as_str().into(),
         turns,
         managed,
-        agents: live::agents(&api),
+        agents: live::session_agents(&api, preferred),
         key: random()?,
         stream,
     })

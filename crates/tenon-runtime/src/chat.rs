@@ -72,6 +72,10 @@ struct TurnInfo {
 mod context;
 mod history;
 mod native;
+
+pub fn supports_session_tools(agent: &crate::config::Agent, model: &crate::config::Model) -> bool {
+    native::tools(agent, model, true).is_ok()
+}
 pub use history::{HistoryTurn, SessionExport, export, fork, fork_keyed, history};
 pub(crate) use native::write;
 #[derive(Debug, Serialize)]

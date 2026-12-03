@@ -2977,3 +2977,84 @@ fn browser_verifier_requires_a_fresh_grant_after_each_candidate_correction() {
     assert_eq!(submit(&review, "verify", None, None).status, 409);
     assert_eq!(server.browse("GET", &proofs, "", &[]).status, 303);
 }
+
+#[test]
+fn browser_creates_session_with_its_configured_agent_and_model_without_launching_a_run() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ws = tenon_store::Store::open(home.path())
+        .unwrap()
+        .register_workspace(root.path(), "Atelier")
+        .unwrap();
+    let config = home.path().join("server.toml");
+    let base = include_str!("../../../specification/examples/tenon.toml");
+    let (_, agent) = base.split_once("[agents.reviewer]").unwrap();
+    let cfg = format!(
+        "{base}\n[agents.zeta]{}",
+        agent
+            .replace("agents.reviewer", "agents.zeta")
+            .replace("model = \"local\"", "model = \"remote\"")
+    );
+    std::fs::write(&config, cfg).unwrap();
+    let server = Server::start_config(home, Some(config));
+    let cookie = server.browser_session();
+    let url = "/sessions/-/new";
+    let page = server.browse("GET", url, &cookie, &[]);
+    assert_eq!(page.status, 200);
+    let source = page.body.as_str().unwrap();
+    for text in [
+        "Nouvelle session",
+        "Atelier",
+        "/profiles/agents/zeta/edit",
+        "/profiles/models/remote/edit",
+    ] {
+        assert!(source.contains(text), "{text}");
+    }
+    let create = |agent: &str, model: &str| {
+        server.browse(
+            "POST",
+            url,
+            &cookie,
+            &[
+                ("csrf", hidden(&page, "csrf")),
+                ("key", KEY_A),
+                ("title", "Revue"),
+                ("workspace_id", ws.id.as_str()),
+                ("agent", agent),
+                ("model", model),
+            ],
+        )
+    };
+    assert_eq!(create("zeta", "local").status, 422);
+    assert!(
+        server.get("/v1/sessions").body["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let created = create("zeta", "remote");
+    assert_eq!(created.status, 303);
+    assert_eq!(
+        create("zeta", "remote").headers["location"],
+        created.headers["location"]
+    );
+    assert_eq!(create("reviewer", "local").status, 409);
+    let history = server.browse("GET", &created.headers["location"], &cookie, &[]);
+    let first = history
+        .body
+        .as_str()
+        .unwrap()
+        .split_once("name=\"agent\"")
+        .unwrap()
+        .1
+        .split_once("</option>")
+        .unwrap()
+        .0;
+    assert!(first.contains("zeta"), "{first}");
+    assert!(
+        server.get("/v1/runs").body["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

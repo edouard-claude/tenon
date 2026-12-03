@@ -381,6 +381,25 @@ impl Store {
         request: StartSession,
         key: &str,
     ) -> Result<SessionView, RunError> {
+        self.create_session_with_profile(auth, request, key, None)
+    }
+    pub fn session_profile(&self, id: &SessionId) -> Result<Option<(String, String)>, RunError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT agent,model FROM session_profiles WHERE session_id=?1",
+                [id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+    pub fn create_session_with_profile(
+        &mut self,
+        auth: &Authority,
+        request: StartSession,
+        key: &str,
+        profile: Option<(&str, &str)>,
+    ) -> Result<SessionView, RunError> {
         auth.check(self, true)?;
         auth.in_scope(Some(request.workspace_id.as_str()))?;
         if request
@@ -392,7 +411,10 @@ impl Store {
         }
         checkpoint_workspace(self, &request.workspace_id)?;
         let op = "/v1/sessions";
-        let hash = fingerprint(&request)?;
+        let hash = match profile {
+            Some(pair) => fingerprint(&(&request, pair))?,
+            None => fingerprint(&request)?,
+        };
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -409,6 +431,12 @@ impl Store {
             "INSERT INTO managed_sessions VALUES(?1,?2,?3)",
             params![reply.id.as_str(), reply.workspace_id.as_str(), reply.title],
         )?;
+        if let Some((agent, model)) = profile {
+            tx.execute(
+                "INSERT INTO session_profiles(session_id,agent,model) VALUES(?1,?2,?3)",
+                params![reply.id.as_str(), agent, model],
+            )?;
+        }
         remember(&tx, auth, op, key, &hash, &reply)?;
         tx.commit()?;
         Ok(reply)
