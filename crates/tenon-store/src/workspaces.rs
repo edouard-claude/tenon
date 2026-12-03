@@ -41,6 +41,18 @@ fn directory(path: &Path) -> Result<File, Error> {
 }
 
 impl Store {
+    /// A local filesystem operation cannot supersede a previously claimed or ambiguous
+    /// writer. The exclusive home lock serializes new dispatches during the caller's action.
+    pub fn require_settled_workspace(&self, revision: &str) -> Result<(), Error> {
+        let busy:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM views e JOIN views a ON a.run_id=e.run_id AND a.collection='run' AND a.key='admission'
+            WHERE e.collection='effect' AND json_extract(e.value,'$.to') IN ('dispatching','unknown')
+            AND json_extract(a.value,'$.pinned_revisions.workspace')=?1)",[revision],|r|r.get(0))?;
+        if busy {
+            return Err(Error::Workspace("workspace has an unresolved dispatch"));
+        }
+        Ok(())
+    }
+
     pub fn owner_id(&self) -> Result<PrincipalId, Error> {
         let value: String = self.connection.query_row(
             "SELECT principal FROM local_owner WHERE singleton=1",

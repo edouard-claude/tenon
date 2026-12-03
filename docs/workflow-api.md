@@ -65,3 +65,13 @@ Listings default to 50 entries and accept a maximum of 100. Follow
 also limits serialized page size, concurrent connections, database work,
 header size and request duration. Body size defaults to 4 MiB and respects
 a smaller `limits.max_input_bytes` in the selected configuration.
+
+## Local workflow execution
+
+`tenon workflow run ID --revision DIGEST --workspace WORKSPACE --inputs JSON` admits the exact definition and frozen inputs. It returns a run ID, generation and node states. `tenon workflow advance RUN` advances that same run after restarting the CLI. For schedules, use the run ID in the fire record or run `tenon schedule tick SCHEDULE --execute` to advance new admissions immediately.
+
+A gate waits for `tenon workflow gate RUN NODE grant --generation G --ordinal N` or the equivalent `deny` decision. A granted gate outputs its bound input object. Failure and always edges can route a denial to a recovery path. Decisions from a previous generation or node ordinal fail. Terminal node outputs are immutable JSON artifacts. Read the prompt, bindings and output with `tenon workflow inspect RUN NODE`.
+
+A tool target has the form `PLUGIN/OPERATION@MANIFEST_SHA256`. It must identify an installed capability-free WIT tool. The node returns a `tool_seal`. Inspect it with `tenon plugin status SEAL`, authorize with `tenon plugin grant SEAL`, then run `tenon workflow advance RUN`. The effect is bound to this run and generation. Tool execution uses the node ordinal, the current plugin activation, workspace and expiry. A DAG gate cannot grant a tool effect. Each eligible retry of a failed capability-free guest requires a fresh grant. Ambiguous dispatch blocks the parent run until reconciliation.
+
+The local runner rejects agent nodes, verifier nodes and contract-bearing revisions at admission. A run has a one-hour deadline from admission. Each node inherits the remaining run budget or its shorter configured timeout. Input bindings and node outputs are limited to 64 KiB and 16 input ports per node. Concurrent pending gates and tool approvals count toward `max_parallel`. Guest execution within one CLI process is serialized.

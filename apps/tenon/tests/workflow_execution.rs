@@ -230,3 +230,198 @@ fn schedule_launch_uses_the_original_inputs_and_revision() {
         "succeeded"
     );
 }
+
+#[test]
+fn tool_nodes_bind_the_effect_to_the_parent_and_require_a_separate_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/echo");
+    let installed = run(&home, &["plugin", "install", example.to_str().unwrap()]);
+    let plugin_rev = installed["revision"].as_str().unwrap();
+    run(
+        &home,
+        &["plugin", "enable", "echo", "--revision", plugin_rev],
+    );
+    let target = format!("echo/echo@{plugin_rev}");
+    let def = json!({"version":1,"id":"tools","max_parallel":1,"nodes":[
+        gate("start",json!({"v":{"input_pointer":"/v"}})),
+        {"id":"call","kind":"tool","target":target,"inputs":{"x":{"node":"start","pointer":"/v"}}},
+        gate("end",json!({"tool_output":{"node":"call","pointer":"/x"}}))
+    ],"edges":[{"from":"start","to":"call","on":"success"},{"from":"call","to":"end","on":"success"}]});
+    let (home, ws, rev) = setup(tmp.path(), &def);
+    let first = run(
+        &home,
+        &[
+            "workflow",
+            "run",
+            "tools",
+            "--revision",
+            &rev,
+            "--workspace",
+            &ws,
+            "--inputs",
+            r#"{"v":"verified"}"#,
+        ],
+    );
+    let id = first["run_id"].as_str().unwrap();
+    let next = run(
+        &home,
+        &[
+            "workflow",
+            "gate",
+            id,
+            "start",
+            "grant",
+            "--ordinal",
+            "1",
+            "--generation",
+            "1",
+        ],
+    );
+    let seal = next["nodes"]["call"]["tool_seal"].as_str().unwrap();
+    assert!(next["nodes"]["call"]["output_ref"].is_null());
+    assert_eq!(
+        run(&home, &["plugin", "status", seal])["effect"]["run_id"],
+        id
+    );
+    assert!(
+        !raw(
+            &home,
+            &[
+                "workflow",
+                "gate",
+                id,
+                "call",
+                "grant",
+                "--ordinal",
+                "1",
+                "--generation",
+                "1"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        run(&home, &["workflow", "advance", id])["state"],
+        "awaiting_approval"
+    );
+    run(&home, &["plugin", "grant", seal]);
+    assert!(!raw(&home, &["plugin", "dispatch", seal]).status.success());
+    let completed = run(&home, &["workflow", "advance", id]);
+    assert_eq!(completed["nodes"]["call"]["phase"], "succeeded");
+    assert_eq!(
+        run(&home, &["plugin", "status", seal])["receipt"]["disposition"],
+        "succeeded"
+    );
+    let terminal = run(
+        &home,
+        &[
+            "workflow",
+            "gate",
+            id,
+            "end",
+            "grant",
+            "--ordinal",
+            "1",
+            "--generation",
+            "1",
+        ],
+    );
+    assert_eq!(terminal["state"], "succeeded");
+    let inspected = run(&home, &["workflow", "inspect", id, "end"]);
+    assert_eq!(inspected["bindings"], json!({"tool_output":"verified"}));
+    assert_eq!(inspected["output"], inspected["bindings"]);
+    let bytes = tenon_store::Store::open(&home)
+        .unwrap()
+        .read_artifact(terminal["nodes"]["end"]["output_ref"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"tool_output":"verified"})
+    );
+}
+
+#[test]
+fn tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/echo");
+    let variant = tmp.path().join("fixture");
+    fs::create_dir(&variant).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(fixture.join("manifest.json")).unwrap()).unwrap();
+    let mut failure = manifest["operations"][0].clone();
+    failure["id"] = json!("failure");
+    manifest["operations"].as_array_mut().unwrap().push(failure);
+    fs::write(variant.join("manifest.json"), manifest.to_string()).unwrap();
+    fs::copy(
+        fixture.join("component.wasm"),
+        variant.join("component.wasm"),
+    )
+    .unwrap();
+    let installed = run(&home, &["plugin", "install", variant.to_str().unwrap()]);
+    let revision = installed["revision"].as_str().unwrap();
+    run(&home, &["plugin", "enable", "echo", "--revision", revision]);
+    let def = json!({"version":1,"id":"retry","max_parallel":1,"nodes":[{"id":"tool","kind":"tool","target":format!("echo/failure@{revision}"),"retries":1}],"edges":[]});
+    let (home, ws, rev) = setup(tmp.path(), &def);
+    let proposal = run(
+        &home,
+        &[
+            "workflow",
+            "run",
+            "retry",
+            "--revision",
+            &rev,
+            "--workspace",
+            &ws,
+        ],
+    );
+    let cancelled = run(
+        &home,
+        &[
+            "workflow",
+            "run",
+            "retry",
+            "--revision",
+            &rev,
+            "--workspace",
+            &ws,
+        ],
+    );
+    let cancel_id = cancelled["run_id"].as_str().unwrap();
+    let cancel_seal = cancelled["nodes"]["tool"]["tool_seal"].as_str().unwrap();
+    run(&home, &["plugin", "grant", cancel_seal]);
+    run(&home, &["cancel", cancel_id]);
+    assert_eq!(
+        run(&home, &["workflow", "advance", cancel_id])["state"],
+        "cancelled"
+    );
+    assert_eq!(
+        run(&home, &["plugin", "status", cancel_seal])["transition"]["to"],
+        "unsent"
+    );
+    let id = proposal["run_id"].as_str().unwrap();
+    let seal = proposal["nodes"]["tool"]["tool_seal"].as_str().unwrap();
+    run(&home, &["plugin", "grant", seal]);
+    let next = run(&home, &["workflow", "advance", id]);
+    assert_eq!(next["nodes"]["tool"]["ordinal"], 2);
+    let retry = next["nodes"]["tool"]["tool_seal"].as_str().unwrap();
+    assert_ne!(seal, retry);
+    assert_eq!(
+        run(&home, &["plugin", "status", retry])["transition"]["to"],
+        "awaiting_approval"
+    );
+    run(&home, &["plugin", "grant", retry]);
+    let db = rusqlite::Connection::open(home.join("tenon.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER synthetic_full BEFORE INSERT ON events WHEN json_extract(NEW.envelope,'$.data.reason')='local_tool_receipt' BEGIN SELECT RAISE(ABORT,'synthetic full'); END;").unwrap();
+    let stopped = run(&home, &["workflow", "advance", id]);
+    assert_eq!(stopped["state"], "blocked_unknown");
+    assert_eq!(stopped["nodes"]["tool"]["phase"], "blocked_unknown");
+    db.execute_batch("DROP TRIGGER synthetic_full").unwrap();
+    assert_eq!(
+        run(&home, &["workflow", "advance", id])["state"],
+        "blocked_unknown"
+    );
+    assert!(!raw(&home, &["plugin", "dispatch", retry]).status.success());
+}

@@ -125,6 +125,17 @@ impl Workspace {
         Ok(())
     }
 
+    /// Read the selected regular file through the pinned root. An absent leaf produces None.
+    /// Missing or untrusted parent directories fail validation; the caller must hold the workspace permit.
+    pub fn checkpoint_file(&self, path: &str) -> Result<Option<Vec<u8>>, WorkspaceError> {
+        let (parent, name) = self.parent(path)?;
+        match self.open_regular(&parent, name) {
+            Ok(file) => Ok(Some(read_bounded(&file, self.max_bytes)?)),
+            Err(WorkspaceError::Io(err)) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn execute(
         &mut self,
         seal: &SealedEffect,

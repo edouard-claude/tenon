@@ -75,3 +75,11 @@ the run enters `blocked_unknown` with its cancellation latch set. A process
 restart classifies an abandoned dispatch the same way. An interrupted run
 with a proven unsent effect can be requeued with
 `tenon --config tenon.toml resume <run_id>`.
+
+`tenon doctor` verifies the journal and reports offline configuration
+diagnostics, effective limits, declared tool support and missing credentials.
+`tenon models probe PROFILE` checks the selected provider's model catalog
+with a five-second deadline. The JSON response identifies the configured
+model and the provider's declared tool support when supplied. Catalog lookup
+does not submit a completion. Live streaming and structured tool-call
+compatibility require separate executions.

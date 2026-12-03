@@ -12,6 +12,12 @@ use thiserror::Error;
 
 pub use transport::{Endpoint, InferenceClient};
 
+#[derive(Debug, Serialize)]
+pub struct ModelProbe {
+    pub model: String,
+    pub catalog_tools: Option<bool>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureClass {
     InvalidRequest,

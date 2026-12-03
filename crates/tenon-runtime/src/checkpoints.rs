@@ -1,0 +1,437 @@
+//! Explicit local checkpoint and restore of selected regular files in a registered workspace.
+//! The caller owns the home and workspace for the duration of a filesystem operation.
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, SystemTime},
+};
+use tenon_core::{Counter, PrincipalId, RunId, WorkspaceId};
+use tenon_effects::{Effect, Idempotency, Operation, SealedEffect};
+use tenon_protocol::{Event, RunState};
+use tenon_store::{MAX_ARTIFACT_BYTES, Store};
+use tenon_workspace::{Workspace, WorkspaceError};
+use thiserror::Error;
+use ulid::Ulid;
+
+const FILES: usize = 128;
+const TOTAL: usize = 64 << 20;
+const JSON: &str = "application/json";
+const PROFILE: &[u8] = b"tenon.workspace.conditional_file_restore.v1";
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("workspace or restore precondition changed; create a fresh preview")]
+    Conflict,
+    #[error("restore {0} stopped; inspect its journal for per-file receipts")]
+    Partial(String),
+    #[error("restore {0} has an unknown filesystem disposition; inspect before reconciliation")]
+    Unknown(String),
+    #[error(transparent)]
+    Store(#[from] tenon_store::Error),
+    #[error(transparent)]
+    File(#[from] WorkspaceError),
+    #[error(transparent)]
+    Seal(#[from] tenon_effects::SealError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+type Result<T> = std::result::Result<T, Error>;
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn time(value: SystemTime) -> String {
+    DateTime::<Utc>::from(value).to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+fn new_run() -> RunId {
+    format!("run_{}", Ulid::new())
+        .parse()
+        .expect("generated run id")
+}
+fn root(store: &Store, id: &WorkspaceId) -> Result<(Workspace, String)> {
+    let (row, directory) = store.open_workspace_root(id)?;
+    store.require_settled_workspace(&row.revision)?;
+    Ok((
+        Workspace::from_directory(
+            id.clone(),
+            row.revision.clone(),
+            directory,
+            MAX_ARTIFACT_BYTES as u32,
+        )?,
+        row.revision,
+    ))
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u8,
+    workspace: WorkspaceId,
+    revision: String,
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+pub struct Checkpoint {
+    pub run: RunId,
+    pub checkpoint: String,
+    pub files: usize,
+}
+
+struct Journal {
+    run: RunId,
+    seq: Counter,
+    generation: Counter,
+}
+impl Journal {
+    fn event(&mut self, kind: &str, data: Value) -> Result<Event> {
+        self.seq = self.seq.next().ok_or(Error::Conflict)?;
+        Ok(Event {
+            version: 1,
+            run_id: self.run.clone(),
+            seq: self.seq,
+            generation: self.generation,
+            kind: kind.into(),
+            at: time(SystemTime::now()),
+            effect_id: data
+                .get("effect_id")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?,
+            caused_by: None,
+            projection_delta_ref: None,
+            data: serde_json::from_value(data)?,
+        })
+    }
+    fn transition(&mut self, from: &str, to: &str, reason: &str) -> Result<Event> {
+        self.event(
+            "run.transition",
+            json!({"from":from,"to":to,"reason":reason}),
+        )
+    }
+    fn start(run: RunId, reason: &str, pins: Value) -> Result<(Self, Vec<Event>)> {
+        let mut journal = Self {
+            run,
+            seq: Counter::default(),
+            generation: Counter::default(),
+        };
+        let admitted = journal.event(
+            "run.transition",
+            json!({"from":null,"to":"queued","reason":reason,"pinned_revisions":pins}),
+        )?;
+        journal.generation = journal.generation.next().ok_or(Error::Conflict)?;
+        let claimed = journal.transition("queued", "running", reason)?;
+        Ok((journal, vec![admitted, claimed]))
+    }
+    fn effect(
+        &mut self,
+        seal: &SealedEffect,
+        from: Option<&str>,
+        to: &str,
+        receipt: Option<&str>,
+    ) -> Result<Event> {
+        let mut data = json!({"effect_id":seal.effect().effect_id,"seal":seal.digest(),"from":from,"to":to,"reason":"workspace_restore"});
+        if let Some(r) = receipt {
+            data["receipt_ref"] = json!(r);
+        }
+        self.event("effect.transition", data)
+    }
+}
+pub fn checkpoint(store: &mut Store, id: &WorkspaceId, paths: &[String]) -> Result<Checkpoint> {
+    let paths: BTreeSet<_> = paths.iter().collect();
+    if paths.is_empty() || paths.len() > FILES {
+        return Err(Error::Invalid("select between 1 and 128 regular files"));
+    }
+    let (ws, revision) = root(store, id)?;
+    let mut files = BTreeMap::new();
+    let mut total = 0;
+    for path in paths {
+        if path.len() > 4096 {
+            return Err(Error::Invalid("path too long"));
+        }
+        let bytes = ws
+            .checkpoint_file(path)?
+            .ok_or(Error::Invalid("selected file is missing"))?;
+        total += bytes.len();
+        if total > TOTAL {
+            return Err(Error::Invalid("checkpoint exceeds 64 MiB"));
+        }
+        files.insert(
+            path.clone(),
+            store
+                .put_artifact("application/octet-stream", &bytes)?
+                .digest,
+        );
+    }
+    let manifest = Manifest {
+        version: 1,
+        workspace: id.clone(),
+        revision: revision.clone(),
+        files,
+    };
+    let checkpoint = store
+        .put_artifact(JSON, &serde_jcs::to_vec(&manifest)?)?
+        .digest;
+    let run = new_run();
+    let (mut journal, mut events) = Journal::start(
+        run.clone(),
+        "workspace_snapshot",
+        json!({"workspace":revision}),
+    )?;
+    events.push(journal.event(
+        "workspace.checkpoint",
+        json!({"workspace_id":id,"revision":revision,"checkpoint":checkpoint}),
+    )?);
+    events.push(journal.transition("running", "succeeded", "workspace_snapshot")?);
+    store.append_run_batch(&events, Counter::default())?;
+    Ok(Checkpoint {
+        run,
+        checkpoint,
+        files: manifest.files.len(),
+    })
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub path: String,
+    pub observed: Option<String>,
+    pub target: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub run: RunId,
+    pub plan: String,
+    pub changes: Vec<Change>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    version: u8,
+    principal: PrincipalId,
+    workspace: WorkspaceId,
+    revision: String,
+    checkpoint: String,
+    expires: String,
+    changes: Vec<Change>,
+    seals: Vec<String>,
+}
+
+fn manifest(
+    store: &Store,
+    id: &WorkspaceId,
+    source: &RunId,
+    revision: &str,
+) -> Result<(Manifest, String)> {
+    let projection = store.run_projection(source)?;
+    let checkpoint = store
+        .last_run_checkpoint(source, projection.last_seq)?
+        .ok_or(Error::Invalid("source run has no checkpoint"))?;
+    let manifest: Manifest = serde_json::from_slice(&store.read_artifact(&checkpoint)?)?;
+    if manifest.version != 1
+        || manifest.workspace != *id
+        || manifest.revision != revision
+        || manifest.files.len() > FILES
+    {
+        return Err(Error::Conflict);
+    }
+    Ok((manifest, checkpoint))
+}
+
+fn changes(ws: &Workspace, manifest: &Manifest) -> Result<Vec<Change>> {
+    let mut changes = Vec::new();
+    let mut total = 0;
+    for (path, target) in &manifest.files {
+        let content = ws.checkpoint_file(path)?;
+        total += content.as_ref().map_or(0, Vec::len);
+        if total > TOTAL {
+            return Err(Error::Invalid("workspace comparison exceeds 64 MiB"));
+        }
+        let observed = content.as_deref().map(digest);
+        if observed.as_ref() != Some(target) {
+            changes.push(Change {
+                path: path.clone(),
+                observed,
+                target: target.clone(),
+            });
+        }
+    }
+    Ok(changes)
+}
+pub fn diff(store: &Store, id: &WorkspaceId, source: &RunId) -> Result<Vec<Change>> {
+    let (ws, revision) = root(store, id)?;
+    changes(&ws, &manifest(store, id, source, &revision)?.0)
+}
+pub fn preview(store: &mut Store, id: &WorkspaceId, source: &RunId) -> Result<Preview> {
+    let (ws, revision) = root(store, id)?;
+    let (manifest, checkpoint) = manifest(store, id, source, &revision)?;
+    let changes = changes(&ws, &manifest)?;
+    let run = new_run();
+    let principal = store.owner_id()?;
+    let expires = time(SystemTime::now() + Duration::from_secs(300));
+    let mut seals = Vec::new();
+    for change in &changes {
+        let effect = Effect {
+            version: 1,
+            principal: principal.clone(),
+            workspace_id: id.clone(),
+            workspace_revision: revision.clone(),
+            run_id: run.clone(),
+            generation: Counter::default().next().ok_or(Error::Conflict)?,
+            effect_id: format!("fx_{}", Ulid::new())
+                .parse()
+                .expect("generated effect id"),
+            operation: Operation::Write {
+                path: change.path.clone(),
+                content_ref: change.target.clone(),
+                expected_digest: change.observed.clone(),
+            },
+            adapter_id: "workspace".into(),
+            adapter_revision: digest(PROFILE),
+            policy_revision: digest(PROFILE),
+            capabilities: vec!["workspace_write".into()],
+            expires_at: expires.clone(),
+            idempotency: Idempotency::Opaque,
+        };
+        let seal = SealedEffect::prepare(&effect, 16384)?;
+        seals.push(store.put_artifact(JSON, seal.canonical())?.digest);
+    }
+    let plan = Plan {
+        version: 1,
+        principal,
+        workspace: id.clone(),
+        revision: revision.clone(),
+        checkpoint,
+        expires,
+        changes,
+        seals,
+    };
+    let plan_ref = store.put_artifact(JSON, &serde_jcs::to_vec(&plan)?)?.digest;
+    let (mut journal, mut events) = Journal::start(
+        run.clone(),
+        "restore_preview",
+        json!({"workspace":revision,"restore_plan":plan_ref}),
+    )?;
+    events.push(journal.transition("running", "awaiting_approval", "review_restore_plan")?);
+    store.append_run_batch(&events, Counter::default())?;
+    Ok(Preview {
+        run,
+        plan: plan_ref,
+        changes: plan.changes,
+    })
+}
+
+/// The operator explicitly authorizes the exact reviewed plan. Any previously consumed plan,
+/// stale observation or fenced generation is ineligible. The journal records each file separately.
+pub fn apply(store: &mut Store, id: &WorkspaceId, run: &RunId, plan_ref: &str) -> Result<Preview> {
+    let state = store.run_projection(run)?;
+    if state.state != Some(RunState::AwaitingApproval) || state.cancel_requested {
+        return Err(Error::Conflict);
+    }
+    let admission = store.events_after(run, Counter::default(), 1)?;
+    if admission
+        .first()
+        .and_then(|e| e.data.get("pinned_revisions"))
+        .and_then(|p| p["restore_plan"].as_str())
+        != Some(plan_ref)
+    {
+        return Err(Error::Conflict);
+    }
+    let plan: Plan = serde_json::from_slice(&store.read_artifact(plan_ref)?)?;
+    let (mut ws, revision) = root(store, id)?;
+    if plan.version != 1
+        || plan.workspace != *id
+        || plan.revision != revision
+        || plan.principal != store.owner_id()?
+        || plan.expires <= time(SystemTime::now())
+        || plan.seals.len() != plan.changes.len()
+    {
+        return Err(Error::Conflict);
+    }
+    let mut sealed = Vec::new();
+    for (change, seal_ref) in plan.changes.iter().zip(&plan.seals) {
+        let current = ws.checkpoint_file(&change.path)?.as_deref().map(digest);
+        if current != change.observed {
+            return Err(Error::Conflict);
+        }
+        let seal = SealedEffect::verify_json(&store.read_artifact(seal_ref)?, seal_ref, 16384)?;
+        let e = seal.effect();
+        if e.run_id != *run
+            || e.generation != state.generation
+            || e.workspace_id != *id
+            || e.workspace_revision != revision
+            || e.principal != plan.principal
+            || e.expires_at != plan.expires
+            || !matches!(&e.operation,Operation::Write{path,content_ref,expected_digest} if path==&change.path && content_ref==&change.target && expected_digest==&change.observed)
+        {
+            return Err(Error::Conflict);
+        }
+        sealed.push(seal);
+    }
+    let mut journal = Journal {
+        run: run.clone(),
+        generation: state.generation,
+        seq: state.last_seq,
+    };
+    let approved = journal.transition("awaiting_approval", "running", "explicit_restore_grant")?;
+    store.append(&approved, state.generation)?;
+    for (seal, change) in sealed.iter().zip(&plan.changes) {
+        let e = seal.effect();
+        let bytes = store.read_artifact(&change.target)?;
+        if time(SystemTime::now()) >= plan.expires {
+            let event = journal.transition("running", "failed", "restore_grant_expired")?;
+            store.append(&event, state.generation)?;
+            return Err(Error::Partial(run.as_str().into()));
+        }
+        let claim=[
+            journal.effect(seal,None,"prepared",None)?,
+            journal.effect(seal,Some("prepared"),"awaiting_approval",None)?,
+            journal.event("approval.decision",json!({"approval_id":format!("ap_{}",Ulid::new()),"effect_id":e.effect_id,"decision":"grant","seal":seal.digest(),"principal":plan.principal,"expires_at":plan.expires}))?,
+            journal.effect(seal,Some("awaiting_approval"),"authorized",None)?,
+            journal.effect(seal,Some("authorized"),"intent_recorded",None)?,
+            journal.effect(seal,Some("intent_recorded"),"dispatching",None)?,
+        ];
+        store.append_run_batch(&claim, state.generation)?;
+        let outcome = ws.execute(seal, Some(&bytes));
+        let disposition = match &outcome {
+            Ok(_) => "succeeded",
+            Err(WorkspaceError::PublicationUnknown(_)) => "unknown",
+            Err(_) => "failed",
+        };
+        let receipt=store.put_artifact(JSON,&serde_json::to_vec(&json!({"seal":seal.digest(),"disposition":disposition,"path":change.path,"generation":state.generation,"content_ref":change.target,"observed_at":time(SystemTime::now())}))?)?;
+        let mut events = vec![journal.effect(
+            seal,
+            Some("dispatching"),
+            disposition,
+            Some(&receipt.digest),
+        )?];
+        if outcome.is_err() {
+            events.push(journal.transition(
+                "running",
+                if disposition == "unknown" {
+                    "blocked_unknown"
+                } else {
+                    "failed"
+                },
+                "restore_incomplete",
+            )?);
+        }
+        store.append_run_batch(&events, state.generation)?;
+        if outcome.is_err() {
+            return Err(if disposition == "unknown" {
+                Error::Unknown(run.as_str().into())
+            } else {
+                Error::Partial(run.as_str().into())
+            });
+        }
+    }
+    let done = journal.transition("running", "succeeded", "restore_complete")?;
+    store.append(&done, state.generation)?;
+    Ok(Preview {
+        run: run.clone(),
+        plan: plan_ref.into(),
+        changes: plan.changes,
+    })
+}

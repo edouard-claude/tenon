@@ -55,8 +55,7 @@ jobs:
           curl --fail --location --retry 3 "$url" -o "$RUNNER_TEMP/$archive.zip"
           echo "$digest  $RUNNER_TEMP/$archive.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/$archive.zip" -d "$RUNNER_TEMP"
-          if [ -x /opt/google/chrome/chrome-sandbox ]; then export CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox; fi
-          python3 scripts/test-packed-web.py target/dist/tenon --chrome "$RUNNER_TEMP/$archive/chrome-headless-shell"
+          bash scripts/test-browser-ci.sh "$RUNNER_TEMP/$archive/chrome-headless-shell" target/dist/tenon
   schemas:
     runs-on: ubuntu-24.04
     steps:

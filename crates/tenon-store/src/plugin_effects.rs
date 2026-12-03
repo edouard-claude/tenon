@@ -9,6 +9,16 @@ use tenon_protocol::{Event, RunState};
 
 pub enum Step<'a> {
     Prepare,
+    PrepareNode {
+        node: &'a str,
+        ordinal: u8,
+        workflow_revision: &'a str,
+    },
+    ClaimNode {
+        node: &'a str,
+        ordinal: u8,
+    },
+    CloseNode,
     Grant,
     Deny,
     Revoke,
@@ -139,7 +149,7 @@ impl Store {
     }
     fn check_plugin_root(&self, seal: &SealedEffect, step: &Step<'_>) -> Result<(), Error> {
         let e = seal.effect();
-        let positive = matches!(step, Step::Prepare | Step::Grant | Step::Claim);
+        let positive = checks_authority(step);
         if positive && self.open_workspace_root(&e.workspace_id)?.0.revision != e.workspace_revision
         {
             return Err(Error::Stale);
@@ -221,6 +231,16 @@ pub struct ApproveRequest {
     pub seal: String,
     pub decision: ApprovalChoice,
 }
+fn checks_authority(step: &Step<'_>) -> bool {
+    matches!(
+        step,
+        Step::Prepare
+            | Step::PrepareNode { .. }
+            | Step::Grant
+            | Step::Claim
+            | Step::ClaimNode { .. }
+    )
+}
 fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Result<(), Error> {
     let e = seal.effect();
     let Operation::Plugin {
@@ -235,12 +255,16 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
     let state = journal::projection(tx, e.run_id.as_str())?;
     let at = now(tx)?;
     let ctx = WriterContext { tx, seal, at };
+    let mut standalone = true;
     if matches!(step, Step::Prepare) {
         if state.state.is_some() || Counter::default().next() != Some(e.generation) {
             return Err(Error::Stale);
         }
     } else {
-        if state.generation != e.generation || !state.attempt_active || state.cancel_requested {
+        if state.generation != e.generation
+            || !state.attempt_active
+            || (state.cancel_requested && !matches!(step, Step::CloseNode))
+        {
             return Err(Error::Stale);
         }
         let bound: bool = tx.query_row(
@@ -249,11 +273,43 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
             params![e.run_id.as_str(), seal.digest()],
             |r| r.get(0),
         )?;
-        if !bound {
+        standalone = bound;
+        if !standalone {
+            match step {
+                Step::PrepareNode {
+                    node,
+                    ordinal,
+                    workflow_revision,
+                } => {
+                    let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM views n JOIN views a ON a.run_id=n.run_id
+                            WHERE n.run_id=?1 AND n.collection='node' AND n.key=?2 AND json_extract(n.value,'$.to')='running'
+                            AND json_extract(n.value,'$.workflow_revision')=?3 AND a.collection='run' AND a.key='admission'
+                            AND json_extract(a.value,'$.pinned_revisions.workflow')=?3 AND json_extract(a.value,'$.pinned_revisions.workspace')=?4 AND json_extract(n.value,'$.ordinal')=?5)",
+                            params![e.run_id.as_str(),node,workflow_revision,e.workspace_revision,ordinal.to_string()],|r|r.get(0))?;
+                    if !active || state.state != Some(RunState::Running) {
+                        return Err(Error::Stale);
+                    }
+                }
+                _ => {
+                    let key:Option<String>=tx.query_row("SELECT key || ':' || json_extract(value,'$.ordinal') FROM views WHERE run_id=?1 AND collection='node'
+                            AND json_extract(value,'$.to')='waiting_gate' AND json_extract(value,'$.reason')='tool_approval_required'
+                            AND json_extract(value,'$.output_ref')=?2",params![e.run_id.as_str(),seal.digest()],|r|r.get(0)).optional()?;
+                    let key = key.ok_or(Error::Stale)?;
+                    if matches!(step, Step::Claim)
+                        || matches!(step,Step::ClaimNode{node,ordinal} if key!=format!("{node}:{ordinal}"))
+                    {
+                        return Err(Error::Stale);
+                    }
+                }
+            }
+        } else if matches!(
+            step,
+            Step::PrepareNode { .. } | Step::ClaimNode { .. } | Step::CloseNode
+        ) {
             return Err(Error::Stale);
         }
     }
-    if matches!(step, Step::Prepare | Step::Grant | Step::Claim) {
+    if checks_authority(&step) {
         let current: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
                  JOIN plugin_versions v ON p.id=v.id AND p.active=v.revision
@@ -298,6 +354,28 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
             )?;
             ctx.run("running", "awaiting_approval", "explicit_grant_required")?;
         }
+        Step::PrepareNode {
+            node,
+            ordinal,
+            workflow_revision,
+        } => {
+            ctx.effect(None, "prepared", "workflow_tool_sealed", None)?;
+            ctx.effect(
+                Some("prepared"),
+                "awaiting_approval",
+                "explicit_grant_required",
+                None,
+            )?;
+            ctx.append("node.transition",json!({"from":"running","to":"waiting_gate","reason":"tool_approval_required","node_id":node,
+                    "ordinal":ordinal.to_string(),"workflow_revision":workflow_revision,"output_ref":seal.digest()}),false)?;
+        }
+        Step::CloseNode => {
+            let source:String=tx.query_row("SELECT json_extract(value,'$.to') FROM views WHERE run_id=?1 AND collection='effect' AND key=?2 AND json_extract(value,'$.seal')=?3",params![e.run_id.as_str(),e.effect_id.as_str(),seal.digest()],|r|r.get(0))?;
+            if !matches!(source.as_str(), "authorized" | "awaiting_approval") {
+                return Err(Error::Stale);
+            }
+            ctx.effect(Some(&source), "unsent", "authority_closed", None)?;
+        }
         Step::Grant => {
             ctx.decide("grant")?;
             ctx.effect(
@@ -306,7 +384,9 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
                 "local_owner_grant",
                 None,
             )?;
-            ctx.run("awaiting_approval", "running", "local_owner_grant")?;
+            if standalone {
+                ctx.run("awaiting_approval", "running", "local_owner_grant")?;
+            }
         }
         Step::Deny => {
             ctx.decide("deny")?;
@@ -316,14 +396,18 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
                 "local_owner_deny",
                 None,
             )?;
-            ctx.run("awaiting_approval", "failed", "local_owner_deny")?;
+            if standalone {
+                ctx.run("awaiting_approval", "failed", "local_owner_deny")?;
+            }
         }
         Step::Revoke => {
             ctx.decide("deny")?;
             ctx.effect(Some("authorized"), "unsent", "local_owner_revocation", None)?;
-            ctx.run("running", "failed", "local_owner_revocation")?;
+            if standalone {
+                ctx.run("running", "failed", "local_owner_revocation")?;
+            }
         }
-        Step::Claim => {
+        Step::Claim | Step::ClaimNode { .. } => {
             if state.state != Some(RunState::Running) {
                 return Err(Error::Stale);
             }
@@ -365,7 +449,9 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
                 "local_tool_receipt",
                 Some(receipt),
             )?;
-            ctx.run("running", outcome, "local_tool_receipt")?;
+            if standalone {
+                ctx.run("running", outcome, "local_tool_receipt")?;
+            }
         }
     }
     Ok(())
