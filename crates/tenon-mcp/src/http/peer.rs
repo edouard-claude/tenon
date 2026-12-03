@@ -23,7 +23,7 @@ pub struct HttpConnection {
 pub struct HttpPeer {
     name: String,
     endpoint: Url,
-    bearer: HeaderValue,
+    bearer: Option<HeaderValue>,
     client: Client,
     session: Option<HeaderValue>,
     initialized: bool,
@@ -45,7 +45,7 @@ impl HttpPeer {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             || config.endpoint.query().is_some()
             || config.endpoint.fragment().is_some()
-            || config.bearer.is_empty()
+            || config.bearer.len() > 512
             || !config.bearer.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err(Error::InvalidConfig);
@@ -62,9 +62,14 @@ impl HttpPeer {
                 tenon_network::ConnectError::Denied => Error::InvalidConfig,
                 tenon_network::ConnectError::Unavailable => Error::Closed,
             })?;
-        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", config.bearer))
-            .map_err(|_| Error::InvalidConfig)?;
-        bearer.set_sensitive(true);
+        let bearer = if config.bearer.is_empty() {
+            None
+        } else {
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", config.bearer))
+                .map_err(|_| Error::InvalidConfig)?;
+            value.set_sensitive(true);
+            Some(value)
+        };
         let mut peer = Self {
             name: config.name,
             endpoint: config.endpoint,
@@ -86,8 +91,10 @@ impl HttpPeer {
         let mut req = self
             .client
             .request(method, self.endpoint.clone())
-            .header(header::AUTHORIZATION, self.bearer.clone())
             .header(header::ACCEPT, ACCEPT);
+        if let Some(bearer) = &self.bearer {
+            req = req.header(header::AUTHORIZATION, bearer.clone());
+        }
         if self.initialized {
             req = req.header(PROTOCOL, VERSION);
         }

@@ -121,6 +121,12 @@ impl Credential {
             origin: origin.to_owned(),
         }
     }
+    pub(crate) fn from_digest(digest: [u8; 32], origin: &str) -> Self {
+        Self {
+            digest,
+            origin: origin.to_owned(),
+        }
+    }
     pub(crate) fn authority(
         &self,
         home: &Path,

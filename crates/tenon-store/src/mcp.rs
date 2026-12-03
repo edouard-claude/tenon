@@ -1,0 +1,182 @@
+//! Explicit operator connection definitions and atomically published discovery snapshots.
+use crate::{Error, Store, artifact};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Definition {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    StreamableHttp {
+        url: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        secret_ref: Option<String>,
+    },
+}
+#[derive(Serialize)]
+pub struct ConnectionInfo {
+    pub name: String,
+    pub revision: String,
+    pub epoch: String,
+    pub enabled: bool,
+    pub catalog_ref: Option<String>,
+}
+pub struct Registered {
+    pub info: ConnectionInfo,
+    pub definition: Definition,
+}
+fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+impl Definition {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Stdio { command, args } => {
+                std::path::Path::new(command).is_absolute()
+                    && command.len() <= 512
+                    && !command.contains('\0')
+                    && args.len() <= 256
+                    && args
+                        .iter()
+                        .all(|s| !s.is_empty() && s.len() <= 512 && !s.contains('\0'))
+            }
+            Self::StreamableHttp { url, secret_ref } => {
+                url.len() <= 4096
+                    && url::Url::parse(url).is_ok_and(|u| {
+                        let local = match u.host() {
+                            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                            Some(url::Host::Domain(s)) => s.eq_ignore_ascii_case("localhost"),
+                            None => false,
+                        };
+                        u.has_host()
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                            && u.query().is_none()
+                            && u.fragment().is_none()
+                            && (u.scheme() == "https" || u.scheme() == "http" && local)
+                    })
+                    && secret_ref.as_deref().is_none_or(name_ok)
+            }
+        }
+    }
+}
+fn info(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionInfo> {
+    Ok(ConnectionInfo {
+        name: row.get(0)?,
+        revision: row.get(1)?,
+        epoch: row.get(2)?,
+        enabled: row.get(3)?,
+        catalog_ref: row.get(4)?,
+    })
+}
+impl Store {
+    pub fn mcp_register(
+        &mut self,
+        name: &str,
+        def: &Definition,
+        expected: Option<&str>,
+    ) -> Result<ConnectionInfo, Error> {
+        if !name_ok(name) || !def.valid() {
+            return Err(Error::Invalid);
+        }
+        let bytes = serde_jcs::to_vec(def)?;
+        let revision = format!("{:x}", Sha256::digest(&bytes));
+        let canonical = std::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT epoch FROM mcp_connections WHERE name=?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.as_deref() != expected {
+            return Err(Error::Stale);
+        }
+        let epoch = ulid::Ulid::new().to_string();
+        tx.execute("INSERT INTO mcp_connections VALUES(?1,?2,?3,?4,1,NULL) ON CONFLICT(name) DO UPDATE SET definition=excluded.definition,revision=excluded.revision,epoch=excluded.epoch,enabled=1,catalog_ref=NULL",params![name,canonical,revision,epoch])?;
+        tx.commit()?;
+        Ok(ConnectionInfo {
+            name: name.into(),
+            revision,
+            epoch,
+            enabled: true,
+            catalog_ref: None,
+        })
+    }
+    pub fn mcp_connection(&self, name: &str) -> Result<Registered, Error> {
+        let (meta,def):(ConnectionInfo,String)=self.connection.query_row("SELECT name,revision,epoch,enabled,catalog_ref,definition FROM mcp_connections WHERE name=?1",[name],|r|Ok((info(r)?,r.get(5)?))).optional()?.ok_or(Error::Invalid)?;
+        Ok(Registered {
+            info: meta,
+            definition: serde_json::from_str(&def)?,
+        })
+    }
+    pub fn mcp_list(&self, after: Option<&str>, limit: u8) -> Result<Vec<ConnectionInfo>, Error> {
+        if limit == 0 || limit > 100 {
+            return Err(Error::Invalid);
+        }
+        Ok(self.connection.prepare("SELECT name,revision,epoch,enabled,catalog_ref FROM mcp_connections WHERE name>?1 ORDER BY name LIMIT ?2")?
+            .query_map(params![after.unwrap_or(""),limit],info)?.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn mcp_revoke(&mut self, name: &str, expected: &str) -> Result<ConnectionInfo, Error> {
+        if self.connection.execute(
+            "UPDATE mcp_connections SET enabled=0,catalog_ref=NULL WHERE name=?1 AND epoch=?2",
+            params![name, expected],
+        )? != 1
+        {
+            return Err(Error::Stale);
+        }
+        Ok(self.mcp_connection(name)?.info)
+    }
+    pub fn mcp_publish(
+        &mut self,
+        registered: &ConnectionInfo,
+        tools: &Value,
+    ) -> Result<ConnectionInfo, Error> {
+        let canonical = serde_jcs::to_vec(
+            &serde_json::json!({"connection":registered.name,"connection_revision":registered.revision,"epoch":registered.epoch,"tools":tools}),
+        )?;
+        if canonical.len() > 8 * 1024 * 1024 || tools.as_array().is_none_or(|v| v.len() > 512) {
+            return Err(Error::Invalid);
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM mcp_connections WHERE name=?1 AND revision=?2 AND epoch=?3 AND enabled=1)",params![registered.name,registered.revision,registered.epoch],|r|r.get(0))?;
+        if !active {
+            return Err(Error::Stale);
+        }
+        let blob = artifact::put(&tx, &self.blobs, "application/json", &canonical)?;
+        tx.execute(
+            "UPDATE mcp_connections SET catalog_ref=?1 WHERE name=?2",
+            params![blob.digest, registered.name],
+        )?;
+        tx.commit()?;
+        Ok(self.mcp_connection(&registered.name)?.info)
+    }
+    pub fn mcp_catalog(&self, name: &str) -> Result<Value, Error> {
+        let info = self.mcp_connection(name)?.info;
+        if !info.enabled {
+            return Err(Error::Stale);
+        }
+        let bytes = self.read_artifact(&info.catalog_ref.ok_or(Error::Invalid)?)?;
+        let catalog: Value = serde_json::from_slice(&bytes)?;
+        if catalog["epoch"] != info.epoch || catalog["connection_revision"] != info.revision {
+            return Err(Error::Stale);
+        }
+        Ok(catalog)
+    }
+}

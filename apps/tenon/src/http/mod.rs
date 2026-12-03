@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod browser_auth;
+mod mcp;
 mod operator;
 mod runs;
 mod tls;
@@ -239,6 +240,7 @@ pub(super) fn serve(
     home: &Path,
     bind: Option<SocketAddr>,
     revision: Option<ConfigRevision>,
+    mcp_tools: Vec<crate::runs::Enabled>,
 ) -> Result<(), (u8, String)> {
     let revision = revision.map(Arc::new);
     let config = revision.as_ref().map(|r| r.config());
@@ -341,7 +343,9 @@ pub(super) fn serve(
                 api.0.live.clone(),
             )
         });
+        let mcp = mcp::routes(&api, &origin, mcp_tools)?;
         let app = Router::new()
+            .nest("/v1", mcp)
             .merge(web::routes())
             .merge(runs::router())
             .merge(operator::router())

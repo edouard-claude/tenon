@@ -54,11 +54,20 @@ pub struct HttpConfig {
     pub limits: Limits,
 }
 
+/// Supplied by the host authentication middleware on every request. Never deserialize this
+/// extension from a transport field. Sessions bind to both the principal and credential.
+#[derive(Clone)]
+pub struct HostIdentity {
+    pub principal: PrincipalId,
+    pub credential: [u8; 32],
+    pub can_write: bool,
+}
 struct Active {
     id: Value,
     stop: oneshot::Sender<()>,
 }
 struct Session<S> {
+    credential: [u8; 32],
     owner: PrincipalId,
     expires: Instant,
     engine: Arc<AsyncMutex<(Phase, Server<S>)>>,
@@ -69,7 +78,7 @@ struct Session<S> {
 struct Endpoint<S, F> {
     origin: String,
     host: String,
-    credentials: HttpCredentials,
+    credentials: Option<HttpCredentials>,
     factory: F,
     limits: Limits,
     ttl: Duration,
@@ -89,6 +98,28 @@ pub fn http_router<S, F>(
 where
     S: RunService + Send + 'static,
     F: Fn(&PrincipalId) -> Result<Server<S>, Error> + Send + Sync + 'static,
+{
+    endpoint(config, Some(credentials), move |id: &HostIdentity| {
+        factory(&id.principal)
+    })
+}
+
+/// Mount beneath the host's bearer/origin guard. A missing verified extension denies the request.
+pub fn hosted_router<S, F>(config: HttpConfig, factory: F) -> Result<Router, Error>
+where
+    S: RunService + Send + 'static,
+    F: Fn(&HostIdentity) -> Result<Server<S>, Error> + Send + Sync + 'static,
+{
+    endpoint(config, None, factory)
+}
+fn endpoint<S, F>(
+    config: HttpConfig,
+    credentials: Option<HttpCredentials>,
+    factory: F,
+) -> Result<Router, Error>
+where
+    S: RunService + Send + 'static,
+    F: Fn(&HostIdentity) -> Result<Server<S>, Error> + Send + Sync + 'static,
 {
     let origin = Url::parse(&config.public_origin).map_err(|_| Error::InvalidConfig)?;
     if !origin.username().is_empty()
@@ -160,7 +191,7 @@ fn accepts(headers: &HeaderMap, media: &str) -> bool {
 async fn route<S, F>(State(state): State<Arc<Endpoint<S, F>>>, request: Request) -> Response
 where
     S: RunService + Send + 'static,
-    F: Fn(&PrincipalId) -> Result<Server<S>, Error> + Send + Sync + 'static,
+    F: Fn(&HostIdentity) -> Result<Server<S>, Error> + Send + Sync + 'static,
 {
     let mut result = match handle(state, request).await {
         Ok(reply) => reply,
@@ -202,7 +233,7 @@ async fn handle<S, F>(
 ) -> Result<Response, StatusCode>
 where
     S: RunService + Send + 'static,
-    F: Fn(&PrincipalId) -> Result<Server<S>, Error> + Send + Sync + 'static,
+    F: Fn(&HostIdentity) -> Result<Server<S>, Error> + Send + Sync + 'static,
 {
     let headers = request.headers();
     if !single(headers, "host")?.is_some_and(|host| host.eq_ignore_ascii_case(&state.host))
@@ -216,10 +247,22 @@ where
         .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let key = Sha256::digest(auth.1.as_bytes()).into();
-    let owner = state
-        .credentials
-        .principal(&key)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let identity = match &state.credentials {
+        Some(credentials) => HostIdentity {
+            principal: credentials
+                .principal(&key)
+                .ok_or(StatusCode::UNAUTHORIZED)?,
+            credential: key,
+            can_write: true,
+        },
+        None => request
+            .extensions()
+            .get::<HostIdentity>()
+            .filter(|id| id.credential == key)
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)?,
+    };
+    let owner = identity.principal.clone();
     let session_id = single(headers, SESSION)?.map(str::to_owned);
     let version = single(headers, PROTOCOL)?;
     if version.is_some_and(|v| v != VERSION) || (session_id.is_some() && version != Some(VERSION)) {
@@ -234,7 +277,7 @@ where
         Some(
             sessions
                 .get(id)
-                .filter(|s| s.owner == owner)
+                .filter(|s| s.owner == owner && s.credential == key)
                 .cloned()
                 .ok_or(StatusCode::NOT_FOUND)?,
         )
@@ -289,14 +332,18 @@ where
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if state.credentials.principal(&key).as_ref() != Some(&owner) {
+    if state
+        .credentials
+        .as_ref()
+        .is_some_and(|creds| creds.principal(&key).as_ref() != Some(&owner))
+    {
         return Err(StatusCode::UNAUTHORIZED);
     }
     if method == "initialize" {
         if session.is_some() || msg.get("id").is_none() {
             return Err(StatusCode::BAD_REQUEST);
         }
-        let mut server = (state.factory)(&owner).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut server = (state.factory)(&identity).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let mut phase = Phase::Initial;
         let init_id: [u8; 32] = Sha256::digest(msg["id"].to_string().as_bytes()).into();
         let reply = server.handle(&mut phase, msg).await;
@@ -317,6 +364,7 @@ where
                 id.clone(),
                 Arc::new(Session {
                     owner,
+                    credential: key,
                     expires: Instant::now() + state.ttl,
                     engine: Arc::new(AsyncMutex::new((phase, server))),
                     used: Mutex::new(BTreeSet::from([init_id])),
@@ -418,7 +466,11 @@ where
     let reply = task
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
-    if state.credentials.principal(&key).as_ref() != Some(&owner) {
+    if state
+        .credentials
+        .as_ref()
+        .is_some_and(|creds| creds.principal(&key).as_ref() != Some(&owner))
+    {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let still_open = state

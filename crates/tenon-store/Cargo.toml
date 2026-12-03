@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+url = "2"
 tenon-effects = { path = "../tenon-effects" }
 rustix = { version = "1", features = ["fs"] }
 sha2 = "0.10"

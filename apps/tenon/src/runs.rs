@@ -27,6 +27,11 @@ pub(super) struct ControlArgs {
 }
 #[derive(Subcommand)]
 pub(super) enum McpCommand {
+    /// Register and discover explicitly configured upstream peers.
+    Connections {
+        #[command(subcommand)]
+        command: crate::mcp_connections::Commands,
+    },
     /// Serve one local-owner connection until stdin closes.
     Serve {
         #[arg(long, value_enum, default_value = "status", value_delimiter = ',')]
@@ -105,13 +110,23 @@ pub(super) fn control(
     .map_err(error)?;
     super::print_json(&view)
 }
-pub(super) fn mcp(store: &mut Store, cfg: Option<&ConfigRevision>, cmd: McpCommand) -> CliResult {
-    let McpCommand::Serve {
-        tools,
-        workspace,
-        transport: _,
-    } = cmd;
-    let mut auth = Authority::local(store).map_err(error)?;
+pub(super) fn mcp(
+    home: &std::path::Path,
+    cfg: Option<&ConfigRevision>,
+    cmd: McpCommand,
+) -> CliResult {
+    let (tools, workspace) = match cmd {
+        McpCommand::Serve {
+            tools,
+            workspace,
+            transport: _,
+        } => (tools, workspace),
+        McpCommand::Connections { command } => {
+            return crate::mcp_connections::execute(home, command);
+        }
+    };
+    let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+    let mut auth = Authority::local(&store).map_err(error)?;
     auth.workspace = workspace;
     if tools.iter().any(|t| matches!(t, Enabled::Start)) && cfg.is_none() {
         return Err((2, "MCP start requires an agent configuration".into()));
@@ -122,7 +137,7 @@ pub(super) fn mcp(store: &mut Store, cfg: Option<&ConfigRevision>, cmd: McpComma
         Enabled::Cancel => Tool::Cancel,
     });
     let mut server = Server::new(
-        RunService::new(store, &auth, cfg),
+        RunService::new(&mut store, &auth, cfg),
         enabled,
         3,
         Limits::default(),

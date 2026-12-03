@@ -123,8 +123,8 @@ pub fn request_key() -> String {
     format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new())
 }
 
-impl tenon_mcp::RunService for RunService<'_> {
-    async fn execute(&mut self, command: RunCommand) -> Result<Map<String, Value>, ServiceError> {
+impl RunService<'_> {
+    pub fn mcp_command(&mut self, command: RunCommand) -> Result<Map<String, Value>, ServiceError> {
         let result = match command {
             RunCommand::Start {
                 session_id,
@@ -158,5 +158,11 @@ impl tenon_mcp::RunService for RunService<'_> {
         serde_json::to_value(result)
             .and_then(serde_json::from_value)
             .map_err(|_| ServiceError::Unavailable)
+    }
+}
+
+impl tenon_mcp::RunService for RunService<'_> {
+    async fn execute(&mut self, command: RunCommand) -> Result<Map<String, Value>, ServiceError> {
+        self.mcp_command(command)
     }
 }

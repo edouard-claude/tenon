@@ -217,6 +217,9 @@ impl Api {
             if !api || !scheme.eq_ignore_ascii_case("Bearer") || token.len() > 512 {
                 return Err(unauthenticated());
             }
+            let mcp = path == "/v1/mcp";
+            let binding: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+            let mut mcp_writer = true;
             if !self.valid_token(token) {
                 let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
                 let cred = crate::auth::tokens::Credential::new(
@@ -231,7 +234,8 @@ impl Api {
                     .map_err(|_| unavailable())?
                     .map_err(|_| unavailable())?
                     .ok_or_else(unauthenticated)?;
-                if !super::runs::scope_allows(request.method(), path, authority.role) {
+                mcp_writer = authority.role == tenon_runtime::runs::Role::Operator;
+                if !mcp && !super::runs::scope_allows(request.method(), path, authority.role) {
                     return Err(ApiError(
                         axum::http::StatusCode::FORBIDDEN,
                         "denied",
@@ -240,7 +244,19 @@ impl Api {
                 }
                 request.extensions_mut().insert(cred);
             }
+            if mcp {
+                request
+                    .extensions_mut()
+                    .insert(tenon_mcp::http::HostIdentity {
+                        principal: self.0.principal.clone(),
+                        credential: binding,
+                        can_write: mcp_writer,
+                    });
+            }
             return Ok(None);
+        }
+        if path == "/v1/mcp" {
+            return Err(unauthenticated());
         }
         if mutation && single(headers, &header::ORIGIN)?.is_none() {
             return Err(denied());

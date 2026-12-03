@@ -11,6 +11,7 @@ mod schedules;
 mod workflows;
 use workflows::WorkflowCommand;
 
+mod mcp_connections;
 mod runs;
 mod tui;
 #[derive(Parser)]
@@ -122,6 +123,9 @@ enum Command {
     },
     /// Serve the local workflow HTTP API using TENON_API_TOKEN.
     Serve {
+        /// MCP tools to advertise on /v1/mcp. Scoped viewer credentials can only inspect.
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "status")]
+        mcp_tools: Vec<runs::Enabled>,
         /// Override the configured loopback address. Defaults to 127.0.0.1:7337.
         #[arg(long)]
         bind: Option<std::net::SocketAddr>,
@@ -322,7 +326,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         Command::Run(args) => runs::start(&mut open()?, revision.as_ref(), args)?,
         Command::Cancel(args) => runs::control(&mut open()?, revision.as_ref(), args, false)?,
         Command::Resume(args) => runs::control(&mut open()?, revision.as_ref(), args, true)?,
-        Command::Mcp { command } => runs::mcp(&mut open()?, revision.as_ref(), command)?,
+        Command::Mcp { command } => runs::mcp(&home, revision.as_ref(), command)?,
 
         Command::Workspace { command } => {
             let mut store = open()?;
@@ -498,7 +502,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
-        Command::Serve { bind } => http::serve(&home, bind, revision)?,
+        Command::Serve { bind, mcp_tools } => http::serve(&home, bind, revision, mcp_tools)?,
         Command::Token { command } => auth::tokens::execute(&home, command)?,
         Command::LoginCode { origin } => {
             println!("{}", auth::issue(&home, &origin)?);
