@@ -1,12 +1,42 @@
 # Tenon
 
-Tenon runs local chat and coding workflows with a durable SQLite journal. The CLI, terminal UI, web interface and Rust SDK share run IDs, approvals and recovery state. The native executable embeds the web interface. Model inference uses an explicitly configured MLX or OpenRouter service.
+**A local-first Rust runtime for coding agents and durable workflows.**
 
-## Start locally
+Start a run in the terminal, review a proposed change in the browser, and inspect the result from Rust. All three clients follow the same run ID. Tenon records inputs, approvals and outcomes in a SQLite journal on the machine you control.
 
-Use the executable for macOS arm64 or Linux x86_64. Download the platform archive and verification files from the [release page](https://github.com/edouard-claude/tenon/releases), verify the package, and put its `tenon/tenon` executable on your path. The [distribution guide](docs/release.md) covers signature verification, system requirements and building from source.
+[![Check](https://github.com/edouard-claude/tenon/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/edouard-claude/tenon/actions/workflows/check.yml) · [Quickstart](#quickstart) · [Example workflow](#a-review-in-three-steps) · [Design credits](#design-credits) · [MIT license](LICENSE)
 
-Initialize a private home and start the web server:
+## Why Tenon?
+
+A coding agent proposes a file edit. You approve it. The machine restarts before you see the result. Did the edit happen, and is it safe to try again?
+
+Tenon records the proposed operation before dispatch and binds approval to its exact contents. After a restart, it can show the recorded receipt or flag an uncertain outcome for reconciliation. Replaying the journal reconstructs the history without repeating the edit.
+
+The same principle applies to a workflow's result. A review can finish, fail a required criterion, and return for a bounded correction. The workflow author decides what counts as accepted.
+
+## A review in three steps
+
+The included review workflow reads the proposal, pauses for a human decision, then passes the reviewer's actual output to the summarizer. You can inspect the execution order without a model or credentials.
+
+```console
+$ tenon workflow validate specification/examples/workflow.json
+["review","approval","summary"]
+```
+
+The definition is ordinary JSON. Edit it in the browser or keep it in Git. Tenon stores graph layout separately, so moving a node leaves the executable definition's digest intact. [Workflow definition](specification/examples/workflow.json) · [Run it against a registered workspace](docs/workflow-api.md)
+
+## Quickstart
+
+From a checkout with Rustup installed, build the native executable and its embedded web interface. The repository pins the Rust toolchain and WebAssembly target. The distribution guide covers macOS arm64 and Linux x86_64, package contents and signature verification. [Distribution guide](docs/release.md) · [Releases](https://github.com/edouard-claude/tenon/releases)
+
+```sh
+cargo install --locked --version 0.2.130 wasm-bindgen-cli
+cargo fetch --locked
+cargo xtask dist
+export PATH="$PWD/target/dist:$PATH"
+```
+
+Initialize the runtime and start the server. You can use the interface and import the example workflow before configuring inference.
 
 ```sh
 TENON_DATA="$HOME/.local/share/tenon"
@@ -15,17 +45,33 @@ tenon --home "$TENON_DATA" doctor
 tenon --home "$TENON_DATA" serve
 ```
 
-In a second terminal run `tenon --home "$HOME/.local/share/tenon" login-code`. Open `http://127.0.0.1:7337` and enter the one-time code. Configure your model in Settings. The default agent uses a separate MLX server on loopback. The [profile guide](docs/inference-profiles.md) documents the tested MLX model and the OpenRouter credential.
+In a second terminal, run `./target/dist/tenon --home "$HOME/.local/share/tenon" login-code` from the checkout. Open `http://127.0.0.1:7337`, enter the one-time code and select a model under Settings. On Apple Silicon, MLX LM serves a local model. OpenRouter uses an explicitly configured endpoint, model and credential. [Tested inference profiles](docs/inference-profiles.md)
 
-For a terminal-only first turn, stop the server, then run:
+## What you can build
 
-```sh
-tenon --home "$TENON_DATA" chat --agent local --jsonl "Say hello."
-```
+| Task | How Tenon handles it |
+| --- | --- |
+| Continue a long coding session | Stream a turn, fork at a committed sequence, or export the transcript with its lineage. [Chat and history](docs/chat.md) |
+| Review filesystem changes | Register a workspace, checkpoint its files and inspect a restore plan before applying it. [Workspace guide](docs/workspace-checkpoints.md) |
+| Run recurring reviews | Pin a workflow revision, schedule it in an IANA time zone and inspect the disposition of each due slot. [Workflows and schedules](docs/workflow-api.md) |
+| Integrate another application | Use the embedded or HTTP Rust client. Subscribe by event sequence, detach, reconnect or explicitly cancel. [Run API and SDK](docs/run-sdk.md) |
+| Extend the runtime | Connect an MCP peer, stage a versioned WebAssembly component, or grant a supervised read-only command on supported Linux systems. [MCP](docs/mcp.md) · [WIT interface](specification/contracts/tenon-plugin.wit) · [Process profiles](docs/process.md) |
 
-See the guides for [chat and forks](docs/chat.md), [workspace checkpoints](docs/workspace-checkpoints.md), [workflows and schedules](docs/workflow-api.md), [SDK clients](docs/run-sdk.md), [MCP](docs/mcp.md) and [supervised commands](docs/process.md). The [release contract](specification/RELEASE-CONTRACT.md) defines the six gates. Each push check publishes its own [T01–T18 evidence report](docs/conformance.md).
+The CLI and web interface ship in one native executable. A separate model service supplies inference. Isolated Codex delegation uses the documented Linux profile. [Platform and isolation matrix](docs/release.md)
 
-## Development
+## Design credits
+
+Three projects shaped the design of Tenon. Each influenced a different part of the runtime.
+
+| Project | What we learned from it |
+| --- | --- |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Its plugin composition made dependencies and lifecycle ownership explicit. Tenon carries that idea into its typed startup registry and versioned component interface. |
+| [OpenFox](https://github.com/co-l/openfox) | Its contract-driven workflows inspired Tenon's distinction between finishing a run and accepting its result, including verification and bounded correction. |
+| [Rig](https://github.com/0xPlaygrounds/rig) | Its Rust provider abstractions and typed hooks informed the boundary between inference, streaming and tool execution. |
+
+Two upstream projects also run alongside Tenon. MLX LM serves the local Apple Silicon inference profile. OpenAI's Codex app-server supplies the protocol for isolated delegated turns. [MLX LM](https://github.com/ml-explore/mlx-lm) · [Codex app-server](https://github.com/openai/codex/tree/main/codex-rs/app-server)
+
+## Development and release checks
 
 ```sh
 cargo fmt --all -- --check
@@ -35,47 +81,6 @@ cargo check -p tenon-protocol --target wasm32-unknown-unknown --locked
 uv run --locked --script scripts/check-schemas.py
 ```
 
-## Local commands
+Each push produces a report for 18 acceptance scenarios, including process loss, stale approvals, independent MCP peers and offline browser use. A release also requires live provider checks against the shipped binaries and independent verification of both signed packages. [Acceptance matrix](specification/tests/acceptance.md) · [Reading the evidence](docs/conformance.md) · [Release contract](specification/RELEASE-CONTRACT.md)
 
-```sh
-cargo run --locked -- --home /path/to/tenon-home init
-cargo run --locked -- --home /path/to/tenon-home doctor
-cargo run --locked -- workflow validate specification/examples/workflow.json
-cargo run --locked -- --home /path/to/tenon-home replay RUN_ID --after 0
-```
-
-Validation checks the static graph and prints a deterministic topological
-order. Replay reads up to 1,000 committed events after the provided sequence.
-
-The journal allocates an attempt generation on each claim. Opening a
-format 1 home saves a verified SQLite backup beside the database before
-transactionally upcasting its history. Legacy admissions with an empty
-revision map reference the original envelope hash. Opening a home and
-running `doctor` both verify journal deltas and the persisted read views.
-
-Use `tenon --home HOME backup FILE` to snapshot the database, its
-journal deltas and inventoried content-addressed blobs. When the server owns the
-home, backup reads a pinned SQLite snapshot while the owner continues writing.
-Restore with `tenon --home NEW_HOME restore FILE`. Both commands
-verify the staged database before publishing it and refuse to overwrite existing data.
-
-`tenon workflow import FILE` publishes a definition. Replacements require
-`--if-match REVISION`. Use `workflow list`, `workflow show` and `workflow export`
-to inspect revisions. Layout edits have a separate revision. Upgrading a format
-3 home creates an independent backup with its artifact inventory before adding
-the workflow tables.
-
-Use `tenon schedule create FILE` with a registered workspace ID and a published
-workflow revision. `schedule preview ID` shows candidate slots without claiming
-them. `schedule tick ID` processes one bounded batch under the local owner,
-records each disposition, and queues each admitted run in the same transaction.
-The server polls enabled schedules, admits due slots within queue capacity and
-starts queued scheduled workflows under the configured active-run limit. Restarting
-the server picks up already-admitted slots. Gates still require an explicit decision.
-Inspect committed slots with `schedule fires ID`. Use `schedule enable`,
-`disable` or `update` with the current `--if-match` revision.
-
-
-See [chat and session history](docs/chat.md) for profile selection, forks and
-context compaction. The [workflow HTTP API](docs/workflow-api.md) documents
-local authentication, conditional writes, pagination and idempotency.
+Tenon is distributed under the [MIT license](LICENSE). Packaged third-party components carry their own notices.
