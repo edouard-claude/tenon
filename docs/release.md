@@ -9,16 +9,16 @@ relocates both paths. The `--dev` option records a debug profile.
 
 | Baseline native target | Model providers | Isolation and delegation |
 | --- | --- | --- |
-| macOS arm64 | Local chat requires a separate Apple Silicon MLX service. OpenRouter requires HTTPS and an explicitly configured credential. | Delegated Codex requires a compatible pinned executable and a verified containment backend for the selected operation. |
-| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | Delegated Codex requires a compatible pinned executable and a verified containment backend for the selected operation. |
+| macOS arm64 | Local chat requires a separate Apple Silicon MLX service. OpenRouter requires HTTPS and an explicitly configured credential. | The adapter pins the inspected macOS Codex executable. Delegation also requires a verified isolation backend. The packaged CLI does not currently configure one. |
+| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | The adapter has no Linux Codex executable pin or verified Linux isolation backend. Delegation is unavailable on this target. |
 
-The archive includes the executable, operator documentation, example profiles,
+The archive includes the executable, the project’s MIT LICENSE, operator documentation, example profiles,
 Cargo.lock, an internal SHA-256 manifest, the CycloneDX 1.6 SBOM, build
 provenance and third-party notices. The SBOM inventories Cargo packages that
 actually emitted compiler artifacts in the native and embedded WASM builds,
 including build scripts and proc macros. Package hashes refer to registry
 source archives. The application component hash refers to the executable.
-Rust's standard library is supplied by the toolchain recorded in provenance.
+The standard library is supplied by the toolchain recorded in provenance. Its upstream notice ships under `licenses/rust/`.
 External providers, installed tools, operating-system libraries and optional
 plugin components depend on the deployment.
 
@@ -28,7 +28,7 @@ dirty state. A CI source archive records its externally supplied commit and
 archive digest. Such a checkout lacks Git's working-tree status, so its dirty
 state is recorded as unknown. The notices file preserves packaged upstream
 notices plus manifest license declarations. Review packages listed without
-notice files, nested native libraries and the project's own license before
+notice files and nested native libraries before
 signing a candidate.
 
 Verify a build's contents on an independent host using an independently
@@ -56,3 +56,22 @@ reachability, decisions and owners alongside the signed candidate hash.
 The build emits unsigned evidence. Live provider, isolation, performance
 and recovery gates have separate acceptance requirements in the release
 contract.
+
+
+For an offline RustSec scan, obtain a clean advisory database checkout and
+the `cargo-audit` executable in advance. Scan the lockfile shipped inside the
+verified archive and retain the resulting report with the candidate.
+
+```sh
+python3 scripts/audit-release.py "$package_dir" --db "$rustsec_checkout" \
+  --scanner "$cargo_audit" --output "$evidence_dir/rustsec.json"
+```
+
+The report identifies the advisory commit and scanner, separates compiled
+packages from other lockfile entries, and records warnings alongside
+vulnerabilities. A compiled vulnerability exits with status 1. Scanner or
+input failures exit with status 2. The offline scan skips yanked-package
+checks. It does not cover native system libraries or replace an operator’s
+reachability assessment. CI keeps unsigned candidate artifacts for seven days
+and verifies them on a separate runner. The executable, notices and SBOM can
+be inspected without publishing a release.

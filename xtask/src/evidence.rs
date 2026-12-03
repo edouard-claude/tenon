@@ -60,9 +60,6 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .ok_or_else(|| format!("missing {key} in Cargo metadata").into())
 }
-fn hex(data: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(data.as_ref()))
-}
 fn hash_file(path: &Path) -> Result<String> {
     let mut digest = Sha256::new();
     io::copy(&mut fs::File::open(path)?, &mut digest)?;
@@ -233,9 +230,13 @@ fn inventory(build: &Build<'_>, meta: &Value, lock: &toml::Value) -> Result<Inve
             .ok_or("missing manifest directory")?
             .canonicalize()?;
         let mut files = BTreeSet::new();
-        if src.is_some() {
+        let notice_root = if src.is_some() {
             notices(&root, &root, false, &mut files)?;
-        }
+            root.as_path()
+        } else {
+            files.insert(build.root.join("LICENSE"));
+            build.root
+        };
         if let Some(path) = pkg["license_file"].as_str() {
             let path = root.join(path).canonicalize()?;
             if !path.starts_with(&root) {
@@ -259,7 +260,7 @@ fn inventory(build: &Build<'_>, meta: &Value, lock: &toml::Value) -> Result<Inve
         }
         for path in files {
             let file = path
-                .strip_prefix(&root)?
+                .strip_prefix(notice_root)?
                 .to_str()
                 .ok_or("invalid notice path")?;
             let bytes = fs::read(&path)?;
@@ -331,14 +332,15 @@ pub(super) fn package(build: Build<'_>) -> Result<PathBuf> {
     )?;
     let lockfile = build.root.join("Cargo.lock");
     let lock: toml::Value = toml::from_str(&fs::read_to_string(&lockfile)?)?;
-    let version = meta["packages"]
+    let app = meta["packages"]
         .as_array()
         .and_then(|ps| {
             ps.iter()
                 .find(|p| p["name"] == "tenon" && p["source"].is_null())
         })
         .ok_or("tenon package missing")?;
-    let version = field(version, "version")?;
+    let version = field(app, "version")?;
+    let license = field(app, "license")?;
     let rustc = command_line(
         Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())).arg("-vV"),
     )?;
@@ -354,7 +356,7 @@ pub(super) fn package(build: Build<'_>) -> Result<PathBuf> {
         .prefix(".pending-")
         .tempdir_in(&out)?;
     let path = stage.path();
-    let component = json!({"type":"application","bom-ref":"tenon-distribution","name":"tenon","version":version,"hashes":[{"alg":"SHA-256","content":binary_hash}],"properties":[{"name":"tenon:target","value":host}]});
+    let component = json!({"type":"application","bom-ref":"tenon-distribution","name":"tenon","version":version,"licenses":[{"expression":license}],"hashes":[{"alg":"SHA-256","content":binary_hash}],"properties":[{"name":"tenon:target","value":host}]});
     write_json(
         &path.join("SBOM.cdx.json"),
         &json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{
@@ -379,7 +381,20 @@ pub(super) fn package(build: Build<'_>) -> Result<PathBuf> {
         ("README.md".into(), build.root.join("README.md")),
         ("Cargo.lock".into(), lockfile),
     ]);
-    for dir in ["docs", "specification/examples"] {
+    let rust_root = command_line(
+        Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--print", "sysroot"]),
+    )?;
+    let rust_notice = Path::new(&rust_root).join("share/doc/rust/COPYRIGHT-library.html");
+    if !rust_notice.is_file() {
+        return Err("Rust standard-library copyright notice missing from toolchain".into());
+    }
+    files.insert("licenses/rust/COPYRIGHT-library.html".into(), rust_notice);
+    files.insert(
+        "specification/RELEASE-CONTRACT.md".into(),
+        build.root.join("specification/RELEASE-CONTRACT.md"),
+    );
+    for dir in ["docs", "specification/examples", "examples/contracts"] {
         add_directory(build.root, Path::new(dir), &mut files)?;
     }
     for name in [

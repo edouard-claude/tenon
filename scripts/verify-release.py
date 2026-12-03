@@ -57,12 +57,12 @@ def digest_list(text):
     return items
 
 
-def signature(manifest, keyring, sig):
+def signature(manifest_bytes, keyring, sig):
     with tempfile.TemporaryDirectory(prefix="tenon-gpgv-") as empty:
         proc = subprocess.run(["gpgv", "--homedir", empty, "--keyring", str(keyring.resolve()),
-                               "--status-fd", "1", str(sig.resolve()), str(manifest.resolve())],
-                              stdout=subprocess.PIPE, text=True, check=True)
-    signers = re.findall(r"^\[GNUPG:\] VALIDSIG ([A-F0-9]+) ", proc.stdout, re.M)
+                               "--status-fd", "1", str(sig.resolve()), "-"],
+                              input=manifest_bytes, stdout=subprocess.PIPE, check=True)
+    signers = re.findall(r"^\[GNUPG:\] VALIDSIG ([A-F0-9]+) ", proc.stdout.decode(), re.M)
     if not signers:
         fail("gpgv did not report a valid signing fingerprint")
     return signers
@@ -79,9 +79,7 @@ def verify(directory, keyring=None, sig=None, expected_target=None, expected_com
     if bool(keyring) != bool(sig):
         fail("Supply both --keyring and --signature for signature verification")
     before = raw_metadata(manifest)
-    signers = signature(manifest, keyring, sig) if sig else []
-    if raw_metadata(manifest) != before:
-        fail("Manifest changed during verification")
+    signers = signature(before, keyring, sig) if sig else []
     sums = digest_list(before.decode())
     archives = [n for n in sums if re.fullmatch(r"tenon-[a-zA-Z0-9_.+-]+\.tar\.gz", n)]
     if len(archives) != 1 or set(sums) != {archives[0], EVIDENCE, SBOM, NOTICES}:
@@ -135,7 +133,8 @@ def verify(directory, keyring=None, sig=None, expected_target=None, expected_com
             fail(f"Archive metadata does not match sidecar: {name}")
     if actual.get("tenon") != binary_hash or actual.get("Cargo.lock") != evidence["cargo_lock_sha256"]:
         fail("Binary or dependency lock differs from recorded provenance")
-    if not {"README.md", "docs/release.md", "specification/examples/tenon.toml"}.issubset(actual):
+    if not {"LICENSE", "README.md", "docs/release.md", "licenses/rust/COPYRIGHT-library.html",
+            "examples/contracts/output.contract.json", "specification/examples/tenon.toml"}.issubset(actual):
         fail("Missing documentation or configuration example")
     return archive, signers
 
