@@ -2390,6 +2390,7 @@ dependencies = [
  "tenon-core",
  "tenon-effects",
  "tenon-inference",
+ "tenon-kernel",
  "tenon-mcp",
  "tenon-plugin",
  "tenon-protocol",
