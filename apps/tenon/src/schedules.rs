@@ -12,6 +12,13 @@ use tenon_store::{
 
 #[derive(Subcommand)]
 pub(super) enum ScheduleCommand {
+    /// Inspect the elapsed UTC ranges fenced when a snapshot was restored.
+    RestoreHistory {
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u8,
+    },
     /// Register a schedule for the authenticated local owner.
     Create {
         path: PathBuf,
@@ -80,6 +87,11 @@ pub(super) fn execute(command: ScheduleCommand, home: &Path) -> Result<(), (u8, 
     let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
     let now = DateTime::<Utc>::from(SystemTime::now());
     match command {
+        ScheduleCommand::RestoreHistory { after, limit } => print_json(
+            &store
+                .restored_schedule_cursors(after.as_deref(), limit)
+                .map_err(|e| (4, e.to_string()))?,
+        ),
         ScheduleCommand::Create { path } => {
             let definition =
                 ScheduleDefinition::parse(&read_definition_bytes(&path)?).map_err(failure)?;

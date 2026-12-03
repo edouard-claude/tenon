@@ -67,6 +67,9 @@ impl Store {
     }
 }
 
+#[path = "backup/restore_fence.rs"]
+mod restore_fence;
+
 enum Snapshot<'a> {
     Pack(&'a Blobs),
     Unpack(&'a Path),
@@ -117,6 +120,10 @@ fn publish_snapshot(
                     if version >= 7 {
                         crate::plugin_effects::recover_restored_tools(&mut copy, &blobs)?;
                     }
+                    if version >= 6 {
+                        restore_fence::apply(&mut copy, &blobs, version)?;
+                    }
+                    journal::verify(&copy)?;
                     copy.execute_batch("DROP TABLE backup_artifacts; VACUUM;")?;
                 }
             }

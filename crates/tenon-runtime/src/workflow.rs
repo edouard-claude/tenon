@@ -425,6 +425,19 @@ pub fn pending_gates(store: &Store, run: &RunId) -> Result<Vec<PendingGate>, Err
 }
 
 pub fn pending_reviews(store: &Store, run: &RunId) -> Result<PendingReviews, Error> {
+    let p = store.run_projection(run)?;
+    if p.state.is_none() {
+        return Err(Error::Stale);
+    }
+    if !p.attempt_active
+        || p.cancel_requested
+        || !matches!(
+            p.state,
+            Some(RunState::Running | RunState::AwaitingApproval | RunState::Verifying)
+        )
+    {
+        return Ok(PendingReviews::default());
+    }
     let first = store
         .events_after(run, Counter::default(), 1)?
         .pop()

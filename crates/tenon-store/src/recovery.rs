@@ -73,11 +73,31 @@ pub(crate) fn recover_run(
     at: &str,
     report: &mut RecoveryReport,
 ) -> Result<(), Error> {
+    recover_attempt(db, blobs, run, at, report, true)
+}
+
+pub(crate) fn recover_snapshot_run(
+    db: &rusqlite::Transaction<'_>,
+    blobs: &crate::artifact::Blobs,
+    run: &RunId,
+    at: &str,
+) -> Result<(), Error> {
+    recover_attempt(db, blobs, run, at, &mut RecoveryReport::default(), false)
+}
+fn recover_attempt(
+    db: &rusqlite::Transaction<'_>,
+    blobs: &crate::artifact::Blobs,
+    run: &RunId,
+    at: &str,
+    report: &mut RecoveryReport,
+    preserve_checkpoint: bool,
+) -> Result<(), Error> {
     let mut projection = journal::projection(db, run.as_str())?;
     let original = projection.state.ok_or(Error::Invalid)?;
     // These checkpoints bracket the filesystem claim. Dispatching always follows
     // the normal quarantine path; a completed receipt is safe to feed to inference.
-    if !projection.cancel_requested
+    if preserve_checkpoint
+        && !projection.cancel_requested
         && let Some((phase, digest)) = crate::plugin_effects::native_write_marker(db, run)?
     {
         let item = crate::artifact::lookup(db, &digest)?.ok_or(Error::ArtifactNotFound)?;
@@ -252,7 +272,7 @@ fn external_runner_at_loss(
     ).map_err(Into::into)
 }
 
-fn append_recovery_event(
+pub(crate) fn append_recovery_event(
     db: &Connection,
     run: &RunId,
     projection: &mut Projection,

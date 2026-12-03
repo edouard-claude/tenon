@@ -1011,3 +1011,74 @@ fn a_replaced_agent_profile_quiesces_a_waiting_workflow_without_dispatch() {
     assert_eq!(result["pending_children"], json!([]));
     assert!(store.workflow_child(&parent, "read", 1).unwrap().is_none());
 }
+
+#[test]
+fn restoring_session_workflows_ends_old_gates_and_accepts_new_admissions() {
+    use tenon_protocol::RunState;
+    use tenon_runtime::{
+        runs::request_key,
+        workflow::{self, GateDecision, SessionLaunch},
+    };
+    use tenon_store::{
+        Store,
+        runs::{Authority, StartSession},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let workflow = json!({"version":1,"id":"restoration","max_parallel":1,"edges":[],"nodes":[gate("review",json!({}))]});
+    let (home, workspace, revision) = setup(tmp.path(), &workflow);
+    let mut db = Store::open(&home).unwrap();
+    let auth = Authority::local(&db).unwrap();
+    let session = db
+        .create_managed_session(
+            &auth,
+            StartSession {
+                workspace_id: workspace.parse().unwrap(),
+                title: None,
+            },
+            &request_key(),
+        )
+        .unwrap();
+    let launch = || SessionLaunch {
+        revision: revision.clone(),
+        session_id: session.id.clone(),
+        inputs: Default::default(),
+    };
+    let queued =
+        workflow::admit_in_session(&mut db, "restoration", launch(), &request_key(), None).unwrap();
+    let gated =
+        workflow::admit_in_session(&mut db, "restoration", launch(), &request_key(), None).unwrap();
+    workflow::advance(&mut db, &gated.id, None).unwrap();
+    let pending = workflow::pending_gates(&db, &gated.id)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let generation = db.run_projection(&gated.id).unwrap().generation;
+    let snapshot = tmp.path().join("snapshot");
+    db.backup(&snapshot).unwrap();
+    let restored = tmp.path().join("restored");
+    Store::restore(&snapshot, &restored).unwrap();
+    let mut restored = Store::open(&restored).unwrap();
+    for run in [&queued.id, &gated.id] {
+        assert_eq!(
+            restored.run_projection(run).unwrap().state,
+            Some(RunState::Cancelled)
+        );
+        assert!(workflow::pending_gates(&restored, run).unwrap().is_empty());
+    }
+    let stale = GateDecision {
+        node: &pending.node,
+        generation,
+        ordinal: pending.ordinal,
+        granted: true,
+    };
+    assert!(workflow::advance(&mut restored, &gated.id, Some(stale)).is_err());
+    assert!(restored.next_managed_workflow(None, 1).unwrap().is_none());
+    let fresh =
+        workflow::admit_in_session(&mut restored, "restoration", launch(), &request_key(), None)
+            .unwrap();
+    assert_eq!(
+        restored.next_managed_workflow(None, 1).unwrap(),
+        Some(fresh.id)
+    );
+    assert_eq!(workflow::pending_gates(&db, &gated.id).unwrap().len(), 1);
+}

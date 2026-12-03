@@ -220,3 +220,212 @@ fn no_retroactive_fires_after_pause_and_edit_and_unknown_revision_rejected() {
         .unwrap();
     assert_ne!(events[0].data["pinned_revisions"]["schedule"], Value::Null);
 }
+
+#[test]
+fn snapshot_import_fences_old_admissions_and_elapsed_slots_but_future_triggers_still_fire() {
+    use std::time::{Duration, SystemTime};
+    use tenon_protocol::RunState;
+    let mut f = fixture();
+    let owner = f.store.owner_id().unwrap();
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let cursor = now - Duration::from_secs(180);
+    let old = now - Duration::from_secs(120);
+    let elapsed = now - Duration::from_secs(60);
+    let ahead = now + Duration::from_secs(3600);
+    let once = |at: DateTime<Utc>| {
+        let mut doc = serde_json::to_value(&f.definition).unwrap();
+        doc["trigger"] = json!({"at":at.to_rfc3339()});
+        ScheduleDefinition::parse(&serde_json::to_vec(&doc).unwrap()).unwrap()
+    };
+    let historical = f.store.create_schedule(&once(old), &owner, cursor).unwrap();
+    let due_in_snapshot_gap = f
+        .store
+        .create_schedule(&once(elapsed), &owner, cursor)
+        .unwrap();
+    let future = f
+        .store
+        .create_schedule(&once(ahead), &owner, cursor)
+        .unwrap();
+    let before = f
+        .store
+        .tick_local_schedule(&historical.id, old)
+        .unwrap()
+        .fires[0]
+        .run_id
+        .clone()
+        .unwrap();
+    assert_eq!(
+        f.store.run_projection(&before).unwrap().state,
+        Some(RunState::Queued)
+    );
+    let archive = f._dir.path().join("archive.sqlite");
+    f.store.backup(&archive).unwrap();
+    // The original owner really did admit this slot after the backup.
+    let original = f
+        .store
+        .tick_local_schedule(&due_in_snapshot_gap.id, now)
+        .unwrap()
+        .fires[0]
+        .run_id
+        .clone()
+        .unwrap();
+    assert_ne!(original, before);
+    let imported = f._dir.path().join("imported");
+    Store::restore(&archive, &imported).unwrap();
+    assert_eq!(
+        f.store.run_projection(&before).unwrap().state,
+        Some(RunState::Queued)
+    );
+    let mut restored = Store::open(&imported).unwrap();
+    assert_eq!(
+        restored.run_projection(&before).unwrap().state,
+        Some(RunState::Cancelled)
+    );
+    assert!(restored.next_managed_workflow(None, 1).unwrap().is_none());
+    assert_eq!(
+        restored.schedule(&future.id).unwrap().revision,
+        future.revision
+    );
+    assert_eq!(
+        restored.schedule_fires(&historical.id, None, 10).unwrap()[0]
+            .run_id
+            .as_ref(),
+        Some(&before)
+    );
+    assert!(
+        restored
+            .tick_local_schedule(&due_in_snapshot_gap.id, now)
+            .unwrap()
+            .fires
+            .is_empty()
+    );
+    assert!(
+        restored
+            .schedule_fires(&due_in_snapshot_gap.id, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    let receipts = restored.restored_schedule_cursors(None, 10).unwrap();
+    assert_eq!(receipts.len(), 3);
+    for receipt in &receipts {
+        let schedule = receipt["receipt"]["schedule_id"].as_str().unwrap();
+        assert!(
+            [
+                historical.id.as_str(),
+                future.id.as_str(),
+                due_in_snapshot_gap.id.as_str()
+            ]
+            .contains(&schedule)
+        );
+        let bytes = restored
+            .read_artifact(receipt["receipt_ref"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            receipt["receipt"]
+        );
+    }
+    let future_run = restored
+        .tick_local_schedule(&future.id, ahead)
+        .unwrap()
+        .fires[0]
+        .run_id
+        .clone()
+        .unwrap();
+    let selected = restored.next_managed_workflow(None, 1).unwrap().unwrap();
+    assert_eq!(selected, future_run);
+    drop(restored);
+    let mut restarted = Store::open(&imported).unwrap();
+    assert!(
+        restarted
+            .tick_local_schedule(&future.id, ahead)
+            .unwrap()
+            .fires
+            .is_empty()
+    );
+    assert_eq!(
+        restarted.next_managed_workflow(None, 1).unwrap(),
+        Some(future_run)
+    );
+    restarted.verify_projections().unwrap();
+}
+
+#[test]
+fn import_quarantines_claimed_workflow_effect_and_preserves_overlap() {
+    use std::time::{Duration, SystemTime};
+    use tenon_protocol::{Event, RunState};
+    let mut f = fixture();
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let schedule = f
+        .store
+        .create_schedule(
+            &f.definition,
+            &f.store.owner_id().unwrap(),
+            now - Duration::from_secs(150),
+        )
+        .unwrap();
+    let run = f
+        .store
+        .tick_local_schedule(&schedule.id, now - Duration::from_secs(60))
+        .unwrap()
+        .fires
+        .into_iter()
+        .find_map(|f| f.run_id)
+        .unwrap();
+    let generation = Counter::default().next().unwrap();
+    let effect: tenon_core::EffectId = format!("fx_{}", ulid::Ulid::new()).parse().unwrap();
+    let mut records = vec![(
+        "run.transition",
+        json!({"from":"queued","to":"running","reason":"worker_claim"}),
+    )];
+    let seal = "c".repeat(64);
+    for (from, to) in [
+        (None, "prepared"),
+        (Some("prepared"), "authorized"),
+        (Some("authorized"), "intent_recorded"),
+        (Some("intent_recorded"), "dispatching"),
+    ] {
+        records.push((
+            "effect.transition",
+            json!({"from":from,"to":to,"reason":"dispatch_fixture","seal":seal,"effect_id":effect}),
+        ));
+    }
+    for (kind, data) in records {
+        let p = f.store.run_projection(&run).unwrap();
+        let event = Event {
+            version: 1,
+            run_id: run.clone(),
+            seq: p.last_seq.next().unwrap(),
+            generation,
+            kind: kind.into(),
+            at: now.to_rfc3339(),
+            effect_id: (kind == "effect.transition").then(|| effect.clone()),
+            caused_by: None,
+            data: serde_json::from_value(data).unwrap(),
+            projection_delta_ref: None,
+        };
+        f.store.append(&event, p.generation).unwrap();
+    }
+    let archive = f._dir.path().join("dispatch.sqlite");
+    f.store.backup(&archive).unwrap();
+    let imported = f._dir.path().join("imported");
+    Store::restore(&archive, &imported).unwrap();
+    let mut db = Store::open(&imported).unwrap();
+    assert_eq!(
+        db.run_projection(&run).unwrap().state,
+        Some(RunState::BlockedUnknown)
+    );
+    assert!(db.next_managed_workflow(None, 1).unwrap().is_none());
+    let events = db.events_after(&run, Counter::default(), 30).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "effect.transition" && event.data["to"] == "unknown")
+    );
+    let next = db
+        .tick_local_schedule(&schedule.id, now + Duration::from_secs(65))
+        .unwrap();
+    assert!(next.fires.iter().any(|f| f.status == FireStatus::Overlap));
+    assert!(next.fires.iter().all(|f| f.run_id.is_none()));
+    db.verify_projections().unwrap();
+}
