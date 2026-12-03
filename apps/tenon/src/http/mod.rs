@@ -364,18 +364,8 @@ pub(super) fn serve(
         });
         let mcp = mcp::routes(&api, &origin, mcp_tools)?;
         let (stop_scheduler, stopped) = watch::channel(false);
-        let workflows = scheduler::managed_workflows(
-            api.0.store.clone(),
-            revision.clone(),
-            config.and_then(|c| c.limits.max_runs).unwrap_or(1),
-            stopped.clone(),
-        );
-        let scheduler = scheduler::spawn(
-            api.0.store.clone(),
-            config.and_then(|c| c.limits.max_runs).unwrap_or(1),
-            config.and_then(|c| c.limits.max_queued).unwrap_or(128),
-            stopped,
-        );
+        let workflows = scheduler::managed_workflows(api.clone(), stopped.clone());
+        let scheduler = scheduler::spawn(api.clone(), stopped);
         let app = router(api, mcp);
         eprintln!("Listening on {origin}");
         let result = listen(listener, app, tls.map(|profile| profile.acceptor)).await;

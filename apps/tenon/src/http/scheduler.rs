@@ -1,7 +1,4 @@
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
 use tenon_core::RunId;
 use tenon_store::{
     Store,
@@ -55,16 +52,20 @@ impl Cursor {
     }
 }
 
-pub(super) fn spawn(
-    store: Arc<Mutex<Store>>,
-    max_active: u32,
-    max_queued: u32,
-    mut stop: watch::Receiver<bool>,
-) -> JoinHandle<()> {
+pub(super) fn spawn(api: super::Api, mut stop: watch::Receiver<bool>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut cursor = Cursor::default();
         while !*stop.borrow() {
-            let store = store.clone();
+            let cfg = api.config();
+            let max_active = cfg
+                .as_ref()
+                .and_then(|c| c.config().limits.max_runs)
+                .unwrap_or(1);
+            let max_queued = cfg
+                .as_ref()
+                .and_then(|c| c.config().limits.max_queued)
+                .unwrap_or(128);
+            let store = api.0.store.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let delay = match store.lock() {
                     Ok(mut db) => cursor.poll(
@@ -94,58 +95,8 @@ pub(super) fn spawn(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use tenon_protocol::RunState;
-    use tenon_store::{definitions::WorkflowDefinition, schedules::ScheduleDefinition};
-
-    #[test]
-    fn capacity_and_restart_preserve_one_fire_and_its_gate() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let root = dir.path().join("project");
-        std::fs::create_dir(&root).unwrap();
-        let mut db = Store::open(&home).unwrap();
-        let workspace = db.register_workspace(&root, "fixture").unwrap();
-        let wf = WorkflowDefinition::parse(br#"{"version":1,"id":"review","max_parallel":1,"nodes":[{"id":"choice","kind":"gate","target":"Approve?","inputs":{}}],"edges":[]}"#).unwrap();
-        db.publish_workflow(&wf, None).unwrap();
-        let now = std::time::SystemTime::now();
-        let due: DateTime<Utc> = now.into();
-        let before = (now - Duration::from_secs(5)).into();
-        let owner = db.owner_id().unwrap();
-        let data = json!({"workspace_id":workspace.id,"workflow_revision":wf.revision(),"inputs":{},
-            "trigger":{"at":due.to_rfc3339()},"misfire":"latest","lookback_seconds":60,"enabled":true});
-        let def = ScheduleDefinition::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
-        let first = db.create_schedule(&def, &owner, before).unwrap().id;
-        let second = db.create_schedule(&def, &owner, before).unwrap().id;
-        Cursor::default().poll(&mut db, 0, 1, due).unwrap();
-        let queued = db.next_scheduled_run(None, 1).unwrap().unwrap();
-        assert!(!db.scheduled_queue_available(1).unwrap());
-        drop(db);
-        let mut db = Store::open(&home).unwrap();
-        db.recover_now().unwrap();
-        let mut cursor = Cursor::default();
-        for _ in 0..3 {
-            cursor.poll(&mut db, 1, 1, due).unwrap();
-        }
-        assert_eq!(
-            db.run_projection(&queued).unwrap().state,
-            Some(RunState::AwaitingApproval)
-        );
-        for id in [first, second] {
-            assert_eq!(db.schedule_fires(&id, None, 5).unwrap().len(), 1);
-        }
-        assert!(db.next_scheduled_run(None, 1).unwrap().is_none());
-        assert!(db.next_scheduled_run(None, 2).unwrap().is_some());
-    }
-}
-
 pub(super) fn managed_workflows(
-    store: Arc<Mutex<Store>>,
-    config: Option<Arc<tenon_runtime::config::ConfigRevision>>,
-    max_active: u32,
+    api: super::Api,
     mut stop: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -156,6 +107,12 @@ pub(super) fn managed_workflows(
             while let Some(Ok(id)) = children.try_join_next() {
                 active.remove(&id);
             }
+            let store = api.0.store.clone();
+            let config = api.config();
+            let max_active = config
+                .as_ref()
+                .and_then(|c| c.config().limits.max_runs)
+                .unwrap_or(1);
             let db = store.clone();
             let cfg = config.clone();
             let next = tokio::task::spawn_blocking(move || {
@@ -218,4 +175,52 @@ pub(super) fn managed_workflows(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tenon_protocol::RunState;
+    use tenon_store::{definitions::WorkflowDefinition, schedules::ScheduleDefinition};
+
+    #[test]
+    fn capacity_and_restart_preserve_one_fire_and_its_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let mut db = Store::open(&home).unwrap();
+        let workspace = db.register_workspace(&root, "fixture").unwrap();
+        let wf = WorkflowDefinition::parse(br#"{"version":1,"id":"review","max_parallel":1,"nodes":[{"id":"choice","kind":"gate","target":"Approve?","inputs":{}}],"edges":[]}"#).unwrap();
+        db.publish_workflow(&wf, None).unwrap();
+        let now = std::time::SystemTime::now();
+        let due: DateTime<Utc> = now.into();
+        let before = (now - Duration::from_secs(5)).into();
+        let owner = db.owner_id().unwrap();
+        let data = json!({"workspace_id":workspace.id,"workflow_revision":wf.revision(),"inputs":{},
+            "trigger":{"at":due.to_rfc3339()},"misfire":"latest","lookback_seconds":60,"enabled":true});
+        let def = ScheduleDefinition::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let first = db.create_schedule(&def, &owner, before).unwrap().id;
+        let second = db.create_schedule(&def, &owner, before).unwrap().id;
+        Cursor::default().poll(&mut db, 0, 1, due).unwrap();
+        let queued = db.next_scheduled_run(None, 1).unwrap().unwrap();
+        assert!(!db.scheduled_queue_available(1).unwrap());
+        drop(db);
+        let mut db = Store::open(&home).unwrap();
+        db.recover_now().unwrap();
+        let mut cursor = Cursor::default();
+        for _ in 0..3 {
+            cursor.poll(&mut db, 1, 1, due).unwrap();
+        }
+        assert_eq!(
+            db.run_projection(&queued).unwrap().state,
+            Some(RunState::AwaitingApproval)
+        );
+        for id in [first, second] {
+            assert_eq!(db.schedule_fires(&id, None, 5).unwrap().len(), 1);
+        }
+        assert!(db.next_scheduled_run(None, 1).unwrap().is_none());
+        assert!(db.next_scheduled_run(None, 2).unwrap().is_some());
+    }
 }
