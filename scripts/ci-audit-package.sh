@@ -17,7 +17,7 @@ echo "$digest  $scanner_dir/$name" | shasum -a 256 -c -
 tar -xzf "$scanner_dir/$name" -C "$scanner_dir"
 scanner=$(find "$scanner_dir" -type f -name cargo-audit)
 test -x "$scanner"
-revision=469edb06225dcd3108eb63c4280b8818a22af072
+revision=181bf75f2fc981102dbe7e47bd398bf2048cb57d
 git init -q "$scanner_dir/db"
 git -C "$scanner_dir/db" fetch --quiet --depth=1 https://github.com/RustSec/advisory-db "$revision"
 git -C "$scanner_dir/db" checkout --quiet --detach FETCH_HEAD
