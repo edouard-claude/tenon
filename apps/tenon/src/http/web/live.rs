@@ -260,3 +260,55 @@ pub(super) async fn decide(
         Err(e) => present(e, &session, &back),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowDecision {
+    csrf: String,
+    node: String,
+    ordinal: u8,
+    generation: Counter,
+    granted: bool,
+}
+
+pub(super) async fn workflow_decision(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<RunId>,
+    request: Request,
+) -> Result<Response> {
+    use tenon_runtime::workflow::{Error, GateDecision, advance_with_config};
+    let decision: WorkflowDecision = form(request, 4096).await?;
+    api.require_current(&session, &decision.csrf)?;
+    let back = format!("/runs/{}", id.as_str());
+    let settings = api.clone();
+    match api
+        .operator(Some(Extension(session.clone())), move |db| {
+            let config = settings.config();
+            advance_with_config(
+                db,
+                &id,
+                Some(GateDecision {
+                    node: &decision.node,
+                    generation: decision.generation,
+                    ordinal: decision.ordinal,
+                    granted: decision.granted,
+                }),
+                config.as_deref(),
+            )
+            .map_err(|e| match e {
+                Error::Stale => ApiError(
+                    StatusCode::CONFLICT,
+                    "stale_gate",
+                    "This gate is no longer awaiting that decision.",
+                ),
+                Error::Denied => super::super::denied(),
+                _ => unavailable(),
+            })
+        })
+        .await
+    {
+        Ok(_) => Ok(Redirect::to(&back).into_response()),
+        Err(error) => present(error, &session, &back),
+    }
+}

@@ -1653,6 +1653,33 @@ fn workflow_launch_binds_session_and_admits_once_before_background_execution() {
         server.get(&format!("/v1/runs/{id}/inspect")).body["pinned_revisions"]["workflow"],
         definition.body["revision"]
     );
+    let cookie = server.browser_session();
+    let path = format!("/runs/{id}");
+    let page = server.browse("GET", &path, &cookie, &[]);
+    assert!(page.body.as_str().unwrap().contains("Approve?"));
+    let decide = |csrf| {
+        server
+            .browse(
+                "POST",
+                &format!("{path}/workflow-decision"),
+                &cookie,
+                &[
+                    ("csrf", csrf),
+                    ("node", hidden(&page, "node")),
+                    ("ordinal", hidden(&page, "ordinal")),
+                    ("generation", hidden(&page, "generation")),
+                    ("granted", "true"),
+                ],
+            )
+            .status
+    };
+    assert_eq!(decide("invalid"), 403);
+    assert_eq!(decide(hidden(&page, "csrf")), 303);
+    assert_eq!(decide(hidden(&page, "csrf")), 409);
+    assert_eq!(
+        server.get(&format!("/v1/runs/{id}")).body["state"],
+        "succeeded"
+    );
     let audit = server.get("/v1/audit?limit=1").body;
     assert_eq!(audit["items"][0]["run_id"], id);
     assert!(audit["next_cursor"].is_string());

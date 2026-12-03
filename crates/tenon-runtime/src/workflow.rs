@@ -391,6 +391,45 @@ fn history(store: &Store, run: &RunId, revision: &str) -> Result<Nodes, Error> {
     }
 }
 
+/// A human decision on a pinned gate node, separate from effect approvals.
+#[derive(Serialize)]
+pub struct PendingGate {
+    pub node: String,
+    pub prompt: String,
+    pub ordinal: u8,
+}
+
+pub fn pending_gates(store: &Store, run: &RunId) -> Result<Vec<PendingGate>, Error> {
+    let first = store
+        .events_after(run, Counter::default(), 1)?
+        .pop()
+        .ok_or(Error::Stale)?;
+    if first.data["pinned_revisions"]["workflow"].is_null() {
+        return Ok(Vec::new());
+    }
+    let launch = scope(store, run, &first)?;
+    if launch.principal != store.owner_id()? {
+        return Err(Error::Denied);
+    }
+    let graph = definition(store, &launch)?;
+    let nodes = history(store, run, &launch.revision)?;
+    Ok(graph
+        .workflow()
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let progress = nodes.get(&node.id)?;
+            (matches!(node.kind, NodeKind::Gate) && progress.phase == NodePhase::WaitingGate).then(
+                || PendingGate {
+                    node: node.id.clone(),
+                    prompt: node.target.clone(),
+                    ordinal: progress.ordinal,
+                },
+            )
+        })
+        .collect())
+}
+
 pub struct GateDecision<'a> {
     pub node: &'a str,
     pub generation: Counter,

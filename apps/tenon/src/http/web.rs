@@ -62,6 +62,10 @@ pub(super) fn routes() -> Router<Api> {
         .route("/sessions/-/new", get(live::new_session).post(live::create))
         .route("/sessions/{id}/messages", post(live::send))
         .route("/runs/{id}/cancel", post(live::cancel))
+        .route(
+            "/runs/{id}/workflow-decision",
+            post(live::workflow_decision),
+        )
         .route("/runs/{id}/approve", post(live::decide))
         .route("/sessions/{id}", get(history))
         .route("/runs", get(lookup))
@@ -341,6 +345,7 @@ struct Inspector<'a> {
     state: String,
     generation: u64,
     sequence: u64,
+    gates: Vec<tenon_runtime::workflow::PendingGate>,
     events: Vec<EventRow>,
     next: String,
 }
@@ -366,6 +371,7 @@ async fn lookup(
         state: String::new(),
         generation: 0,
         sequence: 0,
+        gates: vec![],
         events: vec![],
         next: String::new(),
     })
@@ -379,7 +385,7 @@ async fn inspect(
     let run: RunId = id.parse().map_err(|_| invalid())?;
     let cursor =
         Counter::try_from(query.after.unwrap_or_else(|| "0".into())).map_err(|_| invalid())?;
-    let (projection, state, events, next, stream) = api
+    let (projection, state, events, next, stream, gates) = api
         .query(move |store| {
             let projection = store.run_projection(&run).map_err(|_| unavailable())?;
             let state = projection.state.ok_or_else(not_found)?;
@@ -428,7 +434,12 @@ async fn inspect(
             } else {
                 None
             };
-            Ok((projection, state, rows, next, stream))
+            let gates = if matches!(state.as_str(), "running" | "awaiting_approval") {
+                tenon_runtime::workflow::pending_gates(store, &run).map_err(|_| unavailable())?
+            } else {
+                Vec::new()
+            };
+            Ok((projection, state, rows, next, stream, gates))
         })
         .await?;
     html(&Inspector {
@@ -439,6 +450,7 @@ async fn inspect(
         state,
         generation: projection.generation.get(),
         sequence: projection.last_seq.get(),
+        gates,
         events,
         next,
     })
