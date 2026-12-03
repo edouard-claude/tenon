@@ -30,6 +30,7 @@ ENTRYPOINT ["/model"]
 DOCKER
 docker build --network none --tag "$name" "$tmp/build"
 peer=$(docker run -d --name "$name" --cap-drop ALL --read-only --security-opt no-new-privileges --network none "$name")
+docker inspect "$peer" | jq '.[0] | {network:.HostConfig.NetworkMode,networks:(.NetworkSettings.Networks|length),pid:.HostConfig.PidMode,ipc:.HostConfig.IpcMode,privileged:.HostConfig.Privileged,read_only:.HostConfig.ReadonlyRootfs,mount_count:(.Mounts|length),cap_add:.HostConfig.CapAdd,cap_drop:.HostConfig.CapDrop,security:.HostConfig.SecurityOpt}'
 cat > "$tmp/config.toml" <<EOF
 version=1
 [models.review]

@@ -135,11 +135,57 @@ impl Container {
         Ok(result.trim().into())
     }
     fn check_companion(&self) -> Result<(), Error> {
-        let result=self.run(&["inspect","--type","container","--format","{{.Id}} {{.State.Running}} {{.HostConfig.NetworkMode}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{join .HostConfig.CapDrop \",\"}} {{join .HostConfig.SecurityOpt \",\"}} {{len .Mounts}} {{len .NetworkSettings.Networks}} {{len .HostConfig.CapAdd}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}}",&self.companion.id])?;
-        let fields = result.split_whitespace().collect::<Vec<_>>();
-        if !matches!(fields.as_slice(),[id,"true","none","false","true",caps,security,"0","1","0","private"|"none"] if **id==self.companion.id && caps.split(',').any(|v|v.eq_ignore_ascii_case("ALL")) && security.split(',').any(|v|matches!(v,"no-new-privileges"|"no-new-privileges=true")))
+        // Docker's inspect template receives null for unset CapAdd, PidMode and
+        // optional flags. Preserve JSON types rather than applying len to null.
+        let fields = r#"{"id":{{json .Id}},"running":{{json .State.Running}},"network":{{json .HostConfig.NetworkMode}},"privileged":{{json .HostConfig.Privileged}},"read_only":{{json .HostConfig.ReadonlyRootfs}},"mounted":{{if .Mounts}}true{{else}}false{{end}},"networks":{{len .NetworkSettings.Networks}},"cap_add":{{if .HostConfig.CapAdd}}true{{else}}false{{end}},"cap_drop":{{json .HostConfig.CapDrop}},"security":{{json .HostConfig.SecurityOpt}},"pid":{{json .HostConfig.PidMode}},"ipc":{{json .HostConfig.IpcMode}}}"#;
+        let raw = self
+            .run(&[
+                "inspect",
+                "--type",
+                "container",
+                "--format",
+                fields,
+                &self.companion.id,
+            ])
+            .map_err(|_| Error::Profile("cannot inspect the local companion"))?;
+        let p: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|_| Error::Profile("invalid Docker inspection response"))?;
+        if p["id"] != self.companion.id || p["running"] != true {
+            return Err(Error::Profile("companion instance is absent or stopped"));
+        }
+        if p["network"] != "none"
+            || p["networks"] != 1
+            || !matches!(p["pid"].as_str(), None | Some("" | "private"))
+            || !matches!(p["ipc"].as_str(), Some("private" | "none"))
         {
-            return Err(Error::NoIsolation);
+            return Err(Error::Profile(
+                "companion requires private process and IPC namespaces with network none",
+            ));
+        }
+        if p["privileged"] != false
+            || p["read_only"] != true
+            || p["mounted"] != false
+            || p["cap_add"] != false
+        {
+            return Err(Error::Profile(
+                "companion has mounts, writable root or excess privilege",
+            ));
+        }
+        if !p["cap_drop"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|s| matches!(s.as_str(), Some("ALL" | "CAP_ALL")))
+        }) || !p["security"].as_array().is_some_and(|items| {
+            items.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    Some("no-new-privileges" | "no-new-privileges=true" | "no-new-privileges:true")
+                )
+            })
+        }) {
+            return Err(Error::Profile(
+                "companion requires capability drop ALL and no-new-privileges",
+            ));
         }
         Ok(())
     }

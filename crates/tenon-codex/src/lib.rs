@@ -17,6 +17,8 @@ use wire::Wire;
 pub enum Error {
     #[error("no tested Codex isolation profile configured")]
     NoIsolation,
+    #[error("Codex confinement rejected: {0}")]
+    Profile(&'static str),
     #[error("unsupported Codex executable or public schema")]
     UnsupportedBinary,
     #[error("invalid isolated paths")]

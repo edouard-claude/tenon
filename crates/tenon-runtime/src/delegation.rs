@@ -29,6 +29,8 @@ pub enum Error {
     Unknown,
     #[error(transparent)]
     Adapter(tenon_codex::Error),
+    #[error(transparent)]
+    Confinement(tenon_codex::Error),
     #[error("delegated runner failed or was interrupted")]
     Failed,
     #[error("delegation store unavailable")]
@@ -38,7 +40,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Invalid => 2,
-            Self::Denied | Self::Store(tenon_store::Error::Stale) => 3,
+            Self::Denied | Self::Confinement(_) | Self::Store(tenon_store::Error::Stale) => 3,
             Self::Unknown => 5,
             _ => 4,
         }
@@ -291,11 +293,11 @@ pub async fn dispatch(
     };
     let backend = match Container::new(&binary, policy.companion, policy.wall_seconds) {
         Ok(backend) => backend,
-        Err(_) => {
+        Err(e) => {
             db.lock()
                 .map_err(|_| Error::Failed)?
                 .close_unclaimed_delegation(&seal)?;
-            return Err(Error::Denied);
+            return Err(Error::Confinement(e));
         }
     };
     let mut journal = DelegationJournal::new(db, &seal)?;
