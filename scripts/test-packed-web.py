@@ -205,6 +205,17 @@ def setup_chat(binary, home, directory, cleanup):
 kind="mlx"
 model="fixture"
 endpoint="http://127.0.0.1:{provider.server_port}/v1"
+[models.review]
+kind="mlx"
+model="review-fixture"
+endpoint="http://127.0.0.1:{provider.server_port}/v1"
+[agents.z-review]
+model="review"
+instructions="Review locally."
+[agents.z-review.limits]
+max_turns=1
+max_tokens=4096
+wall_seconds=45
 [agents.writer]
 model="fixture"
 instructions="Respond."
@@ -302,8 +313,29 @@ def atelier_keyboard(browser, origin, session, workspace):
 
 
 def chat_browser(browser, origin, provider, workspace, request, open_events):
+    browser.navigate(origin + "/profiles/agents/z-review/edit")
+    browser.wait_for("!!document.querySelector('#instructions')")
+    browser.value("#instructions", "Vérifier les modifications.")
+    browser.activate("#profile-fields button")
+    browser.wait_for("location.pathname === '/agents/z-review'")
+    agent = request("/v1/agents/z-review")[0]["definition"]
+    assert agent["instructions"] == "Vérifier les modifications." and agent["model"] == "review"
+    browser.navigate(origin + "/profiles/models/review/edit")
+    browser.wait_for("!!document.querySelector('#profile-model')")
+    browser.value("#profile-model","review-fixture-edited")
+    browser.activate("#profile-fields button")
+    browser.wait_for("location.pathname === '/models/review'")
+    model = request("/v1/models/review")[0]["definition"]
+    assert model["model"] == "review-fixture-edited" and model["kind"] == "mlx"
     browser.navigate(origin + "/sessions/-/new")
     browser.wait_for("!!document.querySelector('#workspace')")
+    browser.wait_for("!!document.querySelector('[data-atelier-ready]')")
+    browser.value("#session-model", "review")
+    browser.evaluate("document.querySelector('#session-model').dispatchEvent(new Event('change'))")
+    assert browser.evaluate("document.querySelector('#session-profile').value") == "z-review"
+    browser.value("#session-profile", "writer")
+    browser.evaluate("document.querySelector('#session-profile').dispatchEvent(new Event('change'))")
+    assert browser.evaluate("document.querySelector('#session-model').value") == "fixture"
     browser.value("#workspace", workspace)
     browser.activate("main button")
     browser.wait_for("!!document.querySelector('#composer')")

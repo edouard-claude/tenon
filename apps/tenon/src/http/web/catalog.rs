@@ -305,9 +305,9 @@ fn profiles(api: &Api, s: &Session, q: After, agents: bool) -> Result<Response> 
         return Err(invalid());
     }
     let (title, group) = if agents {
-        ("Agent profiles", "agents")
+        ("Profils d’agents", "agents")
     } else {
-        ("Model profiles", "models")
+        ("Profils de modèles", "models")
     };
     let mut entries: Vec<(String, String)> = match api.config() {
         Some(revision) if agents => revision
@@ -378,6 +378,38 @@ struct ModelProfile<'a> {
     action: &'static str,
     revision: &'a str,
 }
+fn model_action(action: &'static str) -> &'static str {
+    match action {
+        "use the verified Linux x86_64 Docker delegation profile" => {
+            "Utilisez le profil de délégation Docker vérifié sur Linux x86_64."
+        }
+        "configure the review_isolation sandbox profile" => {
+            "Configurez le profil de confinement review_isolation."
+        }
+        "install the pinned Linux Codex executable at the configured absolute path" => {
+            "Installez la version épinglée de Codex au chemin absolu configuré."
+        }
+        "install Docker and start the local engine for the isolated companion" => {
+            "Installez Docker et démarrez son moteur local pour le compagnon isolé."
+        }
+        "run models probe to verify the binary, then select an isolated companion with delegate prepare" => {
+            "Vérifiez le binaire avec tenon models probe, puis choisissez un compagnon avec tenon delegate prepare."
+        }
+        "set the configured process secret" => {
+            "Fournissez le secret configuré dans l’environnement du serveur."
+        }
+        "use a credential-free loopback MLX profile" => {
+            "Utilisez un profil MLX sur la boucle locale sans identifiant."
+        }
+        "start the local MLX service with this model, then run models probe" => {
+            "Démarrez le service MLX local avec ce modèle, puis lancez tenon models probe."
+        }
+        "run models probe for catalog availability" => {
+            "Vérifiez le catalogue avec tenon models probe."
+        }
+        detail => detail,
+    }
+}
 async fn model(
     State(api): State<Api>,
     Extension(s): Extension<Session>,
@@ -393,7 +425,7 @@ async fn model(
         model: &m.model,
         tools: m.tools,
         status,
-        action,
+        action: model_action(action),
         revision: cfg.revision(),
     })
 }

@@ -1031,6 +1031,35 @@ fn settings_editor_checks_session_revision_and_secret_references() {
         ],
     );
     assert_eq!(stale.status, 412);
+    let editor = server.browse("GET", path, &cookie, &[]);
+    assert!(
+        editor
+            .body
+            .as_str()
+            .unwrap()
+            .contains("Instructions du profil")
+    );
+    let quick = |base: &str, key: &str, model: &str| {
+        server.browse(
+            "POST",
+            path,
+            &cookie,
+            &[
+                ("csrf", hidden(&editor, "csrf")),
+                ("base", base),
+                ("key", key),
+                ("source", &body),
+                ("instructions", "Conserver la casse et les capacités."),
+                ("profile_model", model),
+            ],
+        )
+    };
+    let id = agent["model"].as_str().unwrap().to_owned();
+    assert_eq!(quick(hidden(&editor, "base"), KEY_B, "absent").status, 422);
+    assert_eq!(quick(hidden(&editor, "base"), KEY_C, &id).status, 303);
+    assert_eq!(quick(hidden(&editor, "base"), KEY_D, &id).status, 412);
+    agent["instructions"] = json!("Conserver la casse et les capacités.");
+    assert_eq!(server.get("/v1/agents/reviewer").body["definition"], agent);
     let model_page = server.browse("GET", "/profiles/models/-/new", &cookie, &[]);
     let m = json!({"kind":"openrouter","model":"missing-credential","endpoint":"https://openrouter.ai/api/v1","secret_ref":"missing_test_secret"});
     let form = |source| {

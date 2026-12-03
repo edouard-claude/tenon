@@ -40,8 +40,14 @@ struct Editor<'a> {
     key: String,
     source: String,
     error: &'a str,
+    quick: bool,
+    models: Vec<String>,
+    selected: String,
+    instructions: String,
+    quick_key: String,
 }
 fn render(
+    api: &Api,
     session: &Session,
     editor: Form,
     group: &str,
@@ -50,13 +56,34 @@ fn render(
     error: Option<&ApiError>,
 ) -> Result<Response> {
     let title = match (group, new_name) {
-        ("agents", true) => "New agent profile",
-        ("agents", false) => "Edit agent profile",
-        ("models", true) => "New model profile",
-        ("models", false) => "Edit model profile",
-        _ => "Settings",
+        ("agents", true) => "Créer un profil d’agent",
+        ("agents", false) => "Modifier le profil d’agent",
+        ("models", true) => "Créer un profil de modèle",
+        ("models", false) => "Modifier le profil de modèle",
+        _ => "Paramètres",
+    };
+    let definition: Option<Value> = if !new_name && group != "settings" {
+        serde_json::from_str(&editor.source).ok()
+    } else {
+        None
+    };
+    let quick = definition.is_some();
+    let field = |key: &str| {
+        definition
+            .as_ref()
+            .and_then(|v| v[key].as_str())
+            .unwrap_or_default()
+            .to_owned()
     };
     let mut response = html(&Editor {
+        quick,
+        selected: field("model"),
+        instructions: field("instructions"),
+        quick_key: random()?,
+        models: api
+            .config()
+            .map(|c| c.config().models.keys().cloned().collect())
+            .unwrap_or_default(),
         page: page(
             title,
             if group == "settings" {
@@ -73,7 +100,17 @@ fn render(
         base: editor.base,
         key: editor.key,
         source: editor.source,
-        error: error.map_or("", |e| e.2),
+        error: error.map_or("", |e| match e.0 {
+            StatusCode::PRECONDITION_FAILED => {
+                "La configuration a changé depuis l’ouverture du formulaire."
+            }
+            StatusCode::CONFLICT => "Cette clé a déjà servi pour une autre modification.",
+            StatusCode::PAYLOAD_TOO_LARGE => "La définition dépasse la taille autorisée.",
+            StatusCode::UNPROCESSABLE_ENTITY => {
+                "Vérifiez le JSON, les références de modèles et les adresses des services."
+            }
+            _ => "Impossible d’enregistrer cette modification.",
+        }),
     })?;
     if let Some(e) = error {
         *response.status_mut() = e.0;
@@ -89,10 +126,14 @@ struct Form {
     #[serde(default)]
     name: String,
     source: String,
+    instructions: Option<String>,
+    profile_model: Option<String>,
 }
 fn initial(name: &str, base: String, body: &Value) -> Result<Form> {
     Ok(Form {
         csrf: String::new(),
+        instructions: None,
+        profile_model: None,
         name: name.into(),
         base,
         key: random()?,
@@ -105,6 +146,7 @@ async fn settings_page(
 ) -> Result<Response> {
     let v = settings::fresh(&api, Some(s.clone()), Target::Settings).await?;
     render(
+        &api,
         &s,
         initial("", v.revision, &v.body)?,
         "settings",
@@ -128,7 +170,7 @@ async fn new_profile(
                 .keys()
                 .next()
                 .cloned()
-                .unwrap_or_else(|| "local".into());
+                .unwrap_or_default();
             json!({"model":model,"instructions":"","limits":{"max_turns":1,"max_tokens":8192,"wall_seconds":60}})
         }
         "models" => {
@@ -137,6 +179,7 @@ async fn new_profile(
         _ => return Err(super::not_found()),
     };
     render(
+        &api,
         &s,
         initial("", "*".into(), &default)?,
         &group,
@@ -152,6 +195,7 @@ async fn edit(
 ) -> Result<Response> {
     let v = settings::fresh(&api, Some(s.clone()), target(&group, &id)?).await?;
     render(
+        &api,
         &s,
         initial(&id, v.revision, &v.body["definition"])?,
         &group,
@@ -199,7 +243,24 @@ async fn save(
         return Err(invalid());
     };
     let outcome = match tenon_protocol::json::parse_strict(data.source.as_bytes()) {
-        Ok(v) => settings::save(&api, Some(s.clone()), which, expected, data.key.clone(), v).await,
+        Ok(mut v) => {
+            if data.instructions.is_some() || data.profile_model.is_some() {
+                let fields = v.as_object_mut().ok_or_else(invalid)?;
+                if create || group == "settings" {
+                    return Err(invalid());
+                }
+                let model = data.profile_model.take().ok_or_else(invalid)?;
+                match (group.as_str(), data.instructions.take()) {
+                    ("agents", Some(text)) => {
+                        fields.insert("instructions".into(), Value::String(text));
+                    }
+                    ("models", None) => {}
+                    _ => return Err(invalid()),
+                }
+                fields.insert("model".into(), Value::String(model));
+            }
+            settings::save(&api, Some(s.clone()), which, expected, data.key.clone(), v).await
+        }
         Err(_) => Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_json",
@@ -210,7 +271,7 @@ async fn save(
         Ok(_) => Ok(Redirect::to(&destination).into_response()),
         Err(e) => {
             data.source.clear();
-            render(&s, data, &group, action, create, Some(&e))
+            render(&api, &s, data, &group, action, create, Some(&e))
         }
     }
 }
