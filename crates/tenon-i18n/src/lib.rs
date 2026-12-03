@@ -1,6 +1,7 @@
 //! Languages shared by server-rendered pages and browser interactions.
 
 mod run_state;
+mod workflow;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Locale {

@@ -2353,6 +2353,9 @@ dependencies = [
 [[package]]
 name = "tenon-i18n"
 version = "1.0.0"
+dependencies = [
+ "tenon-kernel",
+]
 
 [[package]]
 name = "tenon-inference"

@@ -996,7 +996,8 @@ async fn save(
         Err(e) => {
             let locale = session.navigation.locale;
             let message = match &e {
-                DefinitionError::Graph(_) | DefinitionError::Schema(_) => e.to_string(),
+                DefinitionError::Graph(graph) => locale.workflow_error(graph),
+                DefinitionError::Schema(path) => format!("{} {path}", locale.text("Invalid workflow at", "Workflow invalide à l’emplacement")),
                 DefinitionError::NameMismatch => locale.text("The name must match the workflow id.", "Le nom doit correspondre à l’identifiant du workflow.").into(),
                 DefinitionError::Precondition if changes.revision.is_empty() => locale.text("A workflow with this name already exists. Open its editor to replace the definition.", "Un workflow porte déjà ce nom. Ouvrez son éditeur pour remplacer la définition.").into(),
                 DefinitionError::Precondition => locale.text("A newer revision exists. Copy your edits before loading the current revision.", "Une révision plus récente existe. Copiez vos modifications avant de la charger.").into(),
