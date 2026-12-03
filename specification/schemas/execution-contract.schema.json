@@ -44,7 +44,14 @@
         ],
         "additionalProperties": false
       },
-      "minItems": 1
+      "minItems": 1,
+      "contains": {
+        "properties": {
+          "mandatory": {
+            "const": true
+          }
+        }
+      }
     },
     "max_corrections": {
       "type": "integer",

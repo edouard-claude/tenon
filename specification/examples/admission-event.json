@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "run_id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "seq": "1",
+  "generation": "0",
+  "projection_delta_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+  "kind": "run.transition",
+  "at": "2026-12-03T10:00:00Z",
+  "data": {
+    "from": null,
+    "to": "queued",
+    "reason": "admitted",
+    "pinned_revisions": {
+      "profile": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  }
+}

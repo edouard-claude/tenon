@@ -63,6 +63,19 @@
                     "pointer"
                   ],
                   "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "input_pointer": {
+                      "type": "string",
+                      "pattern": "^(/.*)?$"
+                    }
+                  },
+                  "required": [
+                    "input_pointer"
+                  ],
+                  "additionalProperties": false
                 }
               ]
             }

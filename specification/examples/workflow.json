@@ -3,12 +3,43 @@
   "id": "review",
   "max_parallel": 1,
   "nodes": [
-    {"id":"review","kind":"agent","target":"reviewer","inputs":{"text":{"literal":"Review the example proposal."}}},
-    {"id":"approval","kind":"gate","target":"Approve synthesis of this review?"},
-    {"id":"summary","kind":"agent","target":"reviewer","inputs":{"text":{"node":"review","pointer":""}}}
+    {
+      "id": "review",
+      "kind": "agent",
+      "target": "reviewer",
+      "inputs": {
+        "text": {
+          "input_pointer": "/proposal"
+        }
+      }
+    },
+    {
+      "id": "approval",
+      "kind": "gate",
+      "target": "Approve synthesis of this review?"
+    },
+    {
+      "id": "summary",
+      "kind": "agent",
+      "target": "reviewer",
+      "inputs": {
+        "text": {
+          "node": "review",
+          "pointer": ""
+        }
+      }
+    }
   ],
   "edges": [
-    {"from":"review","to":"approval","on":"success"},
-    {"from":"approval","to":"summary","on":"success"}
+    {
+      "from": "review",
+      "to": "approval",
+      "on": "success"
+    },
+    {
+      "from": "approval",
+      "to": "summary",
+      "on": "success"
+    }
   ]
 }

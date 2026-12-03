@@ -19,7 +19,16 @@
     },
     "kind": {
       "type": "string",
-      "pattern": "^[a-z_]+\\.[a-z_]+$"
+      "enum": [
+        "run.transition",
+        "attempt.transition",
+        "effect.transition",
+        "node.transition",
+        "approval.decision",
+        "workspace.checkpoint",
+        "verification.result",
+        "message.finalized"
+      ]
     },
     "at": {
       "type": "string",
@@ -35,6 +44,10 @@
     "effect_id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "projection_delta_ref": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     }
   },
   "required": [
@@ -44,7 +57,545 @@
     "generation",
     "kind",
     "at",
-    "data"
+    "data",
+    "projection_delta_ref"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "run.transition"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "queued",
+                      "running",
+                      "awaiting_approval",
+                      "verifying",
+                      "cancelling",
+                      "interrupted",
+                      "blocked_unknown",
+                      "succeeded",
+                      "failed",
+                      "cancelled"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "to": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "awaiting_approval",
+                  "verifying",
+                  "cancelling",
+                  "interrupted",
+                  "blocked_unknown",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "pinned_revisions": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "from": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "pinned_revisions"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "attempt.transition"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "created",
+                      "active",
+                      "completed",
+                      "aborted",
+                      "lost"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "to": {
+                "type": "string",
+                "enum": [
+                  "created",
+                  "active",
+                  "completed",
+                  "aborted",
+                  "lost"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "adapter_revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "runner_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "reason",
+              "adapter_revision"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "effect.transition"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "prepared",
+                      "awaiting_approval",
+                      "authorized",
+                      "denied",
+                      "intent_recorded",
+                      "dispatching",
+                      "unsent",
+                      "succeeded",
+                      "failed",
+                      "unknown"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "to": {
+                "type": "string",
+                "enum": [
+                  "prepared",
+                  "awaiting_approval",
+                  "authorized",
+                  "denied",
+                  "intent_recorded",
+                  "dispatching",
+                  "unsent",
+                  "succeeded",
+                  "failed",
+                  "unknown"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "effect_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "seal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "receipt_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "reason",
+              "effect_id",
+              "seal"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "node.transition"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "pending",
+                      "ready",
+                      "running",
+                      "waiting_gate",
+                      "blocked_unknown",
+                      "skipped",
+                      "succeeded",
+                      "failed",
+                      "cancelled"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "to": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "ready",
+                  "running",
+                  "waiting_gate",
+                  "blocked_unknown",
+                  "skipped",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "workflow_revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "node_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "ordinal": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})$"
+              },
+              "output_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "reason",
+              "workflow_revision",
+              "node_id",
+              "ordinal"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "approval.decision"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "effect_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "approval_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "seal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "grant",
+                  "deny"
+                ]
+              },
+              "principal": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "effect_id",
+              "approval_id",
+              "seal",
+              "decision",
+              "principal",
+              "expires_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "workspace.checkpoint"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "workspace_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "checkpoint": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "source_checkpoint": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "workspace_id",
+              "revision",
+              "checkpoint"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "verification.result"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "contract_revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "verifier_revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "candidate_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "correction_ordinal": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})$"
+              },
+              "criteria": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "criterion_id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pass",
+                        "fail",
+                        "inconclusive"
+                      ]
+                    },
+                    "evidence_refs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
+                  },
+                  "required": [
+                    "criterion_id",
+                    "status",
+                    "evidence_refs"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "contract_revision",
+              "verifier_revision",
+              "candidate_ref",
+              "correction_ordinal",
+              "criteria"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "message.finalized"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "message_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "assistant",
+                  "tool"
+                ]
+              },
+              "content_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "tool_call_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "session_id",
+              "message_id",
+              "role",
+              "content_ref"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
 }

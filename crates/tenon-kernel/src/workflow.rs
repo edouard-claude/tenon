@@ -90,15 +90,20 @@ pub fn order(workflow: &Workflow) -> Result<Vec<&str>, InvalidWorkflow> {
 
     for node in &workflow.nodes {
         for (input, binding) in &node.inputs {
-            if let Binding::Output {
-                node: source,
-                pointer,
-            } = binding
-                && (!ancestors
-                    .get(node.id.as_str())
-                    .is_some_and(|parents| parents.contains(source.as_str()))
-                    || !valid_pointer(pointer))
-            {
+            let valid = match binding {
+                Binding::Literal { .. } => true,
+                Binding::Input { input_pointer } => valid_pointer(input_pointer),
+                Binding::Output {
+                    node: source,
+                    pointer,
+                } => {
+                    valid_pointer(pointer)
+                        && ancestors
+                            .get(node.id.as_str())
+                            .is_some_and(|parents| parents.contains(source.as_str()))
+                }
+            };
+            if !valid {
                 return Err(InvalidWorkflow::Binding {
                     node: node.id.clone(),
                     input: input.clone(),

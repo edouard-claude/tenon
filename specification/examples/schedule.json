@@ -1,8 +1,13 @@
 {
   "workflow_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "workspace_id": "ws_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-  "inputs": {},
-  "trigger": {"cron":"0 8 * * 1-5","timezone":"Indian/Reunion"},
+  "inputs": {
+    "proposal": "Review the example proposal."
+  },
+  "trigger": {
+    "cron": "0 8 * * 1-5",
+    "timezone": "Indian/Reunion"
+  },
   "misfire": "latest",
   "lookback_seconds": 3600,
   "enabled": false

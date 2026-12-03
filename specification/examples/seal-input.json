@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "principal": "actor_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "workspace_id": "ws_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "workspace_revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "run_id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "generation": "1",
+  "effect_id": "fx_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "operation": "workspace.write",
+  "args": {
+    "path": "fixture.txt",
+    "content_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+    "expected_digest": null
+  },
+  "adapter_id": "files",
+  "adapter_revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "policy_revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "capabilities": [
+    "workspace_write"
+  ],
+  "expires_at": "2026-12-04T00:00:00Z",
+  "idempotency": "opaque"
+}
