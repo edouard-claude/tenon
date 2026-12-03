@@ -969,3 +969,45 @@ wall_seconds=12
         );
     }
 }
+
+#[test]
+fn a_replaced_agent_profile_quiesces_a_waiting_workflow_without_dispatch() {
+    use tenon_runtime::{config::ConfigRevision, workflow};
+    let dir = tempfile::tempdir().unwrap();
+    let definition = json!({"version":1,"id":"review","max_parallel":1,"nodes":[gate("approval",json!({})),
+        {"id":"read","kind":"agent","target":"reader","inputs":{"text":{"literal":"hello"}}}],
+        "edges":[{"from":"approval","to":"read","on":"success"}]});
+    let (home, workspace, revision) = setup(dir.path(), &definition);
+    let path = dir.path().join("configured.toml");
+    let config = "version=1\n[models.local]\nkind='mlx'\nmodel='fixture'\nendpoint='http://127.0.0.1:9/v1'\n[agents.reader]\nmodel='local'\ninstructions='read'\n[agents.reader.limits]\nmax_tokens=512\nmax_turns=1\nwall_seconds=20\n";
+    fs::write(&path, config).unwrap();
+    let initial = ConfigRevision::load(&path).unwrap();
+    let mut store = tenon_store::Store::open(&home).unwrap();
+    let parent = workflow::admit_with_config(
+        &mut store,
+        "review",
+        &revision,
+        &workspace.parse().unwrap(),
+        json!({}),
+        Some(&initial),
+    )
+    .unwrap();
+    assert_eq!(
+        workflow::advance_with_config(&mut store, &parent, None, Some(&initial)).unwrap()["state"],
+        "awaiting_approval"
+    );
+    fs::write(
+        &path,
+        config.replace("instructions='read'", "instructions='changed'"),
+    )
+    .unwrap();
+    let updated = ConfigRevision::load(&path).unwrap();
+    assert!(matches!(
+        workflow::advance_with_config(&mut store, &parent, None, Some(&updated)),
+        Err(workflow::Error::Denied)
+    ));
+    let result = workflow::advance_with_config(&mut store, &parent, None, Some(&updated)).unwrap();
+    assert_eq!(result["state"], "cancelled");
+    assert_eq!(result["pending_children"], json!([]));
+    assert!(store.workflow_child(&parent, "read", 1).unwrap().is_none());
+}

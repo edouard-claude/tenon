@@ -160,7 +160,7 @@ impl Store {
     }
 
     /// Run only managed workflows. Active gates yield unless cancellation or a sealed
-    /// tool result requires another pass. Each scan visits at most one parent.
+    /// tool result or a waiting gate deadline requires another pass. Each scan visits one parent.
     pub fn next_managed_workflow(
         &self,
         after: Option<&tenon_core::RunId>,
@@ -170,13 +170,10 @@ impl Store {
             "SELECT v.run_id FROM views v WHERE v.collection='run' AND v.key=v.run_id
              AND (EXISTS (SELECT 1 FROM workflow_sessions w WHERE w.run_id=v.run_id)
                   OR EXISTS (SELECT 1 FROM fires f WHERE f.run_id=v.run_id))
-             AND v.run_id>?1 AND (json_extract(v.value,'$.state') IN ('running','verifying','cancelling')
+             AND v.run_id>?1 AND (json_extract(v.value,'$.state') IN ('running','verifying','cancelling','awaiting_approval')
                 OR (json_extract(v.value,'$.state')='queued' AND
                     (SELECT count(*) FROM (SELECT 1 FROM views a WHERE a.collection='run' AND a.key=a.run_id
-                     AND json_extract(a.value,'$.attempt_active')=1 LIMIT ?2))<?2)
-                OR (json_extract(v.value,'$.state')='awaiting_approval' AND EXISTS (
-                    SELECT 1 FROM views e WHERE e.run_id=v.run_id AND e.collection='effect'
-                    AND json_extract(e.value,'$.to') IN ('authorized','denied','succeeded','failed'))))
+                     AND json_extract(a.value,'$.attempt_active')=1 LIMIT ?2))<?2))
              ORDER BY v.run_id LIMIT 1",params![after.map_or("",tenon_core::RunId::as_str),max_active],|r|r.get(0)).optional()?;
         id.map(|v| v.parse().map_err(|_| Error::Invalid.into()))
             .transpose()

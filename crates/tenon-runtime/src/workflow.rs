@@ -841,10 +841,28 @@ pub fn advance_with_config(
         .ok_or(Error::Stale)?;
     let s = scope(store, run, &admission)?;
     let def = definition(store, &s)?;
-    if let Err(err) = validate(&s, def.workflow(), store, cfg) {
-        if store.run_projection(run)?.state == Some(RunState::Queued) {
-            transition(store, run, RunState::Running, "workflow_claim")?;
-            transition(store, run, RunState::Failed, "launch_rejected")?;
+    let state = store.run_projection(run)?.state.ok_or(Error::Stale)?;
+    // Cleanup cannot dispatch new work. A changed policy must still permit us
+    // to stop descendants and settle or quarantine their original effects.
+    if !matches!(state, RunState::Cancelling | RunState::BlockedUnknown)
+        && let Err(err) = validate(&s, def.workflow(), store, cfg)
+    {
+        match state {
+            RunState::Queued => {
+                transition(store, run, RunState::Running, "workflow_claim")?;
+                transition(store, run, RunState::Failed, "launch_rejected")?;
+            }
+            RunState::Running | RunState::AwaitingApproval | RunState::Verifying
+                if matches!(err, Error::Denied) && cfg.is_some() =>
+            {
+                transition(
+                    store,
+                    run,
+                    RunState::Cancelling,
+                    "workflow_authority_revoked",
+                )?;
+            }
+            _ => {}
         }
         return Err(err);
     }
