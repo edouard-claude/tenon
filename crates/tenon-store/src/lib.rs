@@ -58,7 +58,7 @@ pub enum Error {
     Transition(#[from] tenon_kernel::InvalidTransition),
 }
 
-pub const STORE_VERSION: i64 = 5;
+pub const STORE_VERSION: i64 = 6;
 pub mod workspaces;
 
 pub struct Store {

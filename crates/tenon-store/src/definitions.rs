@@ -30,6 +30,10 @@ pub enum DefinitionError {
     Schema(String),
     #[error(transparent)]
     Graph(#[from] InvalidWorkflow),
+    #[error("idempotency key reused for another request")]
+    IdempotencyConflict,
+    #[error("request and resource name differ")]
+    NameMismatch,
     #[error("workflow or revision not found")]
     NotFound,
     #[error("expected revision does not match the current resource")]
@@ -199,37 +203,7 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = &definition.workflow.id;
-        let current = head(&tx, id)?;
-        if current.as_deref() != expected {
-            return Err(DefinitionError::Precondition);
-        }
-
-        tx.execute("INSERT INTO workflow_revisions(id,revision,definition) VALUES(?1,?2,?3) ON CONFLICT(id,revision) DO NOTHING",
-            params![id,definition.revision,definition.canonical])?;
-        tx.execute("INSERT INTO workflow_heads(id,revision) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision",
-            params![id,definition.revision])?;
-        let mut positions = if current.is_some() {
-            load_layout(&tx, id)?.definition.positions
-        } else {
-            BTreeMap::new()
-        };
-        let nodes: BTreeSet<_> = definition
-            .workflow
-            .nodes
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect();
-        positions.retain(|node, _| nodes.contains(node.as_str()));
-        save_layout(
-            &tx,
-            id,
-            Layout {
-                workflow_revision: definition.revision.clone(),
-                positions,
-            },
-        )?;
-        let view = load_workflow(&tx, id, &definition.revision)?;
+        let view = publish(&tx, definition, expected)?;
         tx.commit()?;
         Ok(view)
     }
@@ -292,26 +266,167 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = head(&tx, id)?.ok_or(DefinitionError::NotFound)?;
-        if layout.workflow_revision != current {
-            return Err(DefinitionError::WorkflowChanged);
-        }
-        if load_layout(&tx, id)?.revision != expected {
-            return Err(DefinitionError::Precondition);
-        }
-        let definition = load_workflow(&tx, id, &current)?;
-        let workflow: Workflow = serde_json::from_value(definition.definition)?;
-        let nodes: BTreeSet<_> = workflow.nodes.iter().map(|node| node.id.as_str()).collect();
-        for (node, position) in &layout.positions {
-            if !nodes.contains(node.as_str())
-                || !(-100_000..=100_000).contains(&position.x)
-                || !(-100_000..=100_000).contains(&position.y)
-            {
-                return Err(DefinitionError::Position(node.clone()));
-            }
-        }
-        let view = save_layout(&tx, id, layout)?;
+        let view = replace_layout(&tx, id, expected, layout)?;
         tx.commit()?;
         Ok(view)
+    }
+}
+
+fn publish(
+    db: &Connection,
+    definition: &WorkflowDefinition,
+    expected: Option<&str>,
+) -> Result<WorkflowView, DefinitionError> {
+    let id = &definition.workflow.id;
+    let current = head(db, id)?;
+    if current.as_deref() != expected {
+        return Err(DefinitionError::Precondition);
+    }
+
+    db.execute("INSERT INTO workflow_revisions(id,revision,definition) VALUES(?1,?2,?3) ON CONFLICT(id,revision) DO NOTHING",
+            params![id,definition.revision,definition.canonical])?;
+    db.execute("INSERT INTO workflow_heads(id,revision) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision",
+            params![id,definition.revision])?;
+    let mut positions = if current.is_some() {
+        load_layout(db, id)?.definition.positions
+    } else {
+        BTreeMap::new()
+    };
+    let nodes: BTreeSet<_> = definition
+        .workflow
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    positions.retain(|node, _| nodes.contains(node.as_str()));
+    save_layout(
+        db,
+        id,
+        Layout {
+            workflow_revision: definition.revision.clone(),
+            positions,
+        },
+    )?;
+    load_workflow(db, id, &definition.revision)
+}
+
+fn replace_layout(
+    db: &Connection,
+    id: &str,
+    expected: &str,
+    layout: Layout,
+) -> Result<LayoutView, DefinitionError> {
+    let current = head(db, id)?.ok_or(DefinitionError::NotFound)?;
+    if layout.workflow_revision != current {
+        return Err(DefinitionError::WorkflowChanged);
+    }
+    if load_layout(db, id)?.revision != expected {
+        return Err(DefinitionError::Precondition);
+    }
+    let definition = load_workflow(db, id, &current)?;
+    let workflow: Workflow = serde_json::from_value(definition.definition)?;
+    let nodes: BTreeSet<_> = workflow.nodes.iter().map(|node| node.id.as_str()).collect();
+    for (node, position) in &layout.positions {
+        if !nodes.contains(node.as_str())
+            || !(-100_000..=100_000).contains(&position.x)
+            || !(-100_000..=100_000).contains(&position.y)
+        {
+            return Err(DefinitionError::Position(node.clone()));
+        }
+    }
+    save_layout(db, id, layout)
+}
+
+#[derive(Clone, Copy)]
+pub enum WorkflowResource {
+    Definition,
+    Layout,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MutationResult {
+    pub status: u16,
+    pub etag: String,
+    pub body: Value,
+}
+
+impl Store {
+    /// Called after authenticating and authorizing the principal for this resource.
+    /// Caches the exact success in the transaction that advances its head.
+    pub fn put_workflow_resource(
+        &mut self,
+        principal: &tenon_core::PrincipalId,
+        name: &str,
+        resource: WorkflowResource,
+        key: &str,
+        expected: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<MutationResult, DefinitionError> {
+        if bytes.len() > MAX_BYTES {
+            return Err(DefinitionError::Size);
+        }
+        let raw = json::parse_strict(bytes)?;
+        let path = match resource {
+            WorkflowResource::Definition => format!("/v1/workflows/{name}"),
+            WorkflowResource::Layout => format!("/v1/workflows/{name}/layout"),
+        };
+        let fingerprint = format!(
+            "{:x}",
+            Sha256::digest(json::canonical(&serde_json::json!([
+                "PUT", path, expected, raw
+            ]))?)
+        );
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM idempotency WHERE expires_at <= unixepoch()",
+            [],
+        )?;
+        if let Some((digest,reply))=tx.query_row(
+            "SELECT fingerprint,reply FROM idempotency WHERE actor=?1 AND operation=?2 AND key=?3",
+            params![principal.as_str(),path,key], |row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))).optional()? {
+            if digest!=fingerprint { return Err(DefinitionError::IdempotencyConflict); }
+            return Ok(serde_json::from_str(&reply)?);
+        }
+        let reply = match resource {
+            WorkflowResource::Definition => {
+                let definition = WorkflowDefinition::parse(bytes)?;
+                if definition.workflow().id != name {
+                    return Err(DefinitionError::NameMismatch);
+                }
+                let view = publish(&tx, &definition, expected)?;
+                MutationResult {
+                    status: if expected.is_none() { 201 } else { 200 },
+                    etag: view.revision.clone(),
+                    body: serde_json::to_value(view)?,
+                }
+            }
+            WorkflowResource::Layout => {
+                let view = replace_layout(
+                    &tx,
+                    name,
+                    expected.ok_or(DefinitionError::Precondition)?,
+                    serde_json::from_value(raw)?,
+                )?;
+                MutationResult {
+                    status: 200,
+                    etag: view.revision.clone(),
+                    body: serde_json::to_value(view)?,
+                }
+            }
+        };
+        tx.execute(
+            "INSERT INTO idempotency VALUES(?1,?2,?3,?4,?5,unixepoch()+86400)",
+            params![
+                principal.as_str(),
+                path,
+                key,
+                fingerprint,
+                serde_json::to_string(&reply)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(reply)
     }
 }
