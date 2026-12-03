@@ -1,6 +1,6 @@
 # Supervised commands
 
-A local operator registers a named profile and approves a single sealed invocation. Linux x86_64 requires the local Docker Unix socket and the pinned BusyBox image. Install the image once on the runner.
+A local operator registers a named profile and approves a single sealed invocation. Linux x86_64 requires the local Docker Unix socket and the pinned BusyBox image. The macOS arm64 package records an approved dispatch as `unsent` before claiming it and exposes the receipt through `process status`. Install the image once on the Linux runner.
 
 ```sh
 docker pull --platform linux/amd64 docker.io/library/busybox@sha256:5624bb6777cf469b1fb50ae3f981b15d2715ee2fffaf20b9998cfb7843726835

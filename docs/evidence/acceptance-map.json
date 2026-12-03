@@ -34,15 +34,20 @@
         "assertion": "Stale runner commit and grant sequence rejected",
         "checks": [
           "rust:revision/claim_fences_each_runner_before_and_after_replacement",
-          "rust:plugin_tools/operator_approval_binds_effect_sequence_and_key"
-        ]
+          "rust:plugin_tools/operator_approval_binds_effect_sequence_and_key",
+          "rust:tenon_runtime/worker::fencing_tests::retained_worker_callback_is_fenced_before_resume_and_after_the_next_claim",
+          "rust:tui/terminal_decisions_require_the_displayed_seal_and_input"
+        ],
+        "reviewed_from": "660d656d5e53613abf354a70aef7431e3d49c5fc8245b527052b47b0b8448004"
       },
       {
         "assertion": "Contending cancel, write, generation bump and late delta have one order",
         "checks": [
-          "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome"
+          "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome",
+          "rust:tenon/http::runs::transport_tests::cancel_before_worker_claim_and_after_provider_acceptance_fences_late_text_over_http",
+          "rust:tenon_runtime/worker::fencing_tests::retained_worker_callback_is_fenced_before_resume_and_after_the_next_claim"
         ],
-        "gap": "A three-way race with independent late-delta and approval submissions is not established by the cancellation fixture."
+        "gap": "The HTTP fixture races cancellation with late text, while the retained-callback fixture fences generation replacement. A three-contender trace on one run is still missing."
       }
     ],
     "T03": [
@@ -62,9 +67,10 @@
       {
         "assertion": "Crash before notification and count external dispatches during reconstruction",
         "checks": [
-          "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries"
+          "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries",
+          "rust:tenon/http::runs::transport_tests::reconnect_after_committed_final_message_before_sse_notification_dispatches_once"
         ],
-        "gap": "The fixture exits after append before its own notification. It has no real subscriber or adapter dispatch counter."
+        "reviewed_from": "085a8595791724e6a8d9422631935b1d280e64597a3d5c0992bada49698bac0b"
       }
     ],
     "T04": [
@@ -156,8 +162,13 @@
           "rust:recovery/externally_bound_attempt_requires_reconciliation",
           "step:isolated-codex|Verify the distribution and exercise its isolated Codex adapter",
           "step:isolated-codex|Exercise sealed read-only command profiles and descendant cleanup"
-        ],
-        "gap": "The Linux supervision fixture covers SIGINT, timeout and supervisor loss. An unsupported isolation backend must also reject dispatch before launching a process."
+        ]
+      },
+      {
+        "assertion": "On macOS an approved process.run remains unsent before claim and returns the same receipt after a repeated dispatch attempt",
+        "checks": [
+          "step:rust (macos-15)|Exercise the unavailable macOS process backend"
+        ]
       }
     ],
     "T07": [
@@ -317,9 +328,11 @@
       {
         "assertion": "Resume retained SSE cursor and bound slow subscribers across retention gaps",
         "checks": [
-          "rust:sdk/embedded_and_http_admission_and_cursor_replay_match"
-        ],
-        "gap": "A forced commit/subscribe race, stale retention cursor and deliberately stalled reader need explicit measured outcomes."
+          "rust:sdk/embedded_and_http_admission_and_cursor_replay_match",
+          "rust:tenon/http::runs::transport_tests::reconnect_after_committed_final_message_before_sse_notification_dispatches_once",
+          "rust:tenon/http::sse_test::expired_sse_cursor_links_a_snapshot_and_keeps_authoritative_history",
+          "rust:tenon/http::sse_test::stalled_tcp_subscriber_is_evicted_and_resumes_after_its_last_delivered_frame"
+        ]
       }
     ],
     "T15": [
@@ -471,9 +484,14 @@
     "rust:schedules/restart_rollback_overlap_and_historical_pins": "crates/tenon-store/tests/schedules.rs",
     "rust:sdk/embedded_and_http_admission_and_cursor_replay_match": "apps/tenon/tests/sdk.rs",
     "rust:seals/rejects_invalid_inputs_and_changed_context": "crates/tenon-effects/tests/seals.rs",
+    "rust:tenon/http::runs::transport_tests::cancel_before_worker_claim_and_after_provider_acceptance_fences_late_text_over_http": "apps/tenon/src/http/runs/transport_tests.rs",
+    "rust:tenon/http::runs::transport_tests::reconnect_after_committed_final_message_before_sse_notification_dispatches_once": "apps/tenon/src/http/runs/transport_tests.rs",
+    "rust:tenon/http::sse_test::expired_sse_cursor_links_a_snapshot_and_keeps_authoritative_history": "apps/tenon/src/http/sse_test.rs",
+    "rust:tenon/http::sse_test::stalled_tcp_subscriber_is_evicted_and_resumes_after_its_last_delivered_frame": "apps/tenon/src/http/sse_test.rs",
     "rust:tenon_inference/stream::tests::malformed_or_unregistered_calls_are_never_returned": "crates/tenon-inference/src/stream.rs",
     "rust:tenon_kernel/workflow::engine::tests::all_requires_every_edge_and_skips_never_activate_always": "crates/tenon-kernel/src/workflow/engine/tests.rs",
     "rust:tenon_kernel/workflow::engine::tests::any_waits_for_all_predecessors_and_recovers_an_actual_failure": "crates/tenon-kernel/src/workflow/engine/tests.rs",
+    "rust:tenon_runtime/worker::fencing_tests::retained_worker_callback_is_fenced_before_resume_and_after_the_next_claim": "crates/tenon-runtime/src/worker/fencing_tests.rs",
     "rust:tenon_scheduler/tests::repeated_local_minute_has_distinct_utc_identities_and_missing_minute_never_fires": "crates/tenon-scheduler/src/tests.rs",
     "rust:tenon_scheduler/tests::skip_latest_overlap_pause_and_clock_rewind": "crates/tenon-scheduler/src/tests.rs",
     "rust:tenon_store/capacity_tests::disk_full_rolls_back_event_and_projection_then_allows_retry_after_restart": "crates/tenon-store/src/capacity_tests.rs",

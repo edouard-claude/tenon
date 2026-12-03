@@ -58,6 +58,9 @@ jobs:
           echo "WASM_BINDGEN=$RUNNER_TEMP/$name/wasm-bindgen" >> "$GITHUB_ENV"
       - run: cargo clippy --target wasm32-unknown-unknown -p tenon-web --locked -- -D warnings
       - run: cargo xtask dist
+      - name: Exercise the unavailable macOS process backend
+        if: runner.os == 'macOS'
+        run: python3 scripts/test-process.py target/dist/tenon --unsupported-macos
       - name: Measure the release runtime and durable journal
         run: |
           mkdir -p "$RUNNER_TEMP/tenon-measurements"

@@ -1,4 +1,5 @@
-"""Exercise registered read-only process profiles against the packed Linux binary."""
+"""Exercise declared process capabilities of a packaged binary on the CI target."""
+import argparse
 import hashlib
 import json
 import signal
@@ -9,8 +10,16 @@ import time
 from pathlib import Path
 
 IMAGE = "docker.io/library/busybox@sha256:5624bb6777cf469b1fb50ae3f981b15d2715ee2fffaf20b9998cfb7843726835"
-binary = Path(sys.argv[1]).resolve()
-subprocess.run(["docker", "pull", "--platform", "linux/amd64", IMAGE], check=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("--unsupported-macos", action="store_true")
+args = parser.parse_args()
+binary = args.binary.resolve(strict=True)
+if args.unsupported_macos:
+    if sys.platform != "darwin":
+        raise RuntimeError("the unsupported macOS fixture must run on macOS")
+else:
+    subprocess.run(["docker", "pull", "--platform", "linux/amd64", IMAGE], check=True)
 
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
@@ -48,6 +57,19 @@ with tempfile.TemporaryDirectory() as temporary:
         return content
 
     count = register("count", "word_count")
+    if args.unsupported_macos:
+        seal = prepare("count", "-c", "input.txt", cwd="nested")
+        call("process", "grant", seal)
+        assert call("process", "dispatch", seal, success=False) == 3
+        observed = call("process", "status", seal)
+        transition, receipt = observed["transition"], observed["receipt"]
+        assert transition["from"] == "authorized" and transition["to"] == "unsent"
+        assert receipt["reason"] == "profile_unavailable_or_revoked" and receipt["quiescent"]
+        assert receipt["seal"] == seal and receipt["exit_status"] is None
+        assert receipt["stdout_ref"] is None and receipt["stderr_ref"] is None
+        assert call("process", "dispatch", seal, success=False) == 3
+        assert call("process", "status", seal) == observed
+        sys.exit(0)
     register("digest", "sha256", 16)
     register("pause", "sleep")
     for bad in ("-o", "../private", "/etc/passwd", "./input.txt", "nested//input.txt", "linked"):
