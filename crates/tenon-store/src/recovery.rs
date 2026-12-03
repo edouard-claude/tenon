@@ -52,7 +52,7 @@ impl Store {
         let at: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
             r.get(0)
         })?;
-        recover_run(&tx, run, &at, &mut Default::default())?;
+        recover_run(&tx, &self.blobs, run, &at, &mut Default::default())?;
         tx.commit()?;
         Ok(())
     }
