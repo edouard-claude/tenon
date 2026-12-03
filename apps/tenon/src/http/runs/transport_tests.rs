@@ -352,7 +352,7 @@ async fn cancel_before_worker_claim_and_after_provider_acceptance_fences_late_te
     .unwrap();
     let end = active.status().await.unwrap().last_seq;
     let mut s = active.stream(Counter::default());
-    while s.cursor() < end {
+    while s.cursor().get() < end.get() {
         let e = timeout(TIME, s.next()).await.unwrap().unwrap().unwrap();
         assert!(!(e.kind == "message.finalized" && e.data["role"] == "assistant"));
     }

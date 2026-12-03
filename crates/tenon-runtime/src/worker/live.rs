@@ -34,7 +34,9 @@ impl LiveText {
         message_id: &str,
     ) -> Option<Active> {
         let mut map = self.0.lock().ok()?;
-        if map.get(id).is_some_and(|p| p.generation > generation)
+        if map
+            .get(id)
+            .is_some_and(|p| p.generation.get() > generation.get())
             || (!map.contains_key(id) && map.len() >= RUNS)
         {
             return None;
