@@ -1,0 +1,153 @@
+use crate::config::ConfigRevision;
+use serde_json::{Map, Value};
+use tenon_core::{Counter, RunId};
+use tenon_mcp::{RunCommand, ServiceError};
+use tenon_protocol::Event;
+pub use tenon_store::runs::{
+    Authority, Role, RunError, RunView, SessionView, StartRun, StartSession,
+};
+use tenon_store::{
+    Store,
+    runs::{Admission, Control, ControlRequest},
+};
+
+/// A transport authenticates its principal before binding this service. Every operation rechecks its scope.
+pub struct RunService<'a> {
+    store: &'a mut Store,
+    authority: &'a Authority,
+    config: Option<&'a ConfigRevision>,
+}
+
+impl<'a> RunService<'a> {
+    pub fn new(
+        store: &'a mut Store,
+        authority: &'a Authority,
+        config: Option<&'a ConfigRevision>,
+    ) -> Self {
+        Self {
+            store,
+            authority,
+            config,
+        }
+    }
+    pub fn start_session(
+        &mut self,
+        request: StartSession,
+        key: &str,
+    ) -> Result<SessionView, RunError> {
+        self.store
+            .create_managed_session(self.authority, request, key)
+    }
+    pub fn start_run(&mut self, request: StartRun, key: &str) -> Result<RunView, RunError> {
+        self.authority.authorize_write(self.store)?;
+        let revision = self.config.ok_or(RunError::Unavailable)?;
+        let config = revision.config();
+        let agent = config
+            .agents
+            .get(&request.agent)
+            .ok_or(RunError::Invalid("unknown agent profile"))?;
+        let model = config
+            .models
+            .get(&agent.model)
+            .ok_or(RunError::Invalid("unknown model profile"))?;
+        self.store.admit_run(
+            self.authority,
+            request,
+            key,
+            Admission {
+                config_revision: revision.revision(),
+                agent_profile: &serde_jcs::to_vec(agent)?,
+                model_profile: &serde_jcs::to_vec(model)?,
+                max_queued: config.limits.max_queued.unwrap_or(128),
+                max_input_bytes: config.limits.max_input_bytes.unwrap_or(1 << 20),
+            },
+        )
+    }
+    pub fn status(&self, id: &RunId) -> Result<RunView, RunError> {
+        self.store.run_view(self.authority, id)
+    }
+    pub fn cancel(
+        &mut self,
+        id: &RunId,
+        expected: Counter,
+        key: &str,
+    ) -> Result<RunView, RunError> {
+        self.control(id, Control::Cancel, expected, key)
+    }
+    pub fn resume(
+        &mut self,
+        id: &RunId,
+        expected: Counter,
+        key: &str,
+    ) -> Result<RunView, RunError> {
+        self.control(id, Control::Resume, expected, key)
+    }
+    fn control(
+        &mut self,
+        id: &RunId,
+        action: Control,
+        expected: Counter,
+        key: &str,
+    ) -> Result<RunView, RunError> {
+        self.store.control_run(
+            self.authority,
+            id,
+            ControlRequest {
+                action,
+                expected,
+                key,
+                config: self.config.map(ConfigRevision::revision),
+                queue_limit: self
+                    .config
+                    .and_then(|revision| revision.config().limits.max_queued)
+                    .unwrap_or(128),
+            },
+        )
+    }
+    pub fn events(&self, id: &RunId, after: Counter, limit: u16) -> Result<Vec<Event>, RunError> {
+        self.store.run_page(self.authority, id, after, limit)
+    }
+}
+
+/// Two independently generated ULIDs carry 160 random bits.
+pub fn request_key() -> String {
+    format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new())
+}
+
+impl tenon_mcp::RunService for RunService<'_> {
+    async fn execute(&mut self, command: RunCommand) -> Result<Map<String, Value>, ServiceError> {
+        let result = match command {
+            RunCommand::Start {
+                session_id,
+                agent,
+                input,
+                contract_revision,
+                idempotency_key,
+            } => self.start_run(
+                StartRun {
+                    session_id,
+                    agent,
+                    input,
+                    contract_revision,
+                },
+                &idempotency_key,
+            ),
+            RunCommand::Status { run_id } => self.status(&run_id),
+            RunCommand::Cancel {
+                run_id,
+                expected_seq,
+                idempotency_key,
+            } => self.cancel(&run_id, expected_seq, &idempotency_key),
+        }
+        .map_err(|error| match error {
+            RunError::Denied | RunError::NotFound => ServiceError::Denied,
+            RunError::Conflict(_) => ServiceError::Conflict,
+            RunError::Invalid(_) | RunError::TooLarge => ServiceError::Invalid,
+            RunError::Unknown => ServiceError::OutcomeUnknown,
+            _ => ServiceError::Unavailable,
+        })?;
+        serde_json::to_value(result)
+            .and_then(serde_json::from_value)
+            .map_err(|_| ServiceError::Unavailable)
+    }
+}

@@ -31,6 +31,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn managed_session_exists(&self, id: &SessionId) -> Result<bool, Error> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM managed_sessions WHERE id=?1)",
+            [id.as_str()],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn list_chat_sessions(
         &self,
         after: Option<&SessionId>,
@@ -42,6 +50,7 @@ impl Store {
             WHERE m.collection='message' AND json_extract(m.value,'$.session_id')>?1
               AND json_extract(a.value,'$.pinned_revisions.chat_turn') IS NOT NULL
             UNION SELECT session_id AS sid FROM session_forks WHERE session_id>?1
+            UNION SELECT id AS sid FROM managed_sessions WHERE id>?1
             ORDER BY sid LIMIT ?2",
         )?;
         let rows = stmt.query_map(

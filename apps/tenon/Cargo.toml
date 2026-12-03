@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 tenon-plugin = { path="../../crates/tenon-plugin" }
 rustix = { version="1", features=["fs"] }
+tenon-mcp = { path = "../../crates/tenon-mcp" }
 axum = { version = "0.8", default-features = false, features = ["json", "query", "http1", "tokio"] }
 base64 = "0.22"
 hmac = "0.12"
@@ -16,7 +17,7 @@ ulid = "1"
 hyper = { version = "1", features = ["server","http1"] }
 hyper-util = { version = "0.1", features = ["tokio","service"] }
 http-body-util = "0.1"
-tokio = { version = "1", features = ["rt", "net", "time", "macros", "signal", "sync"] }
+tokio = { version = "1", features = ["rt", "net", "time", "io-std", "io-util", "macros", "signal", "sync"] }
 tenon-runtime = { path = "../../crates/tenon-runtime" }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json.workspace = true

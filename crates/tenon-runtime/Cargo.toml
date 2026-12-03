@@ -20,3 +20,4 @@ tenon-store.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "time", "net"] }
 ulid = "1"
+tenon-mcp = { path = "../tenon-mcp" }
