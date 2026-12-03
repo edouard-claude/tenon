@@ -345,6 +345,9 @@ pub fn text_diff(store: &Store, id: &WorkspaceId, source: &RunId, path: &str) ->
     {
         return Ok(summary);
     }
+    Ok(line_diff(before, after))
+}
+fn line_diff(before: &str, after: &str) -> String {
     let old: Vec<_> = before.split_inclusive('\n').collect();
     let new: Vec<_> = after.split_inclusive('\n').collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -357,7 +360,7 @@ pub fn text_diff(store: &Store, id: &WorkspaceId, source: &RunId, path: &str) ->
         .count();
     let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
     if old.is_empty() && new.is_empty() {
-        return Ok("No text changes.".into());
+        return "No text changes.".into();
     }
     let mut output = format!(
         "@@ -{},{} +{},{} @@\n",
@@ -375,7 +378,52 @@ pub fn text_diff(store: &Store, id: &WorkspaceId, source: &RunId, path: &str) ->
             }
         }
     }
-    Ok(output)
+    output
+}
+
+/// Compare only the path and content identified by the current native write review.
+/// A replaced root, changed file or unavailable preimage prevents issuing a diff.
+pub fn pending_write_diff(store: &Store, run: &RunId, seal_ref: &str) -> Result<String> {
+    if store.pending_native_write(run)?.as_deref() != Some(seal_ref) {
+        return Err(Error::Conflict);
+    }
+    let seal = crate::chat::write::read_seal(store, seal_ref).map_err(|_| Error::Conflict)?;
+    let effect = seal.effect();
+    let Operation::Write {
+        path,
+        expected_digest,
+        content_ref,
+    } = &effect.operation
+    else {
+        return Err(Error::Conflict);
+    };
+    if &effect.run_id != run {
+        return Err(Error::Conflict);
+    }
+    const LIMIT: u32 = 16384;
+    let (ws, revision) = root_with_limit(store, &effect.workspace_id, LIMIT)?;
+    if revision != effect.workspace_revision {
+        return Err(Error::Conflict);
+    }
+    let current = ws.checkpoint_file(path)?;
+    if current.as_deref().map(digest) != *expected_digest {
+        return Err(Error::Conflict);
+    }
+    let next = store
+        .read_artifact_with_limit(content_ref, LIMIT)?
+        .ok_or(Error::Conflict)?;
+    let prev = current.as_deref().unwrap_or_default();
+    let (Ok(old), Ok(new)) = (std::str::from_utf8(prev), std::str::from_utf8(&next)) else {
+        return Err(Error::Invalid("binary content"));
+    };
+    if old
+        .chars()
+        .chain(new.chars())
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(Error::Invalid("binary content"));
+    }
+    Ok(line_diff(old, new))
 }
 /// The caller provides a previously reserved, durable request identity.
 pub fn checkpoint_registered(

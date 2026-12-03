@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tenon_core::{Counter, RunId, SessionId, WorkspaceId};
 use tenon_protocol::RunState;
 use tenon_runtime::{
@@ -16,6 +16,9 @@ use tenon_runtime::{
 };
 
 pub(super) struct LiveRun {
+    pub model: String,
+    pub agent: String,
+    pub activity: Vec<Activity>,
     pub attachments: Vec<tenon_store::uploads::FileInfo>,
     pub id: String,
     pub session: String,
@@ -31,6 +34,21 @@ pub(super) struct LiveRun {
     pub answer: String,
 }
 impl LiveRun {
+    pub(super) fn label(&self) -> &str {
+        match self.state.as_str() {
+            "queued" => "En file",
+            "running" => "En cours",
+            "awaiting_approval" => "En attente",
+            "succeeded" => "Terminé",
+            "failed" => "Échec",
+            "cancelled" => "Annulé",
+            "cancelling" => "Annulation",
+            "verifying" => "Vérification",
+            "blocked_unknown" => "À réconcilier",
+            "interrupted" => "Interrompu",
+            v => v,
+        }
+    }
     pub(super) fn new(view: RunView) -> Result<Self> {
         let state = serde_json::to_value(view.state).map_err(|_| unavailable())?;
         let can_cancel = matches!(
@@ -38,6 +56,9 @@ impl LiveRun {
             RunState::Queued | RunState::Running | RunState::AwaitingApproval | RunState::Verifying
         );
         Ok(Self {
+            model: String::new(),
+            agent: String::new(),
+            activity: Vec::new(),
             attachments: vec![],
             id: view.id.as_str().into(),
             session: view.session_id.as_str().into(),
@@ -56,6 +77,89 @@ impl LiveRun {
             answer: String::new(),
         })
     }
+}
+#[derive(Serialize)]
+pub(super) struct Activity {
+    pub label: &'static str,
+    pub tone: &'static str,
+    pub reason: String,
+    pub seq: u64,
+    pub at: String,
+}
+pub(super) fn activity(
+    store: &tenon_store::Store,
+    run: &RunId,
+    last: Counter,
+) -> Result<Vec<Activity>> {
+    let after =
+        Counter::try_from(last.get().saturating_sub(40).to_string()).map_err(|_| unavailable())?;
+    let mut rows = Vec::new();
+    for e in store
+        .events_after(run, after, 40)
+        .map_err(|_| unavailable())?
+    {
+        let phase = e.data.get("to").and_then(|v| v.as_str()).unwrap_or("");
+        let reason = e.data.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+        let (label, tone) = match (e.kind.as_str(), phase) {
+            ("run.transition", "queued") => ("Mise en file", ""),
+            ("run.transition", "running") => ("Exécution en cours", ""),
+            ("run.transition", "succeeded") => ("Exécution terminée", "done"),
+            ("run.transition", "cancelled") => ("Exécution annulée", ""),
+            ("run.transition", "failed") => ("Échec de l’exécution", "wait"),
+            ("run.transition", "blocked_unknown") => ("Résultat à réconcilier", "wait"),
+            ("effect.transition", "awaiting_approval") => ("Approbation requise", "wait"),
+            ("effect.transition", "succeeded") if reason == "workspace_read_result" => {
+                ("Fichier lu", "done")
+            }
+            ("effect.transition", "succeeded") if reason == "native_write_result" => {
+                ("Fichier écrit", "done")
+            }
+            ("effect.transition", "succeeded") => ("Opération terminée", "done"),
+            ("effect.transition", "failed" | "unsent" | "unknown") => {
+                ("Opération interrompue", "wait")
+            }
+            ("approval.decision", _) => ("Décision enregistrée", "done"),
+            ("node.transition", _) => ("Transition de tâche", ""),
+            ("verification.result", _) => ("Vérification enregistrée", "done"),
+            ("workspace.checkpoint", _) => ("Checkpoint enregistré", "done"),
+            _ => continue,
+        };
+        rows.push(Activity {
+            label,
+            tone,
+            reason: if reason.is_empty() {
+                e.kind
+            } else {
+                reason.into()
+            },
+            seq: e.seq.get(),
+            at: e.at,
+        });
+    }
+    if rows.len() > 12 {
+        rows.drain(..rows.len() - 12);
+    }
+    Ok(rows)
+}
+
+pub(super) async fn activity_view(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<RunId>,
+) -> Result<axum::Json<serde_json::Value>> {
+    api.operator(Some(Extension(session)), move |db| {
+        let auth =
+            tenon_runtime::runs::Authority::local(db).map_err(super::super::runs::failure)?;
+        let view = db
+            .run_view(&auth, &id)
+            .map_err(super::super::runs::failure)?;
+        let rows = activity(db, &id, view.last_seq)?;
+        let live = LiveRun::new(view)?;
+        Ok(axum::Json(
+            serde_json::json!({"items":rows,"label":live.label(),"state":live.state}),
+        ))
+    })
+    .await
 }
 struct Profile {
     name: String,
@@ -399,17 +503,96 @@ pub(super) async fn cancel(
     }
 }
 
+#[derive(Serialize)]
+pub(super) struct Preview {
+    pub seal: String,
+    pub path: String,
+    pub lines: Vec<DiffLine>,
+    pub notice: String,
+    pub stale: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct DiffLine {
+    pub class: &'static str,
+    pub text: String,
+}
+
+fn preview(store: &tenon_store::Store, run: &RunId, seal: &str, path: &str) -> Preview {
+    use tenon_runtime::checkpoints::{self, Error};
+    let mut p = Preview {
+        seal: seal.into(),
+        path: path.into(),
+        lines: vec![],
+        notice: String::new(),
+        stale: false,
+    };
+    match checkpoints::pending_write_diff(store, run, seal) {
+        Ok(text) if text == "No text changes." => p.notice = "Le contenu restera identique.".into(),
+        Ok(text) => {
+            if text.lines().count() > 240 {
+                p.notice="Aperçu limité à 240 lignes. Le contenu complet figure dans la proposition scellée.".into();
+            }
+            p.lines = text
+                .lines()
+                .take(240)
+                .map(|line| DiffLine {
+                    class: if line.starts_with('-') {
+                        "minus"
+                    } else if line.starts_with('+') {
+                        "plus"
+                    } else {
+                        "context"
+                    },
+                    text: line.into(),
+                })
+                .collect();
+        }
+        Err(Error::Invalid("binary content")) => {
+            p.notice =
+                "L’original contient des octets non textuels. Consultez la proposition scellée."
+                    .into()
+        }
+        Err(_) => {
+            p.stale = true;
+            p.notice="L’original est indisponible ou son empreinte a changé. Une nouvelle proposition est nécessaire.".into();
+        }
+    }
+    p
+}
+
 pub(super) struct Approval {
     pub id: String,
     pub seal: String,
     pub seq: String,
     pub description: String,
+    pub preview: Option<Preview>,
 }
 pub(super) fn approval(store: &mut tenon_store::Store, id: &RunId) -> Result<Option<Approval>> {
     tenon_runtime::plugin_tools::pending_approval(store,id).map_err(super::super::runs::failure)?.map(|p|{
-    let get=|k:&str|p[k].as_str().map(str::to_owned).ok_or_else(unavailable);
-    Ok(Approval{id:get("approval_id")?,seal:get("seal")?,seq:get("expected_seq")?,description:serde_json::to_string_pretty(&serde_json::json!({"effect":p["effect"],"input":p["input"],"limits":p["limits"]})).map_err(|_|unavailable())?})
- }).transpose()
+        let get=|k:&str|p[k].as_str().map(str::to_owned).ok_or_else(unavailable);
+        let seal=get("seal")?;
+        let diff=if p["effect"]["operation"]=="workspace.write"{
+            let path=p["input"]["path"].as_str().ok_or_else(unavailable)?;
+            Some(preview(store,id,&seal,path))
+        }else{None};
+        Ok(Approval{id:get("approval_id")?,seal,seq:get("expected_seq")?,preview:diff,
+            description:serde_json::to_string_pretty(&serde_json::json!({"effect":p["effect"],"input":p["input"],"limits":p["limits"]})).map_err(|_|unavailable())?})
+    }).transpose()
+}
+pub(super) async fn review_diff(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path((id, seal)): Path<(RunId, String)>,
+) -> Result<axum::Json<Preview>> {
+    api.operator(Some(Extension(session)), move |db| {
+        let item = approval(db, &id)?
+            .filter(|v| v.seal == seal)
+            .and_then(|v| v.preview)
+            .ok_or_else(super::not_found)?;
+        Ok(axum::Json(item))
+    })
+    .await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -421,6 +604,8 @@ struct Decision {
     approval_id: String,
     seal: String,
     decision: tenon_runtime::plugin_tools::ApprovalChoice,
+    #[serde(default)]
+    session_id: Option<SessionId>,
 }
 pub(super) async fn decide(
     State(api): State<Api>,
@@ -430,7 +615,11 @@ pub(super) async fn decide(
 ) -> Result<Response> {
     let form: Decision = form(req, 4096).await?;
     api.require_current(&session, &form.csrf)?;
-    let back = format!("/runs/{}", id.as_str());
+    let back = form
+        .session_id
+        .as_ref()
+        .map(|sid| format!("/sessions/{}?run={}", sid.as_str(), id.as_str()))
+        .unwrap_or_else(|| format!("/runs/{}", id.as_str()));
     let req = tenon_runtime::plugin_tools::ApproveRequest {
         expected_seq: form.expected_seq,
         approval_id: form.approval_id,
@@ -439,6 +628,18 @@ pub(super) async fn decide(
     };
     match api
         .operator(Some(Extension(session.clone())), move |db| {
+            if let Some(sid) = form.session_id {
+                let auth = tenon_runtime::runs::Authority::local(db)
+                    .map_err(super::super::runs::failure)?;
+                if db
+                    .run_view(&auth, &id)
+                    .map_err(super::super::runs::failure)?
+                    .session_id
+                    != sid
+                {
+                    return Err(super::not_found());
+                }
+            }
             tenon_runtime::plugin_tools::decide_run(db, &id, &req, &form.key)
                 .map_err(super::super::runs::failure)
         })

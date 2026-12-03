@@ -1,6 +1,6 @@
 use crate::{Error, Store, Writer, write_event};
-use rusqlite::{TransactionBehavior, params};
-use tenon_core::{Counter, SessionId};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use tenon_core::{Counter, RunId, SessionId};
 use tenon_protocol::Event;
 
 pub struct ChatTurnRefs {
@@ -37,6 +37,80 @@ impl Store {
             [id.as_str()],
             |r| r.get(0),
         )?)
+    }
+
+    /// Includes admitted text and workflow runs before they produce a chat transcript.
+    pub fn latest_session_run(&self, session: &SessionId) -> Result<Option<RunId>, Error> {
+        let id: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT run_id FROM (
+            SELECT run_id FROM run_requests WHERE session_id=?1 UNION ALL
+            SELECT run_id FROM workflow_sessions WHERE session_id=?1) ORDER BY run_id DESC LIMIT 1",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map(|id| id.parse().map_err(|_| Error::Invalid))
+            .transpose()
+    }
+
+    pub fn session_request_text(
+        &self,
+        session: &SessionId,
+        run: &RunId,
+    ) -> Result<Option<(String, String)>, Error> {
+        let row: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT agent,input_ref FROM run_requests WHERE session_id=?1 AND run_id=?2",
+                params![session.as_str(), run.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(agent, input)| Ok((agent, serde_json::from_slice(&self.read_artifact(&input)?)?)))
+            .transpose()
+    }
+
+    /// Display the model actually pinned by the worker and the provider's recorded
+    /// assistant text during a tool round, before a final answer exists.
+    pub fn chat_run_presentation(
+        &self,
+        run: &RunId,
+    ) -> Result<(Option<String>, Option<String>), Error> {
+        let (model,receipt):(Option<String>,Option<String>)=self.connection.query_row(
+            "SELECT (SELECT json_extract(envelope,'$.data.pinned_revisions.adapter') FROM events
+                     WHERE run_id=?1 AND json_type(envelope,'$.data.pinned_revisions.chat_turn')='text' ORDER BY seq LIMIT 1),
+                    (SELECT json_extract(envelope,'$.data.receipt_ref') FROM events WHERE run_id=?1 AND
+                     json_extract(envelope,'$.data.reason')='provider_tool_calls' AND json_extract(envelope,'$.data.to')='succeeded' ORDER BY seq DESC LIMIT 1)",
+            [run.as_str()], |r|Ok((r.get(0)?,r.get(1)?)))?;
+        let object = |digest: &str, limit: u32| -> Result<serde_json::Value, Error> {
+            self.read_artifact_with_limit(digest, limit)?
+                .map(|b| serde_json::from_slice(&b))
+                .transpose()
+                .map(|v| v.unwrap_or_default())
+                .map_err(Into::into)
+        };
+        let model = model
+            .map(|digest| object(&digest, 65536))
+            .transpose()?
+            .and_then(|v| v["model"].as_str().map(str::to_owned));
+        let text = if let Some(receipt) = receipt {
+            let r = object(&receipt, 16384)?;
+            if let Some(result) = r["result_ref"].as_str() {
+                let msg = object(result, 1 << 20)?;
+                if msg["role"] == "assistant" {
+                    msg["content"].as_str().map(str::to_owned)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok((model, text))
     }
 
     pub fn list_chat_sessions(

@@ -1,17 +1,41 @@
-{% extends "base.html" %}{% block content %}<p class="identifier"><code>{{ id }}</code></p>
-{% for turn in turns %}<article class="card"><h2>Turn {{ loop.index }}</h2><div class="meta"><span>{{ turn.agent }}</span><a href="/runs/{{ turn.run }}">Inspect run</a></div>
-<h3>You</h3><pre class="message">{{ turn.user }}</pre>
-{% if !turn.attachments.is_empty() %}<ul aria-label="Text attachments">{% for file in turn.attachments %}<li>{{ file.name }} ({{ file.bytes }} bytes)</li>{% endfor %}</ul>{% endif %}
-{% match turn.assistant %}{% when Some with (reply) %}<h3>Assistant</h3><pre class="message">{{ reply }}</pre>{% when None %}<p>No assistant message recorded.</p>{% endmatch %}
-</article>{% endfor %}
-{% match stream %}{% when Some with (live) %}{% include "live.html" %}{% when None %}{% endmatch %}
-{% if managed %}
-{% if agents.is_empty() %}<p>Configure a text agent in the server configuration to send messages.</p>{% else %}
-<form action="/sessions/{{ id }}/messages" method="post" enctype="multipart/form-data" class="card" id="composer">
-  <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ key }}">
-  <label for="agent">Agent</label><select id="agent" name="agent">{% for name in agents %}<option>{{ name }}</option>{% endfor %}</select>
-  <label for="input">Message</label><textarea id="input" name="input" rows="4" required></textarea>
-  <label for="attachments">Text attachments</label><input id="attachments" name="attachments" type="file" accept="text/*,application/json,.txt,.md,.rs,.json,.csv" multiple aria-describedby="attachment-limits">
-  <p id="attachment-limits">The selected model receives these files. Up to four UTF-8 files, 16 KiB each and 32 KiB total, within the input limit.</p>
-  <button>Send message</button>
-</form>{% endif %}{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% block shell %}
+<main id="content" tabindex="-1" class="center">
+  <header class="head"><div class="headin"><h1>{{ page.title }}</h1>
+    {% if !workspace.is_empty() || !model.is_empty() %}<p>{% if !model.is_empty() %}{{ model }}{% endif %}{% if !model.is_empty() && !workspace.is_empty() %} · {% endif %}{{ workspace }}</p>{% endif %}
+  </div></header>
+  <div class="messages" id="messages" aria-label="Conversation">
+    {% if turns.is_empty() && stream.is_none() && after.is_empty() %}<section class="empty"><h2>Commencer la conversation</h2><p>Envoyez votre premier message à l’agent du workspace.</p></section>{% endif %}
+    {% for turn in turns %}{% include "conversation-turn.html" %}{% endfor %}
+    {% if let Some(live) = stream %}{% include "live.html" %}{% endif %}
+    {% for turn in after %}{% include "conversation-turn.html" %}{% endfor %}
+  </div>
+  {% if managed %}
+    {% if agents.is_empty() %}<p class="hint">Configurez un agent compatible pour écrire dans cette session. <a href="/agents">Profils agents</a></p>
+    {% else %}
+    <form action="/sessions/{{ id }}/messages" method="post" enctype="multipart/form-data" class="draft" id="composer" data-atelier-session="{{ id }}">
+      <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ key }}">
+      <div class="draft-fields">
+        <label class="sr" for="input">Écrire à Tenon</label><textarea id="input" name="input" rows="1" placeholder="Écrire un message…" required></textarea>
+        <details class="composer-options"><summary>Agent et pièces jointes</summary>
+          <label for="agent">Agent</label><select id="agent" name="agent">{% for name in agents %}<option>{{ name }}</option>{% endfor %}</select>
+          <label for="attachments">Fichiers texte</label><input id="attachments" name="attachments" type="file" accept="text/*,application/json,.txt,.md,.rs,.json,.csv" multiple aria-describedby="attachment-limits">
+          <p id="attachment-limits" class="hint">Le modèle reçoit les fichiers sélectionnés. Maximum 4 fichiers UTF-8, 16 Kio chacun et 32 Kio au total.</p>
+        </details>
+      </div>
+      <button class="send" aria-label="Envoyer le message"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button>
+    </form>{% endif %}
+  {% endif %}
+</main>
+<aside class="right" data-atelier-panel="execution" id="execution" aria-label="Exécution">
+  <h2>Exécution</h2>
+  {% if let Some(live) = stream %}
+    <span class="pill" id="execution-state" data-state="{{ live.state }}">{{ live.label() }}</span>
+    <ol class="timeline" id="live-timeline" aria-label="Activité récente">{% for item in live.activity %}
+      <li id="activity-{{ item.seq }}"><details><summary><span aria-hidden="true" class="dot {{ item.tone }}"><i>{% if item.tone == "done" %}✓{% endif %}</i></span>{{ item.label }}</summary>
+        <p><time>{{ item.at }}</time> · #{{ item.seq }}</p><code>{{ item.reason }}</code></details></li>
+    {% endfor %}</ol>
+    <div class="journal"><a class="btn" href="/runs/{{ live.id }}">Voir le journal</a></div>
+  {% else %}<span class="pill idle">Prêt</span><p class="hint">Les tâches apparaîtront après l’envoi du premier message.</p>{% endif %}
+</aside>
+{% endblock %}

@@ -34,6 +34,9 @@ struct Feed {
     closed: Cell<bool>,
     final_seen: Cell<bool>,
     snapshot_ticket: Cell<u64>,
+    activity_busy: Cell<bool>,
+    activity_dirty: Cell<bool>,
+    approval_ticket: Cell<u64>,
 }
 #[derive(Deserialize)]
 struct Preview {
@@ -126,41 +129,193 @@ impl Feed {
             }
         });
     }
+    fn grant_enabled(&self, enabled: bool) {
+        if let Some(button) = self.element("approval-grant") {
+            if enabled {
+                let _ = button.remove_attribute("disabled");
+            } else {
+                let _ = button.set_attribute("disabled", "");
+            }
+        }
+    }
     fn approval(self: &Rc<Self>) {
         if self.element("approval").is_none() {
             return;
         }
+        let ticket = self.approval_ticket.get().wrapping_add(1);
+        self.approval_ticket.set(ticket);
+        self.grant_enabled(false);
+        self.hidden("approval", true);
         let feed = self.clone();
         spawn_local(async move {
-            let result = feed.get(&format!("/v1/runs/{}/approval", feed.run)).await;
-            if *feed.state.borrow() != "awaiting_approval" {
+            let url = format!("/v1/runs/{}/approval", feed.run);
+            let result = feed.get(&url).await;
+            let current = || {
+                feed.approval_ticket.get() == ticket && *feed.state.borrow() == "awaiting_approval"
+            };
+            if !current() {
                 return;
             }
-            match result {
-                Ok(data) => {
-                    let pending = &data["pending"];
-                    let fields = (
-                        pending["seal"].as_str(),
-                        pending["approval_id"].as_str(),
-                        pending["expected_seq"].as_str(),
+            let data = match result {
+                Ok(v) => v,
+                Err(e) => {
+                    feed.text("live-status", &e);
+                    return;
+                }
+            };
+            let pending = &data["pending"];
+            let (Some(seal), Some(id), Some(seq)) = (
+                pending["seal"].as_str(),
+                pending["approval_id"].as_str(),
+                pending["expected_seq"].as_str(),
+            ) else {
+                return;
+            };
+            feed.input("approval-id", id);
+            feed.input("approval-seal", seal);
+            feed.input("approval-seq", seq);
+            feed.text("approval-digest", seal);
+            let details = serde_json::json!({"effect":pending["effect"],"input":pending["input"],"limits":pending["limits"]});
+            if let Ok(text) = serde_json::to_string_pretty(&details) {
+                feed.text("approval-description", &text);
+            }
+            let write = pending["effect"]["operation"] == "workspace.write";
+            feed.text(
+                "approval-heading",
+                if write {
+                    "Appliquer cette modification ?"
+                } else {
+                    "Autoriser cette opération ?"
+                },
+            );
+            feed.hidden("write-preview", !write);
+            feed.hidden("approval", false);
+            if !write {
+                feed.grant_enabled(true);
+                return;
+            }
+            feed.text(
+                "write-path",
+                pending["input"]["path"].as_str().unwrap_or(""),
+            );
+            feed.text("write-diff", "");
+            feed.text("write-notice", "Vérification du fichier…");
+            let result = feed
+                .get(&format!("/runs/{}/review-diff/{seal}", feed.run))
+                .await;
+            if !current() {
+                return;
+            }
+            let preview = match result {
+                Ok(p) if p["seal"].as_str() == Some(seal) => p,
+                _ => {
+                    feed.text(
+                        "write-notice",
+                        "Aperçu indisponible. Actualisez la proposition.",
                     );
-                    if let (Some(seal), Some(id), Some(seq)) = fields {
-                        feed.input("approval-id", id);
-                        feed.input("approval-seal", seal);
-                        feed.input("approval-seq", seq);
-                        feed.text("approval-digest", seal);
-                        let details = serde_json::json!({"effect":pending["effect"],"input":pending["input"],"limits":pending["limits"]});
-                        if let Ok(pretty) = serde_json::to_string_pretty(&details) {
-                            feed.text("approval-description", &pretty);
-                        }
-                        feed.hidden("approval", false);
-                    } else {
-                        feed.hidden("approval", true);
+                    return;
+                }
+            };
+            feed.text("write-notice", preview["notice"].as_str().unwrap_or(""));
+            if let Some(el) = feed.element("write-diff")
+                && let Some(lines) = preview["lines"].as_array()
+            {
+                for row in lines {
+                    if let Ok(span) = feed.document.create_element("span") {
+                        span.set_class_name(match row["class"].as_str() {
+                            Some("minus") => "minus",
+                            Some("plus") => "plus",
+                            _ => "context",
+                        });
+                        span.set_text_content(row["text"].as_str());
+                        let _ = el.append_child(&span);
                     }
                 }
-                Err(error) => feed.text("live-status", &error),
             }
+            feed.grant_enabled(preview["stale"] == false);
         });
+    }
+
+    fn activity(self: &Rc<Self>) {
+        if self.element("live-timeline").is_none() {
+            return;
+        }
+        self.activity_dirty.set(true);
+        if self.activity_busy.replace(true) {
+            return;
+        }
+        let feed = self.clone();
+        spawn_local(async move {
+            while feed.activity_dirty.replace(false) {
+                if let Ok(snapshot) = feed
+                    .get(&format!("/runs/{}/recent-activity", feed.run))
+                    .await
+                {
+                    let _ = feed.render_activity(&snapshot);
+                }
+            }
+            feed.activity_busy.set(false);
+        });
+    }
+    fn render_activity(&self, snapshot: &Value) -> std::result::Result<(), JsValue> {
+        if let Some(pill) = self.element("execution-state") {
+            pill.set_text_content(snapshot["label"].as_str());
+            pill.set_attribute("data-state", snapshot["state"].as_str().unwrap_or(""))?;
+        }
+        let Some(list) = self.element("live-timeline") else {
+            return Ok(());
+        };
+        for row in snapshot["items"].as_array().into_iter().flatten() {
+            let Some(seq) = row["seq"].as_u64() else {
+                continue;
+            };
+            let id = format!("activity-{seq}");
+            if self.element(&id).is_some() {
+                continue;
+            }
+            let create = |tag: &str| self.document.create_element(tag);
+            let item = create("li")?;
+            item.set_id(&id);
+            let detail = create("details")?;
+            let summary = create("summary")?;
+            let dot = create("span")?;
+            dot.set_attribute("aria-hidden", "true")?;
+            let tone = row["tone"].as_str().unwrap_or("");
+            dot.set_class_name(match tone {
+                "done" => "dot done",
+                "wait" => "dot wait",
+                _ => "dot",
+            });
+            let mark = create("i")?;
+            if tone == "done" {
+                mark.set_text_content(Some("✓"));
+            }
+            dot.append_child(&mark)?;
+            summary.append_child(&dot)?;
+            let label = create("span")?;
+            label.set_text_content(row["label"].as_str());
+            summary.append_child(&label)?;
+            detail.append_child(&summary)?;
+            let timing = create("p")?;
+            timing.set_text_content(Some(&format!(
+                "{} · #{seq}",
+                row["at"].as_str().unwrap_or("")
+            )));
+            detail.append_child(&timing)?;
+            let why = create("code")?;
+            why.set_text_content(row["reason"].as_str());
+            detail.append_child(&why)?;
+            item.append_child(&detail)?;
+            list.append_child(&item)?;
+        }
+        while list.child_element_count() > 12 {
+            if let Some(first) = list.first_element_child() {
+                first.remove();
+            } else {
+                break;
+            }
+        }
+        Ok(())
     }
     fn append_event(&self, event: &Event) -> Result<()> {
         let Some(list) = self.element("live-events") else {
@@ -247,6 +402,9 @@ impl Feed {
         }
         self.text("summary-generation", &event.generation.get().to_string());
         self.append_event(&event)?;
+        if event.kind != "message.finalized" {
+            self.activity();
+        }
         if event.kind == "message.finalized" {
             if event.data.get("role").and_then(Value::as_str) == Some("assistant") {
                 self.final_seen.set(true);
@@ -254,6 +412,8 @@ impl Feed {
             self.transcript();
         }
         if event.kind == "approval.decision" {
+            self.approval_ticket
+                .set(self.approval_ticket.get().wrapping_add(1));
             self.hidden("approval", true);
         }
         if event.kind == "run.transition" {
@@ -315,6 +475,9 @@ fn mount(window: Window, document: Document, root: &Element) -> Result<()> {
         closed: Cell::new(false),
         final_seen: Cell::new(false),
         snapshot_ticket: Cell::new(0),
+        activity_busy: Cell::new(false),
+        activity_dirty: Cell::new(false),
+        approval_ticket: Cell::new(0),
     });
     let f = feed.clone();
     let on_event = Closure::<dyn FnMut(MessageEvent)>::new(move |event| {

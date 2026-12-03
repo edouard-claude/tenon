@@ -309,6 +309,8 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.wait_for("!!document.querySelector('#composer')")
     session = browser.evaluate("location.pathname")
     atelier_keyboard(browser, origin, session, workspace)
+    assert browser.evaluate("document.querySelector('#composer').dataset.atelierSession") == session.split("/")[-1]
+    assert browser.evaluate("document.querySelector('#execution').getAttribute('aria-label')") == "Exécution"
     browser.value("#input", "Read <user> input")
     browser.activate("#input")
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
@@ -330,6 +332,9 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial> saved <output>' && document.querySelector('#live-state').textContent === 'succeeded'")
     assert browser.evaluate("document.querySelector('#live-user').textContent") == "Read <user> input"
     assert not browser.evaluate("!!document.querySelector('#live-answer output')")
+    browser.wait_for("document.querySelector('#execution-state')?.dataset.state === 'succeeded'")
+    assert browser.evaluate("document.querySelector('#live-timeline').children.length") > 0
+    assert browser.evaluate("document.querySelector('#execution .journal a').getAttribute('href')") == "/runs/" + run
     with open_events(run, cursor) as stream:
         replay = []
         while packet := frame(stream):

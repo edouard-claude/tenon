@@ -113,7 +113,7 @@ async fn pending_plugin_decisions_bind_the_visible_seal_and_sequence() {
     let (status, _, page) = send(&app, Method::GET, &path, cookie, &[]).await;
     assert_eq!(status, StatusCode::OK);
     let section = page.split_once("id=\"approval-form\"").unwrap().1;
-    assert!(page.contains("Grant this effect") && !page.contains("<test>"));
+    assert!(page.contains("Approuver") && !page.contains("<test>"));
     assert_eq!(field(section, "seal"), proposal["seal"].as_str().unwrap());
     let url = format!("{path}/approve");
     let mut form = [

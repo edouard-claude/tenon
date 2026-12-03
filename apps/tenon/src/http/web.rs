@@ -80,6 +80,8 @@ pub(super) fn routes() -> Router<Api> {
             post(live::workflow_decision),
         )
         .route("/runs/{id}/approve", post(live::decide))
+        .route("/runs/{id}/review-diff/{seal}", get(live::review_diff))
+        .route("/runs/{id}/recent-activity", get(live::activity_view))
         .route("/sessions/{id}", get(history))
         .route("/runs", get(lookup))
         .route("/runs/{id}", get(inspect))
@@ -303,7 +305,9 @@ async fn sessions(
 #[derive(Template)]
 #[template(path = "history.html")]
 struct History<'a> {
-    bootstrap: &'static str,
+    workspace: String,
+    model: String,
+    after: Vec<Turn>,
     managed: bool,
     agents: Vec<String>,
     key: String,
@@ -338,8 +342,8 @@ async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response> {
     let sid = id.clone();
-    let (mut turns, managed, preferred, mut stream) = api
-        .query(move |store| {
+    let (mut turns, managed, mut stream, title, workspace, preferred) = api
+        .operator(Some(Extension(session.clone())), move |store| {
             let exported = chat::export(store, &sid).map_err(|e| match e {
                 ChatError::Input("unknown chat session") => not_found(),
                 ChatError::Input(msg) => {
@@ -349,21 +353,16 @@ async fn history(
             })?;
             let auth =
                 tenon_runtime::runs::Authority::local(store).map_err(super::runs::failure)?;
+            let summary = store.atelier_session(&sid).map_err(|_| unavailable())?;
             let managed = store
                 .managed_session_exists(&sid)
                 .map_err(|_| unavailable())?;
-            let run = query.run.or_else(|| {
+            let latest = store.latest_session_run(&sid).map_err(|_| unavailable())?;
+            let run = query.run.or(latest).or_else(|| {
                 exported
                     .turns
                     .last()
-                    .filter(|t| {
-                        !matches!(
-                            t.state,
-                            tenon_protocol::RunState::Succeeded
-                                | tenon_protocol::RunState::Failed
-                                | tenon_protocol::RunState::Cancelled
-                        )
-                    })
+                    .filter(|t| t.source_session == sid)
                     .map(|t| t.run.clone())
             });
             let stream = run
@@ -372,42 +371,95 @@ async fn history(
                     if view.session_id != sid {
                         return Err(not_found());
                     }
+                    let activity = live::activity(store, &run, view.last_seq)?;
                     let mut stream = LiveRun::new(view)?;
+                    stream.activity = activity;
+                    let (model, interim) = store
+                        .chat_run_presentation(&run)
+                        .map_err(|_| unavailable())?;
+                    stream.model = model.unwrap_or_default();
+                    stream.answer = interim.unwrap_or_default();
+                    if let Some((agent, user)) = store
+                        .session_request_text(&sid, &run)
+                        .map_err(|_| unavailable())?
+                    {
+                        stream.agent = agent;
+                        stream.user = user;
+                    }
                     stream.attachments =
                         store.chat_uploads(&sid, &run).map_err(|_| unavailable())?;
+                    if stream.state == "awaiting_approval" {
+                        stream.approval = live::approval(store, &run)?;
+                    }
                     Ok(stream)
                 })
                 .transpose()?;
             let turns = exported
                 .turns
                 .into_iter()
-                .map(|turn| Turn {
-                    attachments: turn.attachments,
-                    agent: turn.agent,
-                    run: turn.run.as_str().into(),
-                    user: turn.user,
-                    assistant: turn.assistant,
+                .map(|t| Turn {
+                    attachments: t.attachments,
+                    agent: t.agent,
+                    run: t.run.as_str().into(),
+                    user: t.user,
+                    assistant: t.assistant,
                 })
                 .collect::<Vec<_>>();
+            let (title, workspace) = summary
+                .map(|s| (s.title, s.workspace))
+                .unwrap_or_else(|| ("Conversation".into(), String::new()));
             let preferred = store.session_profile(&sid).map_err(super::runs::failure)?;
-            Ok((turns, managed, preferred, stream))
+            Ok((turns, managed, stream, title, workspace, preferred))
         })
         .await?;
+    let mut after = Vec::new();
     if let Some(stream) = stream.as_mut()
         && let Some(i) = turns.iter().position(|t| t.run == stream.id)
     {
-        let row = turns.remove(i);
+        after = turns.split_off(i + 1);
+        let row = turns.pop().ok_or_else(unavailable)?;
         stream.attachments = row.attachments;
         stream.user = row.user;
-        stream.answer = row.assistant.unwrap_or_default();
+        stream.agent = row.agent;
+        if let Some(answer) = row.assistant {
+            stream.answer = answer;
+        }
     }
+    let pinned_agent = turns.first().map(|t| t.agent.as_str()).or_else(|| {
+        stream
+            .as_ref()
+            .map(|s| s.agent.as_str())
+            .filter(|a| !a.is_empty())
+    });
+    let mut agents = live::session_agents(&api, preferred);
+    if let Some(name) = pinned_agent {
+        agents.retain(|a| a == name);
+    }
+    let pinned_model = stream
+        .as_ref()
+        .map(|s| s.model.clone())
+        .filter(|m| !m.is_empty());
+    let model = pinned_model
+        .or_else(|| {
+            api.config().and_then(|cfg| {
+                let agent = cfg
+                    .config()
+                    .agents
+                    .get(pinned_agent.or_else(|| agents.first().map(String::as_str))?)?;
+                let model = cfg.config().models.get(&agent.model)?;
+                Some(format!("{} · {}", agent.model, model.model))
+            })
+        })
+        .unwrap_or_default();
     html(&History {
-        page: page("Session history", "sessions", &session),
-        bootstrap: BOOTSTRAP,
+        page: page(&title, "conversation", &session),
         id: id.as_str().into(),
+        workspace,
+        model,
         turns,
+        after,
         managed,
-        agents: live::session_agents(&api, preferred),
+        agents,
         key: random()?,
         stream,
     })
@@ -420,7 +472,6 @@ struct Lookup {
 #[derive(Template)]
 #[template(path = "run.html")]
 struct Inspector<'a> {
-    bootstrap: &'static str,
     stream: Option<LiveRun>,
     page: Page<'a>,
     id: String,
@@ -450,7 +501,6 @@ async fn lookup(
     }
     html(&Inspector {
         page: page("Run inspector", "runs", &session),
-        bootstrap: BOOTSTRAP,
         stream: None,
         id: String::new(),
         state: String::new(),
@@ -558,7 +608,6 @@ async fn inspect(
         .await?;
     html(&Inspector {
         page: page("Run inspector", "runs", &session),
-        bootstrap: BOOTSTRAP,
         stream,
         id,
         state,

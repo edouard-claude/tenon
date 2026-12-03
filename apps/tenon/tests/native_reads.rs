@@ -854,3 +854,17 @@ fn installed_plugin_and_mcp_use_one_reviewed_dispatch_and_resume_from_the_receip
         }
     }
 }
+
+#[test]
+fn pending_write_diff_uses_the_exact_seal_and_current_workspace_preimage() {
+    let (f, _runtime, db, run, proposal) = write_proposal();
+    let seal = proposal["seal"].as_str().unwrap();
+    let diff = tenon_runtime::checkpoints::pending_write_diff(&db, &run.id, seal).unwrap();
+    assert!(diff.contains("-fixture text") && diff.contains(&format!("+{WRITE_CONTENT}")));
+    assert!(tenon_runtime::checkpoints::pending_write_diff(&db, &run.id, &"0".repeat(64)).is_err());
+    fs::write(f.root.join("readme"), "new confidential content").unwrap();
+    assert!(matches!(
+        tenon_runtime::checkpoints::pending_write_diff(&db, &run.id, seal),
+        Err(tenon_runtime::checkpoints::Error::Conflict)
+    ));
+}
