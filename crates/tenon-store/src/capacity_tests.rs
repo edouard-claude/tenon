@@ -152,3 +152,30 @@ fn interrupted_upgrade_preserves_previous_schema_and_can_be_retried() {
     );
     db.verify_projections().unwrap();
 }
+
+#[test]
+#[ignore = "release performance measurement"]
+fn measure_durable_event_append() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = Store::open(tmp.path()).unwrap();
+    let mut micros = Vec::new();
+    for _ in 0..100 {
+        let event = admission();
+        let started = std::time::Instant::now();
+        db.append(&event, Counter::default()).unwrap();
+        micros.push(started.elapsed().as_micros() as u64);
+    }
+    micros.sort_unstable();
+    db.verify_projections().unwrap();
+    let report = json!({"test_id":"T03","operation":"one journal event and its projection, synchronous FULL",
+        "samples":micros.len(),"p95_us":micros[94],"max_us":micros[99],"p95_limit_us":250_000,
+        "source_commit":std::env::var("GITHUB_SHA").ok(),"os":std::env::consts::OS,"arch":std::env::consts::ARCH});
+    println!("{report}");
+    if let Some(path) = std::env::var_os("TENON_APPEND_REPORT") {
+        std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
+    assert!(
+        micros[94] <= 250_000,
+        "journal append exceeded the CI limit"
+    );
+}

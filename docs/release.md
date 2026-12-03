@@ -117,3 +117,22 @@ cosign verify-blob --bundle "$bundle" \
   --certificate-github-workflow-sha "$expected_commit" "$package_dir/SHA256SUMS"
 python3 scripts/verify-release.py "$package_dir" --release --target "$target" --commit "$expected_commit"
 ```
+
+## Runtime measurement
+
+Each baseline CI runner tests its packaged server using a bounded queue and a
+loopback streaming fixture. The two pending slots must reject a third admission
+with HTTP 429. Timing starts just before the cancellation request and ends
+when the inspector reports a final or quarantined disposition. Peak RSS is the
+OS high-water mark for the server process over the full test, including shutdown.
+
+| Measurement | CI limit |
+| --- | ---: |
+| Journal append p95 over 100 events with SQLite synchronous FULL | 250 ms |
+| HTTP run admission p95 over 16 completed requests | 500 ms |
+| Cancellation to observed disposition | 2,000 ms |
+| Peak native server RSS during the fixture | 256 MiB |
+
+The thresholds are regression limits for this workload. Each run stores
+`append.json` and `runtime.json` under its runtime-measurements artifact,
+including the binary digest, commit, platform, workload and results.

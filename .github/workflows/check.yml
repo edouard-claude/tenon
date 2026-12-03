@@ -51,6 +51,19 @@ jobs:
           echo "WASM_BINDGEN=$RUNNER_TEMP/$name/wasm-bindgen" >> "$GITHUB_ENV"
       - run: cargo clippy --target wasm32-unknown-unknown -p tenon-web --locked -- -D warnings
       - run: cargo xtask dist
+      - name: Measure the release runtime and durable journal
+        run: |
+          mkdir -p "$RUNNER_TEMP/tenon-measurements"
+          TENON_APPEND_REPORT="$RUNNER_TEMP/tenon-measurements/append.json" cargo test --locked --release -p tenon-store --lib capacity_tests::measure_durable_event_append -- --exact --ignored --nocapture
+          python3 scripts/measure-runtime.py target/dist/tenon --output "$RUNNER_TEMP/tenon-measurements/runtime.json"
+      - name: Retain runtime measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-measurements-${{ matrix.os }}
+          path: ${{ runner.temp }}/tenon-measurements
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Exercise the pinned Codex app-server in an isolated Linux namespace
         if: runner.os == 'Linux'
         run: bash scripts/test-isolated-codex.sh target/dist/tenon
