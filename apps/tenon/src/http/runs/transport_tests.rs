@@ -51,6 +51,7 @@ fn child_server() {
         Some("127.0.0.1:0".parse().unwrap()),
         Some(cfg),
         vec![],
+        vec![],
     )
     .unwrap();
 }

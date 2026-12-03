@@ -33,7 +33,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run cargo test --workspace --locked
-        run: cargo test --workspace --locked 2>&1
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Exercise the scoped Codex subprocess harness
         run: cargo test --locked -p tenon-codex --test subprocess
       - name: Exercise the scoped MCP subprocess harness
