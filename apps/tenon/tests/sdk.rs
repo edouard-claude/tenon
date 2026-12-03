@@ -55,6 +55,7 @@ fn interrupted_session(
     event.seq = event.seq.next().unwrap();
     event.generation = event.generation.next().unwrap();
     event.kind = "run.transition".into();
+    event.projection_delta_ref = None;
     event.data = serde_json::from_value(
         serde_json::json!({"from":"queued","to":"running","reason":"worker_claim"}),
     )

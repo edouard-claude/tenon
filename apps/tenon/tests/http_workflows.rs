@@ -2595,8 +2595,7 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
     let path = home.path().join("controls.toml");
     std::fs::write(
         &path,
-        include_str!("../../../specification/examples/tenon.toml")
-            .replace("model = \"local\"", "model = \"delegated\""),
+        include_str!("../../../specification/examples/tenon.toml"),
     )
     .unwrap();
     let config = ConfigRevision::load(&path).unwrap();

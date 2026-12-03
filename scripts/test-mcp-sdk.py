@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,12 @@ async def exercise(read, write, session_id):
         assert {t.name for t in tools} == {"tenon.run.start", "tenon.run.status", "tenon.run.cancel"}
         def key():
             return secrets.token_hex(16)
+        # An earlier turn holds this session's execution order while we check
+        # the wire receipt and cancel the following turn before dispatch.
+        earlier = await peer.call_tool("tenon.run.start", {
+            "session_id":session_id, "agent":"deferred", "input":"hold", "idempotency_key":key()
+        })
+        assert not earlier.isError and earlier.structuredContent["state"] == "queued", earlier
         run = await peer.call_tool("tenon.run.start", {
             "session_id":session_id, "agent":"deferred", "input":"fixture", "idempotency_key":key()
         })
@@ -176,23 +183,24 @@ async def verify_scopes(cli, http, origin, endpoint, owner, ws):
 
 
 async def main(binary):
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as provider:
+        provider.bind(("127.0.0.1",0))
+        provider.listen(8)
         base = Path(tmp)
         home = base / "home"
         config = base / "profile.toml"
-        config.write_text("""version=1
+        config.write_text(f"""version=1
 [models.opaque]
-kind="codex"
+kind="mlx"
 model="fixture"
-codex_executable="codex"
-sandbox_profile="review_isolation"
+endpoint="http://127.0.0.1:{provider.getsockname()[1]}/v1"
 [agents.deferred]
 model="opaque"
 instructions="Fixture."
 [agents.deferred.limits]
 max_turns=1
 max_tokens=2048
-wall_seconds=10""")
+wall_seconds=90""")
         root = base / "workspace"
         root.mkdir()
         args = ["--home", str(home), "--config", str(config)]
