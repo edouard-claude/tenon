@@ -40,6 +40,8 @@ pub enum Error {
     Delta(String),
     #[error(transparent)]
     Effect(#[from] tenon_kernel::effect::InvalidEffect),
+    #[error("{0}")]
+    Workspace(&'static str),
     #[error("run has unsettled effects")]
     UnsettledEffects,
     #[error("invalid or inconsistent journal event")]
@@ -54,7 +56,8 @@ pub enum Error {
     Transition(#[from] tenon_kernel::InvalidTransition),
 }
 
-const STORE_VERSION: i64 = 4;
+pub const STORE_VERSION: i64 = 5;
+pub mod workspaces;
 
 pub struct Store {
     blobs: artifact::Blobs,

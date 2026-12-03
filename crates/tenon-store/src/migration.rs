@@ -52,6 +52,12 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
         tx.execute_batch("CREATE TABLE artifacts(digest TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK(size>=0), content_type TEXT NOT NULL) STRICT;")?;
     }
     tx.execute_batch(include_str!("definitions.sql"))?;
+    tx.execute_batch("CREATE TABLE workspaces(id TEXT PRIMARY KEY, revision TEXT NOT NULL, root TEXT NOT NULL UNIQUE, label TEXT NOT NULL, dev TEXT NOT NULL, ino TEXT NOT NULL, UNIQUE(dev,ino)) STRICT;
+        CREATE TABLE local_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1), principal TEXT NOT NULL) STRICT;")?;
+    tx.execute(
+        "INSERT INTO local_owner VALUES(1,?1)",
+        [format!("actor_{}", ulid::Ulid::new())],
+    )?;
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())

@@ -1,0 +1,166 @@
+use crate::{Error, Store};
+use rusqlite::{OptionalExtension, params};
+use rustix::fs::{Mode, OFlags};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+use tenon_core::{PrincipalId, WorkspaceId};
+
+#[derive(Serialize)]
+pub struct WorkspaceDefinition {
+    pub root: PathBuf,
+    pub label: String,
+}
+
+#[derive(Serialize)]
+pub struct RegisteredWorkspace {
+    pub id: WorkspaceId,
+    pub revision: String,
+    pub definition: WorkspaceDefinition,
+    pub status: &'static str,
+}
+
+fn directory(path: &Path) -> Result<File, Error> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let mut current = rustix::fs::open("/", flags, Mode::empty()).map_err(std::io::Error::from)?;
+    for part in path.components() {
+        match part {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(name) => {
+                current = rustix::fs::openat(&current, name, flags, Mode::empty())
+                    .map_err(std::io::Error::from)?;
+            }
+            _ => return Err(Error::Workspace("expected a canonical absolute root")),
+        }
+    }
+    Ok(current.into())
+}
+
+impl Store {
+    pub fn owner_id(&self) -> Result<PrincipalId, Error> {
+        let value: String = self.connection.query_row(
+            "SELECT principal FROM local_owner WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?;
+        value.parse().map_err(|_| Error::Invalid)
+    }
+
+    pub fn register_workspace(
+        &mut self,
+        path: &Path,
+        label: &str,
+    ) -> Result<RegisteredWorkspace, Error> {
+        if !(1..=512).contains(&label.chars().count()) {
+            return Err(Error::Workspace("invalid workspace label"));
+        }
+        let root = path.canonicalize()?;
+        if root.to_str().is_none_or(|p| p.chars().count() > 512) {
+            return Err(Error::Workspace("invalid workspace path"));
+        }
+        let database = Path::new(self.connection.path().ok_or(Error::Invalid)?).canonicalize()?;
+        let home = database.parent().ok_or(Error::Invalid)?;
+        if root.starts_with(home) || home.starts_with(&root) {
+            return Err(Error::Workspace(
+                "workspace and Tenon home must be disjoint",
+            ));
+        }
+        let file = directory(&root)?;
+        let meta = file.metadata()?;
+        let (dev, ino) = (meta.dev().to_string(), meta.ino().to_string());
+        let existing: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT id FROM workspaces WHERE dev=?1 AND ino=?2",
+                params![dev, ino],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            let id = id.parse().map_err(|_| Error::Invalid)?;
+            let (item, _) = self.open_workspace_root(&id)?;
+            if item.definition.label == label && item.definition.root == root {
+                return Ok(item);
+            }
+            return Err(Error::Workspace("directory is already registered"));
+        }
+        let id: WorkspaceId = format!("ws_{}", ulid::Ulid::new())
+            .parse()
+            .map_err(|_| Error::Invalid)?;
+        let definition = WorkspaceDefinition {
+            root,
+            label: label.to_owned(),
+        };
+        let revision = format!("{:x}", Sha256::digest(serde_jcs::to_vec(&definition)?));
+        self.connection.execute(
+            "INSERT INTO workspaces(id,revision,root,label,dev,ino) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                id.as_str(),
+                revision,
+                definition.root.to_str(),
+                label,
+                dev,
+                ino
+            ],
+        )?;
+        Ok(RegisteredWorkspace {
+            id,
+            revision,
+            definition,
+            status: "registered",
+        })
+    }
+
+    pub fn workspace_ids(
+        &self,
+        after: Option<&WorkspaceId>,
+        limit: u8,
+    ) -> Result<Vec<WorkspaceId>, Error> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT id FROM workspaces WHERE id>?1 ORDER BY id LIMIT ?2")?;
+        let rows = stmt.query_map(
+            params![after.map_or("", WorkspaceId::as_str), limit.min(100)],
+            |row| row.get::<_, String>(0),
+        )?;
+        rows.map(|id| id?.parse().map_err(|_| Error::Invalid))
+            .collect()
+    }
+
+    /// Return a checked directory capability. Path replacement invalidates the registration.
+    pub fn open_workspace_root(
+        &self,
+        id: &WorkspaceId,
+    ) -> Result<(RegisteredWorkspace, File), Error> {
+        let (revision, root, label, dev, ino): (String, String, String, String, String) = self
+            .connection
+            .query_row(
+                "SELECT revision,root,label,dev,ino FROM workspaces WHERE id=?1",
+                [id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?
+            .ok_or(Error::Workspace("unknown workspace"))?;
+        let root = PathBuf::from(root);
+        let file = directory(&root)?;
+        let metadata = file.metadata()?;
+        if metadata.dev().to_string() != dev || metadata.ino().to_string() != ino {
+            return Err(Error::Workspace(
+                "registered workspace directory has changed",
+            ));
+        }
+        Ok((
+            RegisteredWorkspace {
+                id: id.clone(),
+                revision,
+                definition: WorkspaceDefinition { root, label },
+                status: "registered",
+            },
+            file,
+        ))
+    }
+}

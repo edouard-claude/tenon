@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
-use tenon_core::RunId;
+use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
 mod workflows;
 use workflows::WorkflowCommand;
@@ -20,6 +20,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Register and inspect local workspace roots.
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommand,
+    },
     /// Inspect configured model profiles.
     Models {
         #[command(subcommand)]
@@ -57,6 +62,22 @@ enum Command {
         run: RunId,
         #[arg(long, default_value = "0")]
         after: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCommand {
+    Register {
+        root: PathBuf,
+        #[arg(long)]
+        label: String,
+    },
+    List {
+        #[arg(long)]
+        after: Option<WorkspaceId>,
+    },
+    Show {
+        id: WorkspaceId,
     },
 }
 
@@ -106,6 +127,21 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
     };
     let open = || Store::open(&home).map_err(|error| (4, error.to_string()));
     match cli.command {
+        Command::Workspace { command } => {
+            let mut store = open()?;
+            let error = |e: tenon_store::Error| (4, e.to_string());
+            match command {
+                WorkspaceCommand::Register { root, label } => {
+                    print_json(&store.register_workspace(&root, &label).map_err(error)?)?
+                }
+                WorkspaceCommand::List { after } => {
+                    print_json(&store.workspace_ids(after.as_ref(), 100).map_err(error)?)?
+                }
+                WorkspaceCommand::Show { id } => {
+                    print_json(&store.open_workspace_root(&id).map_err(error)?.0)?
+                }
+            }
+        }
         Command::Models { command } => {
             let models = &selected()?.models;
             match command {

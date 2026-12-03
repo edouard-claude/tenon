@@ -137,7 +137,7 @@ fn restore_of_format_two_preserves_history_and_migrates_on_open() {
     .unwrap();
     drop(Store::open(&old).unwrap());
     let db = Connection::open(old.join("tenon.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE artifacts; PRAGMA user_version=2;")
+    db.execute_batch("DROP TABLE local_owner; DROP TABLE workspaces; DROP TABLE artifacts; PRAGMA user_version=2;")
         .unwrap();
     drop(db);
     let restored = tmp.path().join("migrated");
@@ -156,7 +156,7 @@ fn restore_of_format_two_preserves_history_and_migrates_on_open() {
     assert_eq!(
         db.query_row("PRAGMA user_version", params![], |row| row.get::<_, i64>(0))
             .unwrap(),
-        4
+        tenon_store::STORE_VERSION
     );
     let backups: Vec<_> = fs::read_dir(&restored)
         .unwrap()
@@ -173,7 +173,7 @@ fn format_three_upgrade_saves_an_independent_blob_snapshot() {
     let blob = store.put_artifact("text/plain", b"prior content").unwrap();
     drop(store);
     let db = rusqlite::Connection::open(home.path().join("tenon.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE workflow_layouts; DROP TABLE workflow_heads; DROP TABLE workflow_revisions; PRAGMA user_version=3;").unwrap();
+    db.execute_batch("DROP TABLE local_owner; DROP TABLE workspaces; DROP TABLE workflow_layouts; DROP TABLE workflow_heads; DROP TABLE workflow_revisions; PRAGMA user_version=3;").unwrap();
     drop(db);
     let upgraded = tenon_store::Store::open(home.path()).unwrap();
     assert_eq!(
