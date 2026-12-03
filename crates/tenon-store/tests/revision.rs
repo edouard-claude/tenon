@@ -208,3 +208,92 @@ fn every_journal_kind_replays_after_restart_and_rejects_malformed_payloads() {
         Err(Error::ProjectionMismatch(_))
     ));
 }
+
+#[test]
+fn opaque_dispatch_stays_quarantined_until_its_receipt_is_resolved() {
+    let home = tempfile::tempdir().unwrap();
+    let mut store = Store::open(home.path()).unwrap();
+    store
+        .append(&transition(1, 0, "", "queued"), counter(0))
+        .unwrap();
+    store
+        .append(&transition(2, 1, "queued", "running"), counter(0))
+        .unwrap();
+    let effect = |seq, from: Option<&str>, to: &str| {
+        event(
+            seq,
+            1,
+            "effect.transition",
+            json!({
+                "from":from, "to":to, "reason":"fixture", "effect_id":"fx_00000000000000000000000000",
+                "seal":"0".repeat(64)
+            }),
+        )
+    };
+    for (i, (from, to)) in [
+        (None, "prepared"),
+        (Some("prepared"), "authorized"),
+        (Some("authorized"), "intent_recorded"),
+        (Some("intent_recorded"), "dispatching"),
+        (Some("dispatching"), "unknown"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .append(&effect(3 + i as u64, from, to), counter(1))
+            .unwrap();
+    }
+    store
+        .append(&transition(8, 1, "running", "blocked_unknown"), counter(1))
+        .unwrap();
+    let mut cancel = transition(9, 1, "blocked_unknown", "blocked_unknown");
+    cancel
+        .data
+        .insert("reason".into(), json!("cancel_requested"));
+    store.append(&cancel, counter(1)).unwrap();
+    drop(store);
+    let mut store = Store::open(home.path()).unwrap();
+    assert!(
+        store
+            .append(
+                &effect(10, Some("intent_recorded"), "dispatching"),
+                counter(1)
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .resolve_quarantine(
+                &transition(10, 1, "blocked_unknown", "interrupted"),
+                counter(1),
+                true,
+                "runner exited"
+            )
+            .is_err()
+    );
+    let mut receipt = effect(10, Some("unknown"), "succeeded");
+    receipt
+        .data
+        .insert("receipt_ref".into(), json!("1".repeat(64)));
+    store.append(&receipt, counter(1)).unwrap();
+    store
+        .resolve_quarantine(
+            &transition(11, 1, "blocked_unknown", "interrupted"),
+            counter(1),
+            true,
+            "audited receipt",
+        )
+        .unwrap();
+    let events = store.events_after(&cancel.run_id, counter(0), 20).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |record| record.kind == "effect.transition" && record.data["to"] == "dispatching"
+            )
+            .count(),
+        1
+    );
+    store.verify_projections().unwrap();
+}
