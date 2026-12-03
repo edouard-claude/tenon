@@ -1,35 +1,35 @@
 <!doctype html>
-<html lang="fr">
+<html lang="{{ page.locale.tag() }}">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{ page.title }} · Tenon</title><link rel="stylesheet" href="{{ page.css }}">
 </head>
 <body>
-<a class="skip" href="#content" aria-label="Aller au contenu">Aller au contenu</a>
+<a class="skip" href="#content" aria-label="{{ page.locale.text("Skip to content", "Aller au contenu") }}">{{ page.locale.text("Skip to content", "Aller au contenu") }}</a>
 <div class="{% if page.csrf.is_empty() %}login-shell{% else %}app{% endif %}"{% if !page.csrf.is_empty() %} data-atelier{% endif %}>
 {% if !page.csrf.is_empty() %}
-<div class="mobilebar"><a href="#navigation" data-atelier-open="navigation">☰ Menu</a><b>tenon</b>{% if page.area == "conversation" %}<a href="#execution" data-atelier-open="execution">Exécution</a>{% endif %}</div>
+<div class="mobilebar"><a href="#navigation" data-atelier-open="navigation">☰ Menu</a><b>tenon</b>{% if page.area == "conversation" %}<a href="#execution" data-atelier-open="execution">{{ page.locale.text("Execution", "Exécution") }}</a>{% endif %}</div>
 <aside class="left" id="navigation" data-atelier-panel="navigation" aria-label="Navigation">
-  <a class="no-script-return" href="#content">Retour au contenu</a>
+  <a class="no-script-return" href="#content">{{ page.locale.text("Back to content", "Retour au contenu") }}</a>
   <a class="brand" href="/sessions" aria-label="Tenon"><span aria-hidden="true" class="mark"></span>tenon</a>
   <a class="project" href="/workspaces" data-atelier-command><span>{{ page.nav.workspace }}</span><span aria-hidden="true">⌄</span></a>
-  <a class="new" href="/sessions/-/new" data-atelier-command><span aria-hidden="true">＋</span>Nouvelle session</a>
+  <a class="new" href="/sessions/-/new" data-atelier-command><span aria-hidden="true">＋</span>{{ page.locale.text("New session", "Nouvelle session") }}</a>
   <nav class="nav" aria-label="Console">
     <a href="/sessions" data-atelier-command{% if page.area == "sessions" %} aria-current="page"{% endif %}><span class="nav-icon ico-chat" aria-hidden="true"></span>Sessions</a>
     <a href="/workflows" data-atelier-command{% if page.area == "workflows" %} aria-current="page"{% endif %}><span class="nav-icon ico-workflows" aria-hidden="true">◇</span>Workflows</a>
     <a href="/agents" data-atelier-command{% if page.area == "profiles" %} aria-current="page"{% endif %}><span class="nav-icon ico-agent" aria-hidden="true">∷</span>Agents</a>
   </nav>
-  <nav class="history" aria-label="Historique"><p>Historique</p>
+  <nav class="history" aria-label="{{ page.locale.text("History", "Historique") }}"><p>{{ page.locale.text("History", "Historique") }}</p>
   {% for row in page.nav.history %}<a href="/sessions/{{ row.id.as_str() }}" data-atelier-command{% if row.id.as_str() == page.nav.current %} aria-current="page"{% endif %}><span class="nav-icon ico-chat" aria-hidden="true"></span><span>{{ row.title }}</span></a>{% endfor %}
-  {% if page.nav.history.is_empty() %}<small>Aucune session récente.</small>{% endif %}</nav>
-  <div class="runtime"><details><summary><i class="led"></i>Runtime local</summary><nav class="utilities" aria-label="Outils">
-    <a data-atelier-command href="/runs">Inspecteur</a><a data-atelier-command href="/approvals">Approbations</a>
-    <a data-atelier-command href="/audit">Journal</a><a data-atelier-command href="/contracts">Contrats</a>
-    <a data-atelier-command href="/schedules">Planification</a><a data-atelier-command href="/models">Modèles</a>
-    <a data-atelier-command href="/plugins">Plugins</a><a data-atelier-command href="/mcp-connections">Connexions MCP</a>
-    <a data-atelier-command href="/settings">Paramètres</a>
-    <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button>Déconnexion</button></form>
-  </nav></details><button class="command-key" type="button" data-atelier-open="commands" aria-label="Rechercher une commande" hidden>⌘ K</button></div>
+  {% if page.nav.history.is_empty() %}<small>{{ page.locale.text("No recent sessions.", "Aucune session récente.") }}</small>{% endif %}</nav>
+  <div class="runtime"><details><summary><i class="led"></i>{{ page.locale.text("Local runtime", "Runtime local") }}</summary><nav class="utilities" aria-label="{{ page.locale.text("Tools", "Outils") }}">
+    <a data-atelier-command href="/runs">{{ page.locale.text("Inspector", "Inspecteur") }}</a><a data-atelier-command href="/approvals">{{ page.locale.text("Approvals", "Approbations") }}</a>
+    <a data-atelier-command href="/audit">Journal</a><a data-atelier-command href="/contracts">{{ page.locale.text("Contracts", "Contrats") }}</a>
+    <a data-atelier-command href="/schedules">{{ page.locale.text("Schedules", "Planification") }}</a><a data-atelier-command href="/models">{{ page.locale.text("Models", "Modèles") }}</a>
+    <a data-atelier-command href="/plugins">Plugins</a><a data-atelier-command href="/mcp-connections">{{ page.locale.text("MCP connections", "Connexions MCP") }}</a>
+    <a data-atelier-command href="/settings">{{ page.locale.text("Settings", "Paramètres") }}</a>
+    <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button>{{ page.locale.text("Sign out", "Déconnexion") }}</button></form>
+  </nav></details><button class="command-key" type="button" data-atelier-open="commands" aria-label="{{ page.locale.text("Search commands", "Rechercher une commande") }}" hidden>⌘ K</button></div>
 </aside>
 {% else %}<div class="login-brand"><span class="mark" aria-hidden="true"></span>tenon</div>{% endif %}
 {% block shell %}<main id="content" class="screen" tabindex="-1"><h1>{{ page.title }}</h1>{% block content %}{% endblock %}</main>{% endblock %}

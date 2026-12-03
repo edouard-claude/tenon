@@ -1,23 +1,23 @@
 <form class="card" action="/runs/{{ id }}/verification/decision" method="post">
-<h2>{% if check.correction %}Corriger le candidat{% else %}Vérifier le candidat{% endif %}</h2>
-<p>Tâche <code>{{ check.node }}</code> · correction {{ check.cycle }} sur {{ check.max_corrections }}</p>
-<dl><dt>Révision du contrat</dt><dd><code>{{ check.contract }}</code></dd>
-<dt>Vérificateur</dt><dd>{{ check.verifier_name }} <code>{{ check.verifier }}</code></dd>
-<dt>Empreinte du candidat</dt><dd><code>{{ check.candidate_ref }}</code></dd>
-<dt>{% if check.correction %}Sceau de la vérification précédente{% else %}Sceau de vérification{% endif %}</dt><dd><code>{{ check.seal }}</code></dd>
-{% if !check.correction %}<dt>Expiration de l’autorisation</dt><dd>{{ check.expires_at }}</dd>{% endif %}</dl>
-<details><summary>Critères du contrat</summary><ul>{% for criterion in check.criteria %}<li><code>{{ criterion.id }}</code> · {{ criterion.description }}{% if criterion.mandatory %} (obligatoire){% endif %}</li>{% endfor %}</ul></details>
+<h2>{% if check.correction %}{{ page.locale.text("Correct candidate", "Corriger le candidat") }}{% else %}{{ page.locale.text("Verify candidate", "Vérifier le candidat") }}{% endif %}</h2>
+<p>{{ page.locale.text("Task", "Tâche") }} <code>{{ check.node }}</code> · correction {{ check.cycle }} {{ page.locale.text("of", "sur") }} {{ check.max_corrections }}</p>
+<dl><dt>{{ page.locale.text("Contract revision", "Révision du contrat") }}</dt><dd><code>{{ check.contract }}</code></dd>
+<dt>{{ page.locale.text("Verifier", "Vérificateur") }}</dt><dd>{{ check.verifier_name }} <code>{{ check.verifier }}</code></dd>
+<dt>{{ page.locale.text("Candidate digest", "Empreinte du candidat") }}</dt><dd><code>{{ check.candidate_ref }}</code></dd>
+<dt>{% if check.correction %}{{ page.locale.text("Previous verification seal", "Sceau de la vérification précédente") }}{% else %}{{ page.locale.text("Verification seal", "Sceau de vérification") }}{% endif %}</dt><dd><code>{{ check.seal }}</code></dd>
+{% if !check.correction %}<dt>{{ page.locale.text("Approval expires", "Expiration de l’autorisation") }}</dt><dd>{{ check.expires_at }}</dd>{% endif %}</dl>
+<details><summary>{{ page.locale.text("Contract criteria", "Critères du contrat") }}</summary><ul>{% for criterion in check.criteria %}<li><code>{{ criterion.id }}</code> · {{ criterion.description }}{% if criterion.mandatory %} {{ page.locale.text("(required)", "(obligatoire)") }}{% endif %}</li>{% endfor %}</ul></details>
 {% if !return_session.is_empty() %}<input type="hidden" name="session_id" value="{{ return_session }}">{% endif %}
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
 <input type="hidden" name="expected_seq" value="{{ sequence }}"><input type="hidden" name="node" value="{{ check.node }}">
 <input type="hidden" name="ordinal" value="{{ check.ordinal }}"><input type="hidden" name="checkpoint" value="{{ check.checkpoint }}">
 {% if check.correction %}
-<p>Critères à corriger</p><ul>{% for criterion in check.outstanding %}<li><code>{{ criterion }}</code></li>{% endfor %}</ul>
-<label for="candidate">Candidat corrigé (JSON)</label><textarea id="candidate" name="candidate" rows="9" required spellcheck="false">{{ check.candidate }}</textarea>
-<p>Une nouvelle autorisation est requise pour vérifier le candidat corrigé.</p>
-<button name="action" value="correct">Préparer le candidat corrigé</button>
+<p>{{ page.locale.text("Criteria to correct", "Critères à corriger") }}</p><ul>{% for criterion in check.outstanding %}<li><code>{{ criterion }}</code></li>{% endfor %}</ul>
+<label for="candidate">{{ page.locale.text("Corrected candidate (JSON)", "Candidat corrigé (JSON)") }}</label><textarea id="candidate" name="candidate" rows="9" required spellcheck="false">{{ check.candidate }}</textarea>
+<p>{{ page.locale.text("A new approval is required to verify the corrected candidate.", "Une nouvelle autorisation est requise pour vérifier le candidat corrigé.") }}</p>
+<button name="action" value="correct">{{ page.locale.text("Prepare corrected candidate", "Préparer le candidat corrigé") }}</button>
 {% else %}
-<h3>Candidat</h3><pre>{{ check.candidate }}</pre>
-<button name="action" value="verify">Lancer les tests</button>
+<h3>{{ page.locale.text("Candidate", "Candidat") }}</h3><pre>{{ check.candidate }}</pre>
+<button name="action" value="verify">{{ page.locale.text("Run tests", "Lancer les tests") }}</button>
 {% endif %}
 </form>

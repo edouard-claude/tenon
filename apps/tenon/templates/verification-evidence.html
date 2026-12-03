@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block content %}
-<p><a href="/runs/{{ run }}">Inspecteur d’exécution</a></p>
-<h2>Dernier rapport</h2><pre>{{ report }}</pre>
-<h2>Preuves par empreinte pour chaque critère</h2><pre>{{ proofs }}</pre>
+<p><a href="/runs/{{ run }}">{{ page.locale.text("Run inspector", "Inspecteur d’exécution") }}</a></p>
+<h2>{{ page.locale.text("Latest report", "Dernier rapport") }}</h2><pre>{{ report }}</pre>
+<h2>{{ page.locale.text("Criterion evidence by digest", "Preuves par empreinte pour chaque critère") }}</h2><pre>{{ proofs }}</pre>
 {% endblock %}

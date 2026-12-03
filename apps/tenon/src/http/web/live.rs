@@ -9,6 +9,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use tenon_core::{Counter, RunId, SessionId, WorkspaceId};
+use tenon_i18n::Locale;
 use tenon_protocol::RunState;
 use tenon_runtime::{
     config::Provider,
@@ -16,6 +17,7 @@ use tenon_runtime::{
 };
 
 pub(super) struct LiveRun {
+    locale: Locale,
     pub model: String,
     pub agent: String,
     pub verification: Option<tenon_runtime::workflow::verify::PendingVerification>,
@@ -62,33 +64,25 @@ impl LiveRun {
                 }
             }
             self.report = Some(format!(
-                "Critères réussis : {pass}, échoués : {fail}, indéterminés : {inconclusive}"
+                "{} {pass}, {} {fail}, {} {inconclusive}",
+                self.locale.text("Criteria passed:", "Critères réussis :"),
+                self.locale.text("failed:", "échoués :"),
+                self.locale.text("inconclusive:", "indéterminés :")
             ));
         }
         Ok(())
     }
     pub(super) fn label(&self) -> &str {
-        match self.state.as_str() {
-            "queued" => "En file",
-            "running" => "En cours",
-            "awaiting_approval" => "En attente",
-            "succeeded" => "Terminé",
-            "failed" => "Échec",
-            "cancelled" => "Annulé",
-            "cancelling" => "Annulation",
-            "verifying" => "Vérification",
-            "blocked_unknown" => "À réconcilier",
-            "interrupted" => "Interrompu",
-            v => v,
-        }
+        self.locale.run_state(&self.state)
     }
-    pub(super) fn new(view: RunView) -> Result<Self> {
+    pub(super) fn new(view: RunView, locale: Locale) -> Result<Self> {
         let state = serde_json::to_value(view.state).map_err(|_| unavailable())?;
         let can_cancel = matches!(
             view.state,
             RunState::Queued | RunState::Running | RunState::AwaitingApproval | RunState::Verifying
         );
         Ok(Self {
+            locale,
             model: String::new(),
             agent: String::new(),
             verification: None,
@@ -125,6 +119,7 @@ pub(super) fn activity(
     store: &tenon_store::Store,
     run: &RunId,
     last: Counter,
+    locale: Locale,
 ) -> Result<Vec<Activity>> {
     let after =
         Counter::try_from(last.get().saturating_sub(40).to_string()).map_err(|_| unavailable())?;
@@ -136,27 +131,54 @@ pub(super) fn activity(
         let phase = e.data.get("to").and_then(|v| v.as_str()).unwrap_or("");
         let reason = e.data.get("reason").and_then(|v| v.as_str()).unwrap_or("");
         let (label, tone) = match (e.kind.as_str(), phase) {
-            ("run.transition", "queued") => ("Mise en file", ""),
-            ("run.transition", "running") => ("Exécution en cours", ""),
-            ("run.transition", "succeeded") => ("Exécution terminée", "done"),
-            ("run.transition", "cancelled") => ("Exécution annulée", ""),
-            ("run.transition", "failed") => ("Échec de l’exécution", "wait"),
-            ("run.transition", "blocked_unknown") => ("Résultat à réconcilier", "wait"),
-            ("effect.transition", "awaiting_approval") => ("Approbation requise", "wait"),
+            ("run.transition", "queued") => (locale.text("Queued", "Mise en file"), ""),
+            ("run.transition", "running") => {
+                (locale.text("Run in progress", "Exécution en cours"), "")
+            }
+            ("run.transition", "succeeded") => {
+                (locale.text("Run completed", "Exécution terminée"), "done")
+            }
+            ("run.transition", "cancelled") => {
+                (locale.text("Run cancelled", "Exécution annulée"), "")
+            }
+            ("run.transition", "failed") => {
+                (locale.text("Run failed", "Échec de l’exécution"), "wait")
+            }
+            ("run.transition", "blocked_unknown") => (
+                locale.text("Outcome needs reconciliation", "Résultat à réconcilier"),
+                "wait",
+            ),
+            ("effect.transition", "awaiting_approval") => (
+                locale.text("Approval required", "Approbation requise"),
+                "wait",
+            ),
             ("effect.transition", "succeeded") if reason == "workspace_read_result" => {
-                ("Fichier lu", "done")
+                (locale.text("File read", "Fichier lu"), "done")
             }
             ("effect.transition", "succeeded") if reason == "native_write_result" => {
-                ("Fichier écrit", "done")
+                (locale.text("File written", "Fichier écrit"), "done")
             }
-            ("effect.transition", "succeeded") => ("Opération terminée", "done"),
-            ("effect.transition", "failed" | "unsent" | "unknown") => {
-                ("Opération interrompue", "wait")
-            }
-            ("approval.decision", _) => ("Décision enregistrée", "done"),
-            ("node.transition", _) => ("Transition de tâche", ""),
-            ("verification.result", _) => ("Vérification enregistrée", "done"),
-            ("workspace.checkpoint", _) => ("Checkpoint enregistré", "done"),
+            ("effect.transition", "succeeded") => (
+                locale.text("Operation completed", "Opération terminée"),
+                "done",
+            ),
+            ("effect.transition", "failed" | "unsent" | "unknown") => (
+                locale.text("Operation interrupted", "Opération interrompue"),
+                "wait",
+            ),
+            ("approval.decision", _) => (
+                locale.text("Decision recorded", "Décision enregistrée"),
+                "done",
+            ),
+            ("node.transition", _) => (locale.text("Task transition", "Transition de tâche"), ""),
+            ("verification.result", _) => (
+                locale.text("Verification recorded", "Vérification enregistrée"),
+                "done",
+            ),
+            ("workspace.checkpoint", _) => (
+                locale.text("Checkpoint saved", "Checkpoint enregistré"),
+                "done",
+            ),
             _ => continue,
         };
         rows.push(Activity {
@@ -182,14 +204,15 @@ pub(super) async fn activity_view(
     Extension(session): Extension<Session>,
     Path(id): Path<RunId>,
 ) -> Result<axum::Json<serde_json::Value>> {
+    let locale = session.navigation.locale;
     api.operator(Some(Extension(session)), move |db| {
         let auth =
             tenon_runtime::runs::Authority::local(db).map_err(super::super::runs::failure)?;
         let view = db
             .run_view(&auth, &id)
             .map_err(super::super::runs::failure)?;
-        let rows = activity(db, &id, view.last_seq)?;
-        let mut live = LiveRun::new(view)?;
+        let rows = activity(db, &id, view.last_seq, locale)?;
+        let mut live = LiveRun::new(view, locale)?;
         live.load_verification(db, &id)?;
         let check = live.verification.as_ref().map(|v| serde_json::json!({
             "checkpoint":v.checkpoint,"correction":v.correction,"sequence":live.seq.to_string()
@@ -300,7 +323,14 @@ pub(super) async fn new_session(
         .map(|p| (p.model.clone(), format!("{} · {}", p.provider, p.upstream)))
         .collect();
     html(&NewSession {
-        page: page("Nouvelle session", "sessions", &session),
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("New session", "Nouvelle session"),
+            "sessions",
+            &session,
+        ),
         workspaces,
         profiles,
         models,
@@ -315,10 +345,71 @@ struct ActionError<'a> {
     message: &'a str,
     back: &'a str,
 }
+fn action_message(locale: Locale, error: &ApiError) -> &'static str {
+    // Service reasons and wire codes stay intact. Only their browser presentation varies.
+    let model_mismatch = "Choisissez le modèle configuré pour ce profil d’agent.";
+    if error.2 == model_mismatch {
+        return locale.text(
+            "Choose the model configured for this agent profile.",
+            model_mismatch,
+        );
+    }
+    let french = match error.2 {
+        "Choose a configured text agent." => "Choisissez un agent de texte configuré.",
+        "Choose UTF-8 text files" => "Sélectionnez des fichiers texte UTF-8.",
+        "This gate is no longer awaiting that decision." => {
+            "Cette étape n’attend plus cette décision."
+        }
+        "This verification checkpoint changed. Reload the inspector." => {
+            "Le point de vérification a changé. Rechargez l’inspecteur."
+        }
+        "invalid session title" => "Le titre de la session est invalide.",
+        "unknown agent profile" => "Le profil d’agent est inconnu.",
+        "unknown model profile" => "Le profil de modèle est inconnu.",
+        "agent and input are required" => "L’agent et le message sont obligatoires.",
+        "invalid or duplicate attachment name" => {
+            "Le nom de la pièce jointe est invalide ou dupliqué."
+        }
+        "attachment must be UTF-8 text" => "La pièce jointe doit être du texte UTF-8.",
+        "invalid idempotency key" => "La clé d’idempotence est invalide.",
+        "idempotency key already used for another request" => {
+            "La clé d’idempotence a déjà servi pour une autre requête."
+        }
+        "stale expected sequence" => "La séquence a changé. Rechargez la page.",
+        "run already terminal" => "L’exécution est déjà terminée.",
+        "stale approval" | "stale native tool approval" => {
+            "L’approbation a changé. Rechargez la page."
+        }
+        "approval expired, revoked or stale" => {
+            "L’approbation a expiré, a été révoquée ou a changé."
+        }
+        "native tool approval expired" => "L’approbation de l’outil a expiré.",
+        "installed tool revision changed" => "La révision de l’outil installé a changé.",
+        _ => match error.1 {
+            "denied" => "L’opération est refusée.",
+            "not_found" => "L’enregistrement est introuvable.",
+            "unavailable" => "Le runtime est occupé ou indisponible.",
+            "queue_full" => "La file d’exécution est pleine.",
+            "too_large" => "La requête dépasse la limite configurée.",
+            "outcome_unknown" => "Le résultat externe doit être réconcilié.",
+            "conflict" => "L’état a changé. Rechargez la page avant de réessayer.",
+            "invalid_request" => "Les données de la requête sont invalides.",
+            _ => "Le service n’a pas pu terminer cette opération.",
+        },
+    };
+    locale.text(error.2, french)
+}
 pub(super) fn present(error: ApiError, session: &Session, back: &str) -> Result<Response> {
     let mut response = html(&ActionError {
-        page: page("Action unavailable", "sessions", session),
-        message: error.2,
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Action unavailable", "Action indisponible"),
+            "sessions",
+            session,
+        ),
+        message: action_message(session.navigation.locale, &error),
         back,
     })?;
     *response.status_mut() = error.0;
@@ -418,7 +509,10 @@ async fn composer(
                 return Err(ApiError(
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
                     "attachment_type",
-                    "Choose UTF-8 text files",
+                    session.navigation.locale.text(
+                        "Choose UTF-8 text files",
+                        "Sélectionnez des fichiers texte UTF-8",
+                    ),
                 ));
             }
             let bytes = field.bytes().await.map_err(|_| super::invalid())?;
@@ -433,7 +527,10 @@ async fn composer(
                 ApiError(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "attachment_encoding",
-                    "Choose UTF-8 text files",
+                    session.navigation.locale.text(
+                        "Choose UTF-8 text files",
+                        "Sélectionnez des fichiers texte UTF-8",
+                    ),
                 )
             })?;
             uploads.push(TextUpload {
@@ -562,7 +659,13 @@ pub(super) struct DiffLine {
     pub text: String,
 }
 
-fn preview(store: &tenon_store::Store, run: &RunId, seal: &str, path: &str) -> Preview {
+fn preview(
+    store: &tenon_store::Store,
+    run: &RunId,
+    seal: &str,
+    path: &str,
+    locale: Locale,
+) -> Preview {
     use tenon_runtime::checkpoints::{self, Error};
     let mut p = Preview {
         seal: seal.into(),
@@ -572,10 +675,14 @@ fn preview(store: &tenon_store::Store, run: &RunId, seal: &str, path: &str) -> P
         stale: false,
     };
     match checkpoints::pending_write_diff(store, run, seal) {
-        Ok(text) if text == "No text changes." => p.notice = "Le contenu restera identique.".into(),
+        Ok(text) if text == "No text changes." => {
+            p.notice = locale
+                .text("The content is unchanged.", "Le contenu restera identique.")
+                .into()
+        }
         Ok(text) => {
             if text.lines().count() > 240 {
-                p.notice="Aperçu limité à 240 lignes. Le contenu complet figure dans la proposition scellée.".into();
+                p.notice=locale.text("Preview limited to 240 lines. The sealed proposal contains the complete content.", "Aperçu limité à 240 lignes. Le contenu complet figure dans la proposition scellée.").into();
             }
             p.lines = text
                 .lines()
@@ -592,14 +699,15 @@ fn preview(store: &tenon_store::Store, run: &RunId, seal: &str, path: &str) -> P
                 })
                 .collect();
         }
-        Err(Error::Invalid("binary content")) => {
-            p.notice =
-                "L’original contient des octets non textuels. Consultez la proposition scellée."
-                    .into()
-        }
+        Err(Error::Invalid("binary content")) => p.notice = locale
+            .text(
+                "The original contains non-text bytes. See the sealed proposal.",
+                "L’original contient des octets non textuels. Consultez la proposition scellée.",
+            )
+            .into(),
         Err(_) => {
             p.stale = true;
-            p.notice="L’original est indisponible ou son empreinte a changé. Une nouvelle proposition est nécessaire.".into();
+            p.notice=locale.text("The original is unavailable or its digest changed. A new proposal is required.", "L’original est indisponible ou son empreinte a changé. Une nouvelle proposition est nécessaire.").into();
         }
     }
     p
@@ -612,13 +720,17 @@ pub(super) struct Approval {
     pub description: String,
     pub preview: Option<Preview>,
 }
-pub(super) fn approval(store: &mut tenon_store::Store, id: &RunId) -> Result<Option<Approval>> {
+pub(super) fn approval(
+    store: &mut tenon_store::Store,
+    id: &RunId,
+    locale: Locale,
+) -> Result<Option<Approval>> {
     tenon_runtime::plugin_tools::pending_approval(store,id).map_err(super::super::runs::failure)?.map(|p|{
         let get=|k:&str|p[k].as_str().map(str::to_owned).ok_or_else(unavailable);
         let seal=get("seal")?;
         let diff=if p["effect"]["operation"]=="workspace.write"{
             let path=p["input"]["path"].as_str().ok_or_else(unavailable)?;
-            Some(preview(store,id,&seal,path))
+            Some(preview(store,id,&seal,path,locale))
         }else{None};
         Ok(Approval{id:get("approval_id")?,seal,seq:get("expected_seq")?,preview:diff,
             description:serde_json::to_string_pretty(&serde_json::json!({"effect":p["effect"],"input":p["input"],"limits":p["limits"]})).map_err(|_|unavailable())?})
@@ -629,8 +741,9 @@ pub(super) async fn review_diff(
     Extension(session): Extension<Session>,
     Path((id, seal)): Path<(RunId, String)>,
 ) -> Result<axum::Json<Preview>> {
+    let locale = session.navigation.locale;
     api.operator(Some(Extension(session)), move |db| {
-        let item = approval(db, &id)?
+        let item = approval(db, &id, locale)?
             .filter(|v| v.seal == seal)
             .and_then(|v| v.preview)
             .ok_or_else(super::not_found)?;

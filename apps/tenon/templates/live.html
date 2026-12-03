@@ -1,18 +1,18 @@
 <section id="live-run" data-run="{{ live.id }}" data-session="{{ live.session }}" data-seq="{{ live.seq }}" data-generation="{{ live.generation }}" data-state="{{ live.state }}" data-observe="{{ live.observe }}">
   {% if page.area == "conversation" %}
-  {% if !live.user.is_empty() || !live.agent.is_empty() %}<article class="turn"><span class="avatar" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.3"/><path d="M5 20v-2a7 5 0 0 1 14 0v2z"/></svg></span><div><strong>Vous</strong><p class="message" id="live-user">{{ live.user }}</p>
-    {% if !live.attachments.is_empty() %}<ul aria-label="Pièces jointes">{% for file in live.attachments %}<li>{{ file.name }} ({{ file.bytes }} octets)</li>{% endfor %}</ul>{% endif %}</div></article>
+  {% if !live.user.is_empty() || !live.agent.is_empty() %}<article class="turn"><span class="avatar" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.3"/><path d="M5 20v-2a7 5 0 0 1 14 0v2z"/></svg></span><div><strong>{{ page.locale.text("You", "Vous") }}</strong><p class="message" id="live-user">{{ live.user }}</p>
+    {% if !live.attachments.is_empty() %}<ul aria-label="{{ page.locale.text("Attachments", "Pièces jointes") }}">{% for file in live.attachments %}<li>{{ file.name }} ({{ file.bytes }} {{ page.locale.text("bytes)", "octets)") }}</li>{% endfor %}</ul>{% endif %}</div></article>
   <article class="turn"><span class="avatar agent" aria-hidden="true"><i class="mark"></i></span><div><strong>tenon</strong> <span class="sub">{{ live.agent }}</span><p class="message" id="live-answer">{{ live.answer }}</p></div></article>{% endif %}
-  <span class="sr" id="live-state">{{ live.state }}</span>
-  {% else %}<h2>Exécution</h2><p class="meta"><span id="live-state">{{ live.state }}</span> <a href="/runs/{{ live.id }}">{{ live.id }}</a></p>{% endif %}
+  <span class="sr" id="live-state" data-state="{{ live.state }}">{{ live.label() }}</span>
+  {% else %}<h2>{{ page.locale.text("Execution", "Exécution") }}</h2><p class="meta"><span id="live-state" data-state="{{ live.state }}">{{ live.label() }}</span> <a href="/runs/{{ live.id }}">{{ live.id }}</a></p>{% endif %}
   <section class="gate" id="approval" {% if live.approval.is_none() %}hidden{% endif %} aria-labelledby="approval-heading">
-    <h2 id="approval-heading">{% if let Some(p) = live.approval %}{% if p.preview.is_some() %}Appliquer cette modification ?{% else %}Autoriser cette opération ?{% endif %}{% else %}Autoriser cette opération ?{% endif %}</h2>
+    <h2 id="approval-heading">{% if let Some(p) = live.approval %}{% if p.preview.is_some() %}{{ page.locale.text("Apply this change?", "Appliquer cette modification ?") }}{% else %}{{ page.locale.text("Allow this operation?", "Autoriser cette opération ?") }}{% endif %}{% else %}{{ page.locale.text("Allow this operation?", "Autoriser cette opération ?") }}{% endif %}</h2>
     <div id="write-preview" {% if let Some(p) = live.approval %}{% if p.preview.is_none() %}hidden{% endif %}{% else %}hidden{% endif %}>
       <code class="path" id="write-path">{% if let Some(p) = live.approval %}{% if let Some(d) = p.preview %}{{ d.path }}{% endif %}{% endif %}</code>
       <pre class="diff" id="write-diff">{% if let Some(p) = live.approval %}{% if let Some(d) = p.preview %}{% for line in d.lines %}<span class="{{ line.class }}">{{ line.text }}</span>{% endfor %}{% endif %}{% endif %}</pre>
       <p class="hint" id="write-notice">{% if let Some(p) = live.approval %}{% if let Some(d) = p.preview %}{{ d.notice }}{% endif %}{% endif %}</p>
     </div>
-    <details><summary class="more">Voir la proposition scellée</summary>
+    <details><summary class="more">{{ page.locale.text("View sealed proposal", "Voir la proposition scellée") }}</summary>
       <p>SHA-256 <code id="approval-digest">{% if let Some(p) = live.approval %}{{ p.seal }}{% endif %}</code></p>
       <pre id="approval-description">{% if let Some(p) = live.approval %}{{ p.description }}{% endif %}</pre>
     </details>
@@ -22,10 +22,10 @@
       <input type="hidden" id="approval-id" name="approval_id" value="{% if let Some(p) = live.approval %}{{ p.id }}{% endif %}">
       <input type="hidden" id="approval-seal" name="seal" value="{% if let Some(p) = live.approval %}{{ p.seal }}{% endif %}">
       <input type="hidden" id="approval-seq" name="expected_seq" value="{% if let Some(p) = live.approval %}{{ p.seq }}{% endif %}">
-      <button class="btn primary" id="approval-grant" name="decision" value="grant" {% if let Some(p) = live.approval %}{% if let Some(d) = p.preview %}{% if d.stale %}disabled{% endif %}{% endif %}{% endif %}>Approuver</button>
-      <button class="btn" name="decision" value="deny">Refuser</button>
+      <button class="btn primary" id="approval-grant" name="decision" value="grant" {% if let Some(p) = live.approval %}{% if let Some(d) = p.preview %}{% if d.stale %}disabled{% endif %}{% endif %}{% endif %}>{{ page.locale.text("Approve", "Approuver") }}</button>
+      <button class="btn" name="decision" value="deny">{{ page.locale.text("Deny", "Refuser") }}</button>
     </form>
   </section>
-  <p role="status" id="live-status" class="hint">{% if live.observe %}Actualisez la page pour consulter le dernier état enregistré.{% endif %}</p>
-  {% if live.can_cancel %}<form action="/runs/{{ live.id }}/cancel" method="post" id="cancel-form"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ live.key }}"><input id="live-expected" type="hidden" name="expected_seq" value="{{ live.seq }}"><button class="btn">Annuler l’exécution</button></form>{% endif %}
+  <p role="status" id="live-status" class="hint">{% if live.observe %}{{ page.locale.text("Refresh to see the latest saved state.", "Actualisez la page pour consulter le dernier état enregistré.") }}{% endif %}</p>
+  {% if live.can_cancel %}<form action="/runs/{{ live.id }}/cancel" method="post" id="cancel-form"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ live.key }}"><input id="live-expected" type="hidden" name="expected_seq" value="{{ live.seq }}"><button class="btn">{{ page.locale.text("Cancel run", "Annuler l’exécution") }}</button></form>{% endif %}
 </section>

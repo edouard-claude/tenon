@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% block content %}
 
-{% if page.area == "contracts" %}<a class="button" href="/contracts/-/new">New contract</a>{% endif %}
-{% if page.area == "workflows" %}<a class="button" href="/workflows/-/import">Import definition</a>{% endif %}
-{% if page.area == "schedules" %}<a class="button" href="/schedules/-/new">New schedule</a>{% endif %}
-{% if items.is_empty() %}{% if page.area == "sessions" %}<div class="empty"><h2>{{ empty }}</h2><p>Choisissez un espace de travail et un agent pour commencer une conversation.</p><a class="button" href="/sessions/-/new">Créer une session</a></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}{% else %}<ul class="entries">
+{% if page.area == "contracts" %}<a class="button" href="/contracts/-/new">{{ page.locale.text("New contract", "Nouveau contrat") }}</a>{% endif %}
+{% if page.area == "workflows" %}<a class="button" href="/workflows/-/import">{{ page.locale.text("Import definition", "Importer une définition") }}</a>{% endif %}
+{% if page.area == "schedules" %}<a class="button" href="/schedules/-/new">{{ page.locale.text("New schedule", "Nouvelle planification") }}</a>{% endif %}
+{% if items.is_empty() %}{% if page.area == "sessions" %}<div class="empty"><h2>{{ empty }}</h2><p>{{ page.locale.text("Choose a workspace and an agent to start a conversation.", "Choisissez un espace de travail et un agent pour commencer une conversation.") }}</p><a class="button" href="/sessions/-/new">{{ page.locale.text("Create a session", "Créer une session") }}</a></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}{% else %}<ul class="entries">
 {% for row in items %}<li><a href="{{ row.url }}">{{ row.name }}</a>{% if !row.detail.is_empty() %}<code>{{ row.detail }}</code>{% endif %}</li>{% endfor %}
 </ul>{% endif %}
-{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next page</a>{% endif %}{% endblock %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">{{ page.locale.text("Next page", "Page suivante") }}</a>{% endif %}{% endblock %}

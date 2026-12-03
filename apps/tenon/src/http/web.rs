@@ -318,7 +318,10 @@ async fn sessions(
         .await?;
     html(&Index {
         page: page("Sessions", "sessions", &session),
-        empty: "Aucune session pour le moment.",
+        empty: session
+            .navigation
+            .locale
+            .text("No sessions yet.", "Aucune session pour le moment."),
         items,
         next,
     })
@@ -364,6 +367,7 @@ async fn history(
     Path(id): Path<SessionId>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response> {
+    let locale = session.navigation.locale;
     let sid = id.clone();
     let (mut turns, managed, mut stream, title, workspace, preferred, sent) = api
         .operator(Some(Extension(session.clone())), move |store| {
@@ -404,8 +408,8 @@ async fn history(
                     if view.session_id != sid {
                         return Err(not_found());
                     }
-                    let activity = live::activity(store, &run, view.last_seq)?;
-                    let mut stream = LiveRun::new(view)?;
+                    let activity = live::activity(store, &run, view.last_seq, locale)?;
+                    let mut stream = LiveRun::new(view, locale)?;
                     stream.activity = activity;
                     stream.load_verification(store, &run)?;
                     let (model, interim) = store
@@ -423,7 +427,7 @@ async fn history(
                     stream.attachments =
                         store.chat_uploads(&sid, &run).map_err(|_| unavailable())?;
                     if stream.state == "awaiting_approval" {
-                        stream.approval = live::approval(store, &run)?;
+                        stream.approval = live::approval(store, &run, locale)?;
                     }
                     Ok(stream)
                 })
@@ -517,7 +521,7 @@ struct Inspector<'a> {
     has_report: bool,
     workflow_revision: String,
     kind: String,
-    filters: &'static [(&'static str, &'static str)],
+    filters: &'static [(&'static str, &'static str, &'static str)],
     events: Vec<EventRow>,
     next: String,
 }
@@ -526,16 +530,20 @@ impl Inspector<'_> {
         self.kind == kind
     }
 }
-const FILTERS: &[(&str, &str)] = &[
-    ("", "Tous les événements"),
-    ("run.transition", "Exécution"),
-    ("attempt.transition", "Tentative"),
-    ("node.transition", "Tâche"),
-    ("effect.transition", "Opération"),
-    ("approval.decision", "Décision"),
-    ("verification.result", "Vérification"),
-    ("workspace.checkpoint", "Checkpoint du workspace"),
-    ("message.finalized", "Message"),
+const FILTERS: &[(&str, &str, &str)] = &[
+    ("", "All events", "Tous les événements"),
+    ("run.transition", "Run", "Exécution"),
+    ("attempt.transition", "Attempt", "Tentative"),
+    ("node.transition", "Task", "Tâche"),
+    ("effect.transition", "Operation", "Opération"),
+    ("approval.decision", "Decision", "Décision"),
+    ("verification.result", "Verification", "Vérification"),
+    (
+        "workspace.checkpoint",
+        "Workspace checkpoint",
+        "Checkpoint du workspace",
+    ),
+    ("message.finalized", "Message", "Message"),
 ];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -560,7 +568,14 @@ async fn lookup(
         return Ok(Redirect::to(&format!("/runs/{}", run.as_str())).into_response());
     }
     html(&Inspector {
-        page: page("Inspecteur d’exécution", "runs", &session),
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Run inspector", "Inspecteur d’exécution"),
+            "runs",
+            &session,
+        ),
         stream: None,
         id: String::new(),
         state: String::new(),
@@ -582,9 +597,10 @@ async fn inspect(
     Query(query): Query<JournalQuery>,
 ) -> Result<Response> {
     let run: RunId = id.parse().map_err(|_| invalid())?;
+    let locale = session.navigation.locale;
     let kind = FILTERS
         .iter()
-        .map(|(k, _)| *k)
+        .map(|(k, _, _)| *k)
         .find(|k| *k == query.kind)
         .ok_or_else(invalid)?;
     let cursor =
@@ -639,10 +655,12 @@ async fn inspect(
             let stream = if next.is_empty() {
                 let auth =
                     tenon_runtime::runs::Authority::local(store).map_err(super::runs::failure)?;
-                let mut stream =
-                    LiveRun::new(store.run_view(&auth, &run).map_err(super::runs::failure)?)?;
+                let mut stream = LiveRun::new(
+                    store.run_view(&auth, &run).map_err(super::runs::failure)?,
+                    locale,
+                )?;
                 if stream.state == "awaiting_approval" {
-                    stream.approval = live::approval(store, &run)?;
+                    stream.approval = live::approval(store, &run, locale)?;
                 }
                 Some(stream)
             } else {
@@ -683,7 +701,14 @@ async fn inspect(
         })
         .await?;
     html(&Inspector {
-        page: page("Inspecteur d’exécution", "runs", &session),
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Run inspector", "Inspecteur d’exécution"),
+            "runs",
+            &session,
+        ),
         stream,
         id,
         state,
