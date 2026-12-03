@@ -81,7 +81,8 @@ pub mod workspaces;
 pub struct Store {
     blobs: artifact::Blobs,
     connection: Connection,
-    _ownership: File,
+    // Field order releases ownership after the database connection closes.
+    _ownership: HomeLock,
 }
 
 impl Store {
@@ -284,7 +285,22 @@ enum Writer<'a> {
     Reconciliation(&'a str),
 }
 
-fn lock_home(home: &Path) -> Result<File, Error> {
+struct HomeLock {
+    file: File,
+    owner_pid: u32,
+}
+
+impl Drop for HomeLock {
+    fn drop(&mut self) {
+        // A fork can temporarily retain the open file description until exec. Release
+        // it at owner shutdown, even when another process still holds that description.
+        if self.owner_pid == std::process::id() {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
+fn lock_home(home: &Path) -> Result<HomeLock, Error> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
@@ -301,7 +317,10 @@ fn lock_home(home: &Path) -> Result<File, Error> {
         Err(TryLockError::WouldBlock) => return Err(Error::Busy),
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }
-    Ok(ownership)
+    Ok(HomeLock {
+        file: ownership,
+        owner_pid: std::process::id(),
+    })
 }
 
 pub mod definitions;

@@ -13,6 +13,19 @@ fn admission() -> Event {
 }
 
 #[test]
+fn owner_shutdown_releases_lock_even_with_an_inherited_descriptor() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(temp.path()).unwrap();
+    let inherited = db._ownership.file.try_clone().unwrap();
+    assert!(matches!(Store::open(temp.path()), Err(Error::Busy)));
+    drop(db);
+    let next_owner = Store::open(temp.path()).unwrap();
+    drop(inherited);
+    assert!(matches!(Store::open(temp.path()), Err(Error::Busy)));
+    drop(next_owner);
+}
+
+#[test]
 fn disk_full_rolls_back_event_and_projection_then_allows_retry_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = Store::open(temp.path()).unwrap();
