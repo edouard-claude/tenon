@@ -263,7 +263,7 @@ def exercise_schedule(browser, origin, workspace, revision):
     browser.wait_for(f"!!document.querySelector('a[href={json.dumps(detail)}]')")
 
 
-def atelier_keyboard(browser, origin, session):
+def atelier_keyboard(browser, origin, session, workspace):
     browser.wait_for("!!document.querySelector('[data-atelier-ready]')")
     browser.evaluate("document.querySelector('#input').focus()")
     browser.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'k',ctrlKey:true,bubbles:true,cancelable:true}))")
@@ -285,6 +285,14 @@ def atelier_keyboard(browser, origin, session):
         browser.wait_for(f"!document.querySelector('#atelier-dialog').open && !!document.querySelector('[data-atelier] {panel}')")
 
     browser.evaluate("document.querySelector('#input').value='draft from this session'; document.querySelector('#input').dispatchEvent(new Event('input',{bubbles:true}))")
+    browser.navigate(origin + "/sessions/-/new")
+    browser.wait_for("!!document.querySelector('#workspace')")
+    browser.value("#workspace", workspace)
+    browser.activate("main button")
+    browser.wait_for("document.querySelector('[data-atelier-ready]') && !!document.querySelector('#composer')")
+    assert browser.evaluate("location.pathname") != session
+    assert browser.evaluate("document.querySelector('#input').value") == ""
+    browser.evaluate("document.querySelector('#input').value='other session draft'; document.querySelector('#input').dispatchEvent(new Event('input',{bubbles:true}))")
     browser.navigate(origin + session)
     browser.wait_for("document.querySelector('[data-atelier-ready]') && document.querySelector('#input').value === 'draft from this session'")
     for flags in ("shiftKey:true", "isComposing:true", "keyCode:229"):
@@ -300,10 +308,11 @@ def chat_browser(browser, origin, provider, workspace, request, open_events):
     browser.activate("main button")
     browser.wait_for("!!document.querySelector('#composer')")
     session = browser.evaluate("location.pathname")
-    atelier_keyboard(browser, origin, session)
+    atelier_keyboard(browser, origin, session, workspace)
     browser.value("#input", "Read <user> input")
     browser.activate("#input")
     browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
+    browser.wait_for("document.querySelector('#composer[data-atelier-sent]') && document.querySelector('#input').value === ''")
     run = browser.evaluate("document.querySelector('#live-run').dataset.run")
     cursor = request("/v1/runs/" + run)[0]["last_seq"]
     with open_events(run, cursor) as stream:
