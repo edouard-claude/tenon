@@ -141,3 +141,5 @@ tenon resume --server http://127.0.0.1:7337 "$RUN" --expected-seq "$SEQ" --idemp
 ```
 
 A repeated admission returns its original receipt even after the run has advanced. When retrying a control request, supply the same `--expected-seq` and key. Omitting the sequence reads the current run state before the mutation. A concurrent update can cause a conflict. Exit codes are 2 for invalid input, 3 for denied access, 4 for conflict or service failure and 5 for an outcome requiring reconciliation.
+
+Session admission accepts MLX and OpenRouter inference agents. A Codex agent receives HTTP 422 before a run or provider claim is created. Use `tenon delegate prepare` to select its isolated companion and workspace files, then approve the exact seal and dispatch it.

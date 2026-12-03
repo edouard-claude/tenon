@@ -29,8 +29,8 @@ pub fn prepare(
     body: StartRun,
     ttl: u32,
 ) -> Result<Value, RunError> {
+    crate::runs::session_profiles(cfg, &body.agent)?;
     if !(1..=3600).contains(&ttl)
-        || !cfg.config().agents.contains_key(&body.agent)
         || body.contract_revision.is_some()
         || body.input.is_empty()
         || body.input.len() > cfg.config().limits.max_input_bytes.unwrap_or(1 << 20) as usize
@@ -80,11 +80,10 @@ pub fn prepare(
 }
 fn check_config(seal: &SealedEffect, cfg: &ConfigRevision) -> Result<(), RunError> {
     let (_, body) = keyed::request(seal)?;
-    if cfg.revision() != seal.effect().policy_revision
-        || !cfg.config().agents.contains_key(&body.agent)
-    {
+    if cfg.revision() != seal.effect().policy_revision {
         return Err(RunError::Denied);
     }
+    crate::runs::session_profiles(cfg, &body.agent)?;
     Ok(())
 }
 pub fn decide(

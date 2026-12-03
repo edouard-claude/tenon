@@ -1,4 +1,4 @@
-use crate::config::ConfigRevision;
+use crate::config::{Agent, ConfigRevision, Model, Provider};
 use serde_json::{Map, Value};
 use tenon_core::{Counter, RunId};
 use tenon_mcp::{RunCommand, ServiceError};
@@ -18,6 +18,27 @@ pub struct Inspection {
     pub admitted_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_definition: Option<Value>,
+}
+
+pub(crate) fn session_profiles<'a>(
+    revision: &'a ConfigRevision,
+    name: &str,
+) -> Result<(&'a Agent, &'a Model), RunError> {
+    let config = revision.config();
+    let agent = config
+        .agents
+        .get(name)
+        .ok_or(RunError::Invalid("unknown agent profile"))?;
+    let model = config
+        .models
+        .get(&agent.model)
+        .ok_or(RunError::Invalid("unknown model profile"))?;
+    if matches!(model.kind, Provider::Codex) {
+        return Err(RunError::Invalid(
+            "Codex requires an explicit companion and file scope; use tenon delegate prepare",
+        ));
+    }
+    Ok((agent, model))
 }
 
 /// A transport authenticates its principal before binding this service. Every operation rechecks its scope.
@@ -76,24 +97,7 @@ impl<'a> RunService<'a> {
         self.authority.authorize_write(self.store)?;
         let revision = self.config.ok_or(RunError::Unavailable)?;
         let config = revision.config();
-        let agent = config
-            .agents
-            .get(&request.agent)
-            .ok_or(RunError::Invalid("unknown agent profile"))?;
-        let model = config
-            .models
-            .get(&agent.model)
-            .ok_or(RunError::Invalid("unknown model profile"))?;
-        if !uploads.is_empty()
-            && !matches!(
-                model.kind,
-                crate::config::Provider::Mlx | crate::config::Provider::Openrouter
-            )
-        {
-            return Err(RunError::Invalid(
-                "text attachments require an inference agent",
-            ));
-        }
+        let (agent, model) = session_profiles(revision, &request.agent)?;
         self.store.admit_with_uploads(
             self.authority,
             request,

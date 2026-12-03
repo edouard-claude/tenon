@@ -18,7 +18,6 @@ impl Store {
     pub fn next_text_request(
         &self,
         selected: Option<&RunId>,
-        agents: &[&str],
         max_active: u32,
     ) -> Result<Option<PendingText>, RunError> {
         let active:u32=self.connection.query_row("SELECT count(*) FROM (SELECT 1 FROM views v WHERE collection='run' AND key=run_id AND NOT EXISTS (SELECT 1 FROM workflow_children c WHERE c.parent=v.run_id AND c.child=?2) AND json_extract(value,'$.state') IN ('running','awaiting_approval','verifying','cancelling') AND json_extract(value,'$.attempt_active')=1 LIMIT ?1)",params![max_active,selected.map(RunId::as_str)],|r|r.get(0))?;
@@ -34,10 +33,10 @@ impl Store {
                  JOIN workflow_children sibling ON sibling.parent=child.parent
                  JOIN views sv ON sv.run_id=sibling.child AND sv.key=sibling.child AND sv.collection='run'
                  WHERE child.child=req.run_id AND json_extract(sv.value,'$.state')='blocked_unknown')
-               AND (?1 IS NULL OR req.run_id=?1) AND req.agent IN (SELECT value FROM json_each(?2))
+               AND (?1 IS NULL OR req.run_id=?1)
                AND NOT EXISTS (SELECT 1 FROM run_requests prior JOIN views pv ON pv.run_id=prior.run_id AND pv.collection='run' AND pv.key=pv.run_id
                  WHERE prior.session_id=req.session_id AND prior.rowid<req.rowid AND json_extract(pv.value,'$.state') NOT IN ('succeeded','failed','cancelled'))
-             ORDER BY req.rowid LIMIT 1",params![selected.map(RunId::as_str),serde_json::to_string(agents)?],|r|Ok((
+             ORDER BY req.rowid LIMIT 1",[selected.map(RunId::as_str)],|r|Ok((
                 r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
         let Some((id, workspace, workspace_revision, config_revision, agent, input_ref)) = row
         else {

@@ -3,7 +3,7 @@
 mod live;
 use crate::{
     chat::{self, ChatError},
-    config::{ConfigRevision, Provider},
+    config::ConfigRevision,
     runs::{Authority, RunError, RunView},
 };
 pub use live::{LiveText, Preview};
@@ -82,23 +82,14 @@ pub(crate) fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) ->
     }
     let revision = ConfigRevision::load(path).map_err(|_| WorkerError::Config)?;
     let cfg = revision.config();
-    let agents = cfg
-        .agents
-        .iter()
-        .filter(|(_, a)| {
-            matches!(
-                cfg.models[&a.model].kind,
-                Provider::Mlx | Provider::Openrouter
-            )
-        })
-        .map(|(id, _)| id.as_str())
-        .collect::<Vec<_>>();
-    let Some(job) = store.next_text_request(selected, &agents, cfg.limits.max_runs.unwrap_or(1))?
-    else {
+    let Some(job) = store.next_text_request(selected, cfg.limits.max_runs.unwrap_or(1))? else {
         return Ok(Work::Idle);
     };
     let guard = store.verify_text_request(&job, revision.revision());
     let failure = match guard {
+        Ok(()) if crate::runs::session_profiles(&revision, &job.agent).is_err() => {
+            "session_provider_unsupported"
+        }
         Ok(()) => {
             let bytes = store.read_artifact(&job.input_ref)?;
             let input = serde_json::from_slice::<String>(&bytes)
