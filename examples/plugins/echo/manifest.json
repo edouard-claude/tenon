@@ -1,0 +1,25 @@
+{
+  "id": "echo",
+  "version": "1.0.0",
+  "abi": "tenon:plugin@1.0.0",
+  "sha256": "26f7cd06bc9fd07b726733fff264dc2289873d0f969256848e68b19b25d835db",
+  "operations": [
+    {
+      "id": "echo",
+      "kind": "tool",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "capabilities": [],
+  "limits": {
+    "fuel": 500000,
+    "memory_bytes": 4194304,
+    "timeout_ms": 1000,
+    "max_output_bytes": 8192
+  }
+}
