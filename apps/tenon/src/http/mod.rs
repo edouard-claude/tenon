@@ -1,0 +1,349 @@
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tenon_core::PrincipalId;
+use tenon_runtime::config::Config;
+use tenon_store::Store;
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
+
+mod workflows;
+
+const BODY_LIMIT: usize = 4 * 1024 * 1024;
+const CONNECTION_LIMIT: usize = 32;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+struct Api(Arc<ServerState>);
+struct ServerState {
+    store: Mutex<Store>,
+    principal: PrincipalId,
+    token_hash: [u8; 32],
+    authority: String,
+    localhost: String,
+    body_limit: usize,
+    db_slots: Arc<Semaphore>,
+}
+
+struct ApiError(StatusCode, &'static str, &'static str);
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut response=(self.0,Json(json!({"code":self.1,"message":self.2,"request_id":format!("req_{}",ulid::Ulid::new())}))).into_response();
+        if self.0 == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer realm=\"tenon\""),
+            );
+        }
+        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
+    }
+}
+fn invalid() -> ApiError {
+    ApiError(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "Malformed request",
+    )
+}
+fn unavailable() -> ApiError {
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+        "The runtime is busy or unavailable",
+    )
+}
+fn unauthenticated() -> ApiError {
+    ApiError(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "A valid bearer credential is required",
+    )
+}
+fn denied() -> ApiError {
+    ApiError(
+        StatusCode::FORBIDDEN,
+        "denied",
+        "Host or Origin is outside the local service boundary",
+    )
+}
+
+/// Reject ambiguous duplicates before using any authority or conditional header.
+fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Result<Option<&'a str>, ApiError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .map(|v| v.to_str().map_err(|_| invalid()))
+        .transpose()?;
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+impl Api {
+    fn authorize(&self, request: &Request) -> Result<(), ApiError> {
+        let headers = request.headers();
+        let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
+        if !host.eq_ignore_ascii_case(&self.0.authority)
+            && !host.eq_ignore_ascii_case(&self.0.localhost)
+        {
+            return Err(denied());
+        }
+        if request
+            .uri()
+            .authority()
+            .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(host))
+            || request.uri().scheme_str().is_some_and(|s| s != "http")
+        {
+            return Err(denied());
+        }
+        if single(headers, &header::ORIGIN)?
+            .is_some_and(|origin| !origin.eq_ignore_ascii_case(&format!("http://{host}")))
+        {
+            return Err(denied());
+        }
+        let auth = single(headers, &header::AUTHORIZATION)?;
+        if headers.contains_key(header::COOKIE) {
+            return Err(if auth.is_some() {
+                invalid()
+            } else {
+                unauthenticated()
+            });
+        }
+        let (scheme, token) = auth
+            .and_then(|value| value.split_once(' '))
+            .ok_or_else(unauthenticated)?;
+        if !scheme.eq_ignore_ascii_case("Bearer") || token.len() > 512 {
+            return Err(unauthenticated());
+        }
+        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        if !bool::from(digest.ct_eq(&self.0.token_hash)) {
+            return Err(unauthenticated());
+        }
+        Ok(())
+    }
+    async fn query<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Store) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let permit = self
+            .0
+            .db_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| unavailable())?;
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut session = api.0.store.lock().map_err(|_| unavailable())?;
+            op(&mut session)
+        })
+        .await
+        .map_err(|_| unavailable())?
+    }
+}
+
+async fn guard(State(api): State<Api>, req: Request, next: Next) -> Response {
+    let mut response = match api.authorize(&req) {
+        Err(error) => error.into_response(),
+        Ok(()) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+            Ok(response) => response,
+            Err(_) => ApiError(
+                StatusCode::REQUEST_TIMEOUT,
+                "timeout",
+                "Request exceeded its deadline",
+            )
+            .into_response(),
+        },
+    };
+    // Axum path decoding and extractor failures can precede the handler.
+    if response.status().is_client_error()
+        && !response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|v| v == "application/json")
+    {
+        let allow = response.headers().get(header::ALLOW).cloned();
+        response = ApiError(
+            response.status(),
+            "invalid_request",
+            "Request is not supported",
+        )
+        .into_response();
+        if let Some(allow) = allow {
+            response.headers_mut().insert(header::ALLOW, allow);
+        }
+    }
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    response
+}
+
+pub(super) fn serve(
+    home: &Path,
+    bind: Option<SocketAddr>,
+    config: Option<&Config>,
+) -> Result<(), (u8, String)> {
+    let server = config.map(|c| &c.server);
+    if server.is_some_and(|s| {
+        s.mode.as_deref() == Some("self_hosted") || s.tls_cert.is_some() || s.tls_key_ref.is_some()
+    }) {
+        return Err((2, "this server profile requires local loopback HTTP".into()));
+    }
+    let bind = match bind {
+        Some(address) => address,
+        None => server
+            .and_then(|s| s.bind.as_deref())
+            .unwrap_or("127.0.0.1:7337")
+            .parse()
+            .map_err(|_| (2, "invalid bind address".into()))?,
+    };
+    if !bind.ip().is_loopback() {
+        return Err((2, "select a loopback bind address".into()));
+    }
+    let token = std::env::var("TENON_API_TOKEN").map_err(|_| {
+        (
+            2,
+            "set TENON_API_TOKEN to a random bearer credential".into(),
+        )
+    })?;
+    if !(22..=512).contains(&token.len())
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+    {
+        return Err((
+            2,
+            "TENON_API_TOKEN must contain 22 to 512 bearer-token characters".into(),
+        ));
+    }
+    let token_hash = Sha256::digest(token.as_bytes()).into();
+    drop(token);
+    let body_limit = config
+        .and_then(|c| c.limits.max_input_bytes)
+        .map(|limit| BODY_LIMIT.min(limit as usize))
+        .unwrap_or(BODY_LIMIT);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| (4, e.to_string()))?;
+    runtime.block_on(async {
+        let listener = TcpListener::bind(bind)
+            .await
+            .map_err(|e| (4, e.to_string()))?;
+        let bound = listener.local_addr().map_err(|e| (4, e.to_string()))?;
+        let authority = bound.to_string();
+        let localhost = format!("localhost:{}", bound.port());
+        if server
+            .and_then(|s| s.public_origin.as_deref())
+            .is_some_and(|origin| {
+                origin != format!("http://{authority}") && origin != format!("http://{localhost}")
+            })
+        {
+            return Err((
+                2,
+                "public_origin must correspond to the loopback listener".into(),
+            ));
+        }
+        let store = Store::open(home).map_err(|e| (4, e.to_string()))?;
+        let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
+        let api = Api(Arc::new(ServerState {
+            store: Mutex::new(store),
+            principal,
+            token_hash,
+            authority,
+            localhost,
+            body_limit,
+            db_slots: Arc::new(Semaphore::new(8)),
+        }));
+        let app = Router::new()
+            .route("/v1/workflows", get(workflows::list))
+            .route(
+                "/v1/workflows/{name}",
+                get(workflows::show).put(workflows::put_definition),
+            )
+            .route(
+                "/v1/workflows/{name}/layout",
+                get(workflows::layout).put(workflows::put_layout),
+            )
+            .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found", "Unknown resource") })
+            .layer(middleware::from_fn_with_state(api.clone(), guard))
+            .with_state(api);
+        eprintln!("Listening on http://{bound}");
+        listen(listener, app).await.map_err(|e| (4, e.to_string()))
+    })
+}
+
+async fn listen(listener: TcpListener, app: Router) -> std::io::Result<()> {
+    let (shutdown, stop) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    loop {
+        tokio::select! {
+            _=&mut interrupt=>break,
+            _=term.recv()=>break,
+            Some(_)=tasks.join_next(),if !tasks.is_empty()=>{},
+            result=listener.accept(),if tasks.len()<CONNECTION_LIMIT=>{
+                let (socket,_)=result?;
+                let mut stop=stop.clone();
+                let service=TowerToHyperService::new(app.clone());
+                tasks.spawn(async move{
+                    let mut builder=http1::Builder::new();
+                    builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10)).max_headers(64).max_buf_size(32768);
+                    let connection=builder.serve_connection(TokioIo::new(socket),service);
+                    tokio::pin!(connection);
+                    tokio::select!{
+                        _=&mut connection=>{},
+                        _=tokio::time::sleep(Duration::from_secs(60))=>{},
+                        _=stop.changed()=>{
+                            connection.as_mut().graceful_shutdown();
+                            let _=tokio::time::timeout(REQUEST_TIMEOUT,&mut connection).await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    drop(listener);
+    let _ = shutdown.send(true);
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}

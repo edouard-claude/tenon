@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
+mod http;
 mod schedules;
 mod workflows;
 use workflows::WorkflowCommand;
@@ -56,6 +57,12 @@ enum Command {
     Schedule {
         #[command(subcommand)]
         command: schedules::ScheduleCommand,
+    },
+    /// Serve the local workflow HTTP API using TENON_API_TOKEN.
+    Serve {
+        /// Override the configured loopback address. Defaults to 127.0.0.1:7337.
+        #[arg(long)]
+        bind: Option<std::net::SocketAddr>,
     },
     /// Initialize the local journal.
     Init,
@@ -273,6 +280,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
+        Command::Serve { bind } => http::serve(&home, bind, revision.as_ref().map(|r| r.config()))?,
         Command::Init => {
             open()?;
         }
