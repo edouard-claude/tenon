@@ -1743,6 +1743,7 @@ dependencies = [
  "tenon-core",
  "tenon-kernel",
  "tenon-protocol",
+ "tenon-scheduler",
  "thiserror",
  "ulid",
 ]
