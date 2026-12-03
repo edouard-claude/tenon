@@ -373,6 +373,7 @@ pub(super) fn serve(
             stopped.clone(),
         );
         let scheduler = scheduler::spawn(api.clone(), stopped);
+        let journal = api.0.store.clone();
         let app = router(api, mcp);
         eprintln!("Listening on {origin}");
         let result = listen(listener, app, tls.map(|profile| profile.acceptor)).await;
@@ -383,6 +384,17 @@ pub(super) fn serve(
             worker.abort();
             let _ = worker.await;
         }
+        // Every worker is stopped. Fence outstanding attempts before releasing
+        // the home so an observer never has to infer quiescence from process exit.
+        tokio::task::spawn_blocking(move || {
+            journal
+                .lock()
+                .map_err(|_| (4, "journal lock unavailable during shutdown".to_owned()))?
+                .recover_now()
+                .map_err(|e| (4, e.to_string()))
+        })
+        .await
+        .map_err(|e| (4, e.to_string()))??;
         result.map_err(|e| (4, e.to_string()))
     })
 }

@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import runpy
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -98,12 +99,24 @@ def measure(binary):
             final = wait_for(path, lambda v: v["state"] in ("blocked_unknown", "cancelled"))
             cancel_ms = (time.perf_counter() - started) * 1000
         finally:
-            provider.finalize.set()
-            peak = reap()
+            try:
+                peak = reap()
+            finally:
+                provider.finalize.set()
+        if server.returncode:
+            raise AssertionError(f"server shutdown returned {server.returncode}")
+        # Observe SQLite before any Tenon command can run startup recovery.
+        with sqlite3.connect(f"file:{home / 'tenon.sqlite'}?mode=ro", uri=True) as db:
+            live_attempts, = db.execute(
+                "SELECT count(*) FROM views WHERE collection='run' AND key=run_id "
+                "AND json_extract(value,'$.attempt_active')=1"
+            ).fetchone()
+        if live_attempts:
+            raise AssertionError(f"{live_attempts} synthetic inference attempts escaped shutdown fencing")
 
     return {
         "queue_capacity": 2, "saturation_http_status": 429, "cancel_disposition": final["state"],
-        "admission_samples": len(measurements),
+        "admission_samples": len(measurements), "live_attempts_after_shutdown": live_attempts,
         "admission_p95_ms": round(sorted(measurements)[math.ceil(len(measurements)*.95)-1], 2),
         "cancel_to_disposition_ms": round(cancel_ms, 2), "server_peak_rss_mib": round(peak, 2),
     }
