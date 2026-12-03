@@ -110,7 +110,8 @@ public transparency log.
 Separate read-only jobs download the original packages and signature bundles
 to fresh runners. They check the package and verify the GitHub issuer, exact
 workflow identity and signing commit. Their job summaries identify the source
-run, commit, package and manifest hashes. Retain those summaries, the original
+run, commit, package and manifest hashes. Each runner uploads a verification
+receipt tying both run attempts to the manifest and bundle digests. Retain those receipts, the original
 Check artifacts, the RustSec reports and the two Sigstore bundles for the
 candidate. Both workflows expire artifacts after seven days. The signing
 workflow creates no tag or GitHub Release. A completed signing and verification
@@ -194,3 +195,49 @@ signature bundles beyond the Actions artifact expiry. Run the live checks
 and record their sanitized output before citing a shipped binary as verified.
 The component, process and delegation capabilities depend on the target and
 operator-selected profiles described above.
+
+### Stage the flat release assets
+
+Use a clean checkout of the exact candidate, Python 3.9+, the GitHub CLI
+with read access to Actions, and a separately obtained Cosign 3.1.6.
+Record the full Git SHA-256 and both run IDs and attempt numbers.
+The Check and Sign runs must have succeeded for this commit on main.
+Capture T10 with the original macOS Actions ZIP as described in
+`docs/inference-profiles.md`. Stage the assets before the seven-day artifact expiry.
+
+```sh
+python3 -B scripts/stage-release.py \
+  --commit "$candidate" --check-run "$check_run" --check-attempt "$check_attempt" \
+  --sign-run "$sign_run" --sign-attempt "$sign_attempt" \
+  --t10 "$records/T10-live.json" --triage "$records/advisory-dispositions.json" \
+  --cosign "$trusted_cosign" --output "$records/tenon-1.0.0-assets"
+```
+
+Omit `--triage` on the first pass. When compiled warnings exist, the tool
+prints a template bound to both archive hashes and the exact database revisions.
+The release owner fills in the public `owner` and `reachability` fields and a
+`decision` of `risk-accepted`, `mitigated` or `unreachable` for each finding.
+Save the completed template as the file passed to `--triage`. An unresolved
+finding blocks staging. A compiled vulnerability always blocks staging.
+
+The tool validates each artifact's Actions digest and producing job in the
+selected attempt. It independently verifies both signed manifests and requires
+the corresponding fresh-runner receipts. It reruns strict T01–T18 acceptance
+with the original T10 package and capture. It checks the two RustSec reports,
+four measurement files, Linux scratch installation and restore, and live isolated
+Codex receipts. It writes a new flat directory only after every check passes.
+
+Each target has its directly downloadable release tarball, its original
+`-distribution.zip`, and a target-qualified `-SHA256SUMS.sigstore.json`.
+The ZIP retains `<target>/SHA256SUMS` and all matching sidecars under their
+signed names. Unzip the distribution, set `package_dir` to that target
+directory and `bundle` to its target-qualified Sigstore file, then run the
+two independent verification commands above. The tarball is byte-identical to
+the copy in the distribution ZIP.
+
+The evidence ZIP contains `gates.json`, the strict acceptance report,
+the candidate-bound live records, scans, reviews, measurements, signature
+receipts and `sources.json` with Actions job URLs, artifact IDs and ZIP hashes.
+The unsigned `release-inventory.json` lists hashes and byte counts of all
+other staged files for the publisher's transfer check. The signed manifests
+authenticate the actual packages.

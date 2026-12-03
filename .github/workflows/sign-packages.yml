@@ -12,11 +12,14 @@ permissions: {}
 
 jobs:
   candidate:
+    outputs:
+      check_attempt: ${{ steps.check.outputs.attempt }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
     steps:
       - name: Require a successful Check run on this main commit
+        id: check
         env:
           SOURCE_RUN: ${{ inputs.check_run }}
           GH_TOKEN: ${{ github.token }}
@@ -31,8 +34,10 @@ jobs:
             .head_branch == "main" and .head_sha == $sha and
             .event == "push" and .status == "completed" and .conclusion == "success"
           ' "$RUNNER_TEMP/run.json" > /dev/null
+          echo "attempt=$(jq -er .run_attempt "$RUNNER_TEMP/run.json")" >> "$GITHUB_OUTPUT"
 
   sign:
+    name: sign (${{ matrix.target }})
     needs: candidate
     runs-on: ubuntu-24.04
     permissions:
@@ -86,7 +91,8 @@ jobs:
           retention-days: 7
 
   verify:
-    needs: sign
+    name: verify (${{ matrix.target }})
+    needs: [candidate, sign]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -104,6 +110,7 @@ jobs:
       - name: Verify the signature independently and record exact hashes
         env:
           SOURCE_RUN: ${{ inputs.check_run }}
+          SOURCE_ATTEMPT: ${{ needs.candidate.outputs.check_attempt }}
           TARGET: ${{ matrix.target }}
         run: |
           "$RUNNER_TEMP/cosign-linux-amd64" verify-blob --bundle signed/SHA256SUMS.sigstore.json \
@@ -117,3 +124,19 @@ jobs:
             sha256sum "$MANIFEST" signed/SHA256SUMS.sigstore.json
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
+
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg target "$TARGET" \
+            --argjson check_run "$SOURCE_RUN" --argjson check_attempt "$SOURCE_ATTEMPT" \
+            --argjson sign_run "$GITHUB_RUN_ID" --argjson sign_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg manifest "$(sha256sum "$MANIFEST" | cut -d' ' -f1)" \
+            --arg bundle "$(sha256sum signed/SHA256SUMS.sigstore.json | cut -d' ' -f1)" \
+            '{repository:$repo,source_commit:$commit,target:$target,check_run:$check_run,
+              check_attempt:$check_attempt,sign_run:$sign_run,sign_attempt:$sign_attempt,
+              manifest_sha256:$manifest,bundle_sha256:$bundle,verifier:"cosign 3.1.6"}' > independent-verification.json
+      - name: Retain independent signature verification receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verification-${{ matrix.target }}
+          path: independent-verification.json
+          if-no-files-found: error
+          retention-days: 7

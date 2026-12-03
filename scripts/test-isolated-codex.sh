@@ -108,5 +108,15 @@ DOCKER
   tenon delegate grant "$seal" >/dev/null
   tenon delegate dispatch "$seal" > "$tmp/live.json" || { tenon delegate status "$seal"; exit 1; }
   jq -e '.mapping.phase=="completed" and .receipt.runner_status=="completed" and (.transcript|length)>0' "$tmp/live.json"
-  jq -n --arg codex rust-v0.173.0-alpha.4.1 --arg companion "$server" --arg revision "$revision" --arg gguf "$gguf" --arg receipt "$(jq -er .mapping.receipt_ref "$tmp/live.json")"     '{test:"T11",upstream:$codex,weights:"SmolLM2-135M-Instruct-Q4_K_M",weights_revision:$revision,weights_sha256:$gguf,server:$companion,network:"loopback-only",runner_status:"completed",receipt_sha256:$receipt}'
+  jq -n --arg commit "${GITHUB_SHA:-}" --arg binary "$(sha256sum "$bin" | cut -d' ' -f1)" \
+    --arg codex rust-v0.173.0-alpha.4.1 --arg companion "$server" --arg revision "$revision" --arg gguf "$gguf" \
+    --arg receipt "$(jq -er .mapping.receipt_ref "$tmp/live.json")" \
+    --arg fixture "$(jq -er .mapping.receipt_ref "$tmp/result.json")" \
+    --arg codex_sha "$(sha256sum "$tmp/codex" | cut -d' ' -f1)" \
+    --arg schema "$(sha256sum "$tmp/schema/codex_app_server_protocol.schemas.json" | cut -d' ' -f1)" \
+    '{test:"T11",source_commit:$commit,target:"x86_64-unknown-linux-gnu",binary_sha256:$binary,
+      upstream:$codex,codex_sha256:$codex_sha,schema_sha256:$schema,
+      weights:"SmolLM2-135M-Instruct-Q4_K_M",weights_revision:$revision,weights_sha256:$gguf,
+      server:$companion,network:"loopback-only",runner_status:"completed",
+      fixture_receipt_sha256:$fixture,receipt_sha256:$receipt}' | tee "${TENON_CODEX_REPORT:-/dev/null}"
 fi

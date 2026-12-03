@@ -161,6 +161,8 @@ jobs:
           name: unsigned-distribution-ubuntu-24.04
           path: evidence
       - name: Verify the distribution and exercise its isolated Codex adapter
+        env:
+          TENON_CODEX_REPORT: ${{ runner.temp }}/codex-live-linux.json
         run: |
           manifest=$(find evidence -name SHA256SUMS)
           package_dir=$(dirname "$manifest")
@@ -172,7 +174,16 @@ jobs:
       - name: Exercise sealed read-only command profiles and descendant cleanup
         run: python3 scripts/test-process.py "$RUNNER_TEMP/codex-package/tenon"
 
+      - name: Retain live isolated Codex evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codex-live-linux
+          path: ${{ runner.temp }}/codex-live-linux.json
+          if-no-files-found: error
+          retention-days: 7
+
   verify-distribution:
+    name: verify-distribution (${{ matrix.target }})
     needs: rust
     strategy:
       matrix:
@@ -229,6 +240,7 @@ jobs:
         with:
           version: '0.9.16'
       - run: uv run --locked --script scripts/check-schemas.py
+      - run: python3 -B scripts/test-stage-release.py
 
   conformance:
     if: ${{ always() && !cancelled() && github.event_name == 'push' }}

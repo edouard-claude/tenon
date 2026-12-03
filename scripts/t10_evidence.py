@@ -68,6 +68,15 @@ def artifact_id(api, repository, run_id, commit, jobs, distribution_hash):
     return matches[0]["id"]
 
 
+def checked_source(source):
+    dirty = source.get("dirty")
+    if source.get("kind") == "git":
+        return dirty is False
+    # Older Check archives could only attest the archive hash. Never accept a known dirty tree.
+    return (source.get("kind") == "source-archive" and (dirty is False or dirty is None)
+            and bool(re.fullmatch(HASH, source.get("archive_sha256") or "")))
+
+
 @contextmanager
 def verified_package(distribution, commit, executable=False):
     require(re.fullmatch(HASH, commit), "invalid source commit")
@@ -88,8 +97,7 @@ def verified_package(distribution, commit, executable=False):
         name, _ = VERIFIER["verify"](root, expected_target=TARGET, expected_commit=commit, release=True)
         evidence = json.loads((root / "BUILD-EVIDENCE.json").read_bytes())
         source = evidence["source"]
-        require(source.get("dirty") is False or (source.get("kind") == "source-archive"
-                and re.fullmatch(HASH, source.get("archive_sha256") or "")), "unverified source provenance")
+        require(checked_source(source), "unverified source provenance")
         identity = {"source_commit": commit, "target": TARGET, "zip_sha256": file_digest(distribution),
                     "archive": name, "archive_sha256": file_digest(root / name),
                     "binary_sha256": evidence["executable_sha256"], "source": source, "rustc": evidence["rustc"]}
