@@ -18,7 +18,6 @@ use ulid::Ulid;
 const MAX_HISTORY_TURNS: usize = 256;
 const MAX_CONTEXT_BYTES: usize = 4 << 20;
 const JSON: &str = "application/json";
-const NO_TOOLS: &[u8] = b"[]";
 
 #[derive(Debug, Error)]
 pub enum ChatError {
@@ -43,10 +42,13 @@ pub enum ChatError {
     Seal(#[from] tenon_effects::SealError),
     #[error("could not initialize the inference runtime")]
     Runtime,
+    #[error(transparent)]
+    Admission(#[from] tenon_store::runs::RunError),
 }
 impl ChatError {
     pub fn exit_code(&self) -> u8 {
         match self {
+            Self::Admission(e) => e.exit_code(),
             Self::Input(_) => 2,
             Self::Denied(_) => 3,
             Self::Provider { code, .. } => *code,
@@ -67,6 +69,7 @@ struct TurnInfo {
 }
 mod context;
 mod history;
+mod native;
 pub use history::{HistoryTurn, SessionExport, export, fork, fork_keyed, history};
 #[derive(Debug, Serialize)]
 pub struct Answer {
@@ -206,9 +209,85 @@ pub async fn chat(
     mut on_delta: impl FnMut(&str),
 ) -> Result<Answer> {
     store.recover_now()?;
-    let mut turn = prepare(store, config_path, revision, agent_id, session, input, None)?;
-    let outcome = turn.infer(&mut on_delta).await;
-    turn.settle(store, outcome)
+    let turn = prepare(store, config_path, revision, agent_id, session, input, None)?;
+    run_local(store, turn, &mut on_delta).await
+}
+
+pub struct WorkspaceChat<'a> {
+    pub workspace: &'a tenon_core::WorkspaceId,
+    pub session: Option<&'a SessionId>,
+    pub agent: &'a str,
+    pub input: &'a str,
+}
+
+/// Admit under the same workspace-bound session and worker policy as the operator API.
+pub async fn chat_in_workspace(
+    store: &mut Store,
+    revision: &ConfigRevision,
+    input: WorkspaceChat<'_>,
+    on_delta: impl FnMut(&str),
+) -> Result<Answer> {
+    use crate::runs::{Authority, RunService, StartRun, StartSession, request_key};
+    use crate::worker::{Work, claim};
+    store.recover_now()?;
+    let mut auth = Authority::local(store)?;
+    auth.workspace = Some(input.workspace.clone());
+    let mut svc = RunService::new(store, &auth, Some(revision));
+    let session = match input.session {
+        Some(s) => s.clone(),
+        None => {
+            svc.start_session(
+                StartSession {
+                    workspace_id: input.workspace.clone(),
+                    title: None,
+                },
+                &request_key(),
+            )?
+            .id
+        }
+    };
+    let run = svc.start_run(
+        StartRun {
+            session_id: session.clone(),
+            agent: input.agent.into(),
+            input: input.input.into(),
+            contract_revision: None,
+        },
+        &request_key(),
+    )?;
+    let turn = match claim(store, revision.path(), Some(&run.id)).map_err(|e| match e {
+        crate::worker::WorkerError::Store(err) => ChatError::Store(err),
+        crate::worker::WorkerError::Control(err) => ChatError::Admission(err),
+        crate::worker::WorkerError::Chat(err) => err,
+        _ => ChatError::Runtime,
+    })? {
+        Work::Dispatch(turn) => *turn,
+        state => {
+            return Err(ChatError::Provider {
+                run: run.id.as_str().into(),
+                session: session.as_str().into(),
+                reason: if matches!(state, Work::Idle) {
+                    "run is queued; worker capacity or profile unavailable"
+                } else {
+                    "workspace agent request denied"
+                },
+                code: if matches!(state, Work::Idle) { 4 } else { 3 },
+            });
+        }
+    };
+    run_local(store, turn, on_delta).await
+}
+async fn run_local(
+    store: &mut Store,
+    mut turn: Prepared,
+    mut on_delta: impl FnMut(&str),
+) -> Result<Answer> {
+    loop {
+        let outcome = turn.infer(&mut on_delta).await;
+        if let Some(answer) = turn.settle(store, outcome)? {
+            return Ok(answer);
+        }
+    }
 }
 
 pub(crate) struct Prepared {
@@ -219,6 +298,7 @@ pub(crate) struct Prepared {
     deadline: Instant,
     adapter_revision: String,
     reservation: u32,
+    native: Option<native::Native>,
 }
 pub(crate) type Outcome = std::result::Result<tenon_inference::Completion, AttemptFailure>;
 
@@ -316,6 +396,17 @@ pub(crate) fn prepare(
         parent: history.last().map(|turn| turn.run.clone()),
         agent: agent_id.into(),
     };
+    let tools = native::tools(agent, model, pending.is_some())?;
+    let rounds = if tools.is_empty() {
+        1
+    } else {
+        agent.limits.max_turns.min(32)
+    };
+    let allocation = agent.limits.max_tokens / rounds;
+    let descriptors = serde_json::to_vec(&tools)?;
+    let prompt_budget = allocation
+        .checked_sub(native::descriptor_cost(&tools, &descriptors))
+        .ok_or(ChatError::Input("tool descriptors exceed token budget"))?;
     let context::Context {
         messages,
         encoded,
@@ -327,14 +418,15 @@ pub(crate) fn prepare(
         &agent.instructions,
         input,
         &history,
-        agent.limits.max_tokens,
+        prompt_budget,
     )?;
     let timeout = Duration::from_secs(agent.limits.wall_seconds.into());
     let limits = Limits {
         timeout,
+        tool_calls: 8,
         ..Limits::default()
     };
-    let client = InferenceClient::new(kind, endpoint, &model.model, false, limits)
+    let client = InferenceClient::new(kind, endpoint, &model.model, !tools.is_empty(), limits)
         .map_err(|e| ChatError::Input(e.reason))?;
     let deadline = Instant::now() + timeout;
     let expires = SystemTime::now() + timeout;
@@ -349,9 +441,9 @@ pub(crate) fn prepare(
     let active = generation.next().ok_or(ChatError::Runtime)?;
     let adapter_revision = store.put_artifact(JSON, &serde_jcs::to_vec(model)?)?.digest;
     let agent_revision = store.put_artifact(JSON, &serde_jcs::to_vec(agent)?)?.digest;
-    let toolset_revision = store.put_artifact(JSON, NO_TOOLS)?.digest;
+    let toolset_revision = store.put_artifact(JSON, &descriptors)?.digest;
     let policy = digest(format!("tenon-local-text-v1:{}", revision.revision()).as_bytes());
-    // The reserved logical workspace grants no filesystem access.
+    // Unbound text sessions have a logical workspace and cannot authorize filesystem effects.
     let sealed = SealedEffect::prepare(
         &Effect {
             version: 1,
@@ -454,7 +546,7 @@ pub(crate) fn prepare(
                 reason: "configuration changed or deadline expired",
                 unknown: false,
                 code: 3,
-                reserved: agent.limits.max_tokens,
+                reserved: allocation,
             },
         );
     }
@@ -468,17 +560,27 @@ pub(crate) fn prepare(
     store.append_runner(&dispatch, active)?;
     let request = Request {
         messages,
-        tools: Vec::new(),
+        tools,
         max_output_tokens: output,
     };
+    let native = (!request.tools.is_empty()).then(|| {
+        native::Native::new(
+            sealed.effect(),
+            revision,
+            rounds,
+            agent.limits.max_tokens,
+            agent.limits.max_effects,
+        )
+    });
     Ok(Prepared {
+        native,
         audit,
         client,
         request,
         secret,
         deadline,
         adapter_revision,
-        reservation: agent.limits.max_tokens,
+        reservation: allocation,
     })
 }
 
@@ -490,15 +592,26 @@ impl Prepared {
         (&self.audit.run, self.audit.generation)
     }
 
-    pub(crate) async fn infer(&mut self, on_delta: impl FnMut(&str)) -> Outcome {
+    pub(crate) async fn infer(&mut self, mut on_delta: impl FnMut(&str)) -> Outcome {
+        // Tool turn prose is provider scratch output, not the final assistant message.
+        let buffered = self.native.is_some();
         match tokio::time::timeout(
             self.deadline.saturating_duration_since(Instant::now()),
             self.client
-                .complete(&self.request, self.secret.as_deref(), on_delta),
+                .complete(&self.request, self.secret.as_deref(), |text| {
+                    if !buffered {
+                        on_delta(text)
+                    }
+                }),
         )
         .await
         {
-            Ok(Ok(reply)) => Ok(reply),
+            Ok(Ok(reply)) => {
+                if buffered && reply.finish != tenon_inference::FinishReason::ToolCalls {
+                    on_delta(&reply.text);
+                }
+                Ok(reply)
+            }
             Ok(Err(e)) => Err(AttemptFailure {
                 from: "dispatching",
                 reason: e.reason,
@@ -526,7 +639,7 @@ impl Prepared {
             reserved: self.reservation,
         }
     }
-    pub(crate) fn settle(mut self, store: &mut Store, outcome: Outcome) -> Result<Answer> {
+    pub(crate) fn settle(&mut self, store: &mut Store, outcome: Outcome) -> Result<Option<Answer>> {
         let p = store.run_projection(&self.audit.run)?;
         if !p.attempt_active
             || p.generation != self.audit.generation
@@ -539,20 +652,42 @@ impl Prepared {
             Ok(result) => result,
             Err(failure) => return self.audit.failure(store, failure),
         };
-        self.audit
-            .finish(
-                store,
-                result,
-                &self.adapter_revision,
-                self.reservation,
-                p.cancel_requested,
-            )
-            .map_err(|_| ChatError::Provider {
+        if result.finish == tenon_inference::FinishReason::ToolCalls && !p.cancel_requested {
+            return match self.continue_calls(store, result) {
+                Ok(()) => Ok(None),
+                Err(err @ ChatError::Provider { .. }) => Err(err),
+                Err(err) => self.native_failure(store, err),
+            };
+        }
+        let over_budget = self.native.is_some()
+            && result
+                .usage
+                .as_ref()
+                .is_some_and(|u| u.total_tokens > u64::from(self.reservation));
+        let answer = self.audit.finish(
+            store,
+            result,
+            &self.adapter_revision,
+            self.reservation,
+            p.cancel_requested,
+            over_budget,
+        );
+        match answer {
+            Ok(_) if over_budget => Err(ChatError::Provider {
+                run: self.audit.run.as_str().into(),
+                session: self.audit.session.as_str().into(),
+                reason: "native_budget_exhausted",
+                code: 3,
+            }),
+            Ok(answer) => Ok(Some(answer)),
+            Err(err) if self.native.is_some() => self.native_failure(store, err),
+            Err(_) => Err(ChatError::Provider {
                 run: self.audit.run.as_str().into(),
                 session: self.audit.session.as_str().into(),
                 reason: "provider completed but its receipt could not be committed",
                 code: 5,
-            })
+            }),
+        }
     }
 }
 
@@ -564,6 +699,7 @@ impl Journal {
         adapter_revision: &str,
         reservation: u32,
         cancelled: bool,
+        over_budget: bool,
     ) -> Result<Answer> {
         let answer = store.put_artifact(JSON, &serde_json::to_vec(&completion.text)?)?;
         let usage = completion.usage.map(|u| {
@@ -594,6 +730,8 @@ impl Journal {
         )?];
         if cancelled {
             final_events.push(self.transition("cancelling", "cancelled", "quiescent")?);
+        } else if over_budget {
+            final_events.push(self.transition("running", "failed", "native_budget_exhausted")?);
         } else {
             final_events.push(self.message("assistant", &answer.digest)?);
             final_events.push(self.transition("running", "succeeded", "chat_completed")?);

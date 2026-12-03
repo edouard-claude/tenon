@@ -44,13 +44,13 @@ async fn access<T: Send + 'static>(
     .map_err(|_| WorkerError::Unavailable)?
 }
 
-enum Work {
+pub(crate) enum Work {
     Idle,
     Rejected(RunView),
     Dispatch(Box<chat::Prepared>),
 }
 
-fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) -> Result<Work> {
+pub(crate) fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) -> Result<Work> {
     if !store.has_queued_request()? {
         return Ok(Work::Idle);
     }
@@ -60,11 +60,10 @@ fn claim(store: &mut Store, path: &Path, selected: Option<&RunId>) -> Result<Wor
         .agents
         .iter()
         .filter(|(_, a)| {
-            a.tools.is_empty()
-                && matches!(
-                    cfg.models[&a.model].kind,
-                    Provider::Mlx | Provider::Openrouter
-                )
+            matches!(
+                cfg.models[&a.model].kind,
+                Provider::Mlx | Provider::Openrouter
+            )
         })
         .map(|(id, _)| id.as_str())
         .collect::<Vec<_>>();
@@ -138,38 +137,51 @@ async fn dispatch(
     let (id, generation) = turn.fence();
     let id = id.clone();
     let preview = live.and_then(|hub| hub.begin(&id, generation, turn.assistant_message()));
-    let cancelled = turn.uncertain("cancelled after dispatch without receipt");
-    let outcome = {
-        let provider = turn.infer(|text| {
-            if let Some(active) = &preview {
-                active.push(text);
-            }
-        });
-        tokio::pin!(provider);
-        loop {
-            tokio::select! {
-                result=&mut provider => break result,
-                _=tokio::time::sleep(Duration::from_millis(80))=>{
-                    let checked=id.clone();
-                    let (state,parent_ok)=access(store.clone(),move|db|Ok((db.run_projection(&checked)?,db.child_authorized(&checked)?))).await?;
-                    if state.generation!=generation||!state.attempt_active{return Err(tenon_store::Error::Stale.into());}
-                    if state.cancel_requested || !parent_ok {break Err(cancelled);}
+    loop {
+        let cancelled = turn.uncertain("cancelled after dispatch without receipt");
+        let outcome = {
+            let provider = turn.infer(|text| {
+                if let Some(active) = &preview {
+                    active.push(text);
+                }
+            });
+            tokio::pin!(provider);
+            loop {
+                tokio::select! {
+                    result=&mut provider => break result,
+                    _=tokio::time::sleep(Duration::from_millis(80))=>{
+                        let checked=id.clone();
+                        let (state,parent_ok)=access(store.clone(),move|db|Ok((db.run_projection(&checked)?,db.child_authorized(&checked)?))).await?;
+                        if state.generation!=generation||!state.attempt_active{return Err(tenon_store::Error::Stale.into());}
+                        if state.cancel_requested || !parent_ok {break Err(cancelled);}
+                    }
                 }
             }
+        };
+        let id = id.clone();
+        let (continued, done) = access(store.clone(), move |db| {
+            let finished = match turn.settle(db, outcome) {
+                Ok(answer) => answer.is_some(),
+                Err(ChatError::Provider { .. }) => true,
+                Err(e) => return Err(e.into()),
+            };
+            let view = if finished {
+                let view = db.run_view(&Authority::local(db)?, &id)?;
+                if matches!(view.state, RunState::Running | RunState::Cancelling) {
+                    return Err(WorkerError::Unavailable);
+                }
+                Some(view)
+            } else {
+                None
+            };
+            Ok((turn, view))
+        })
+        .await?;
+        if let Some(view) = done {
+            return Ok(view);
         }
-    };
-    access(store, move |db| {
-        match turn.settle(db, outcome) {
-            Ok(_) | Err(ChatError::Provider { .. }) => {}
-            Err(e) => return Err(e.into()),
-        }
-        let view = db.run_view(&Authority::local(db)?, &id)?;
-        if matches!(view.state, RunState::Running | RunState::Cancelling) {
-            return Err(WorkerError::Unavailable);
-        }
-        Ok(view)
-    })
-    .await
+        turn = continued;
+    }
 }
 
 /// Runs a bounded worker until its owner aborts the task. A forced shutdown during dispatch

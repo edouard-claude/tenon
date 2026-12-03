@@ -129,7 +129,12 @@ impl Store {
     /// An abandoned prior claim cannot belong to another live local supervisor:
     /// opening the store acquired the exclusive home lock.
     pub fn recover_plugin_claim(&mut self, seal: &SealedEffect) -> Result<(), Error> {
-        if self.plugin_effect_state(seal)?["to"] != "dispatching" {
+        self.recover_abandoned_claim(seal)
+    }
+
+    /// The caller has established that no executor still owns this exact claim.
+    pub fn recover_abandoned_claim(&mut self, seal: &SealedEffect) -> Result<(), Error> {
+        if self.sealed_effect_state(seal)?["to"] != "dispatching" {
             return Ok(());
         }
         let tx = self

@@ -22,7 +22,7 @@ reference `openrouter_key` resolves to `TENON_SECRET_OPENROUTER_KEY`.
 The [tested inference profiles](inference-profiles.md) include the standard
 OpenRouter environment variable and a pinned MLX server and model.
 
-Text turns reserve a single inference effect and send an empty tool set.
+Agents with an empty tool list reserve a single inference effect.
 The local owner holds the runtime home lock throughout the turn. Session
 history is bounded to 256 turns and 4 MiB. The runtime reserves input tokens
 conservatively from the serialized message size and framing, then gives the
@@ -109,3 +109,33 @@ For the official OpenRouter `https://openrouter.ai/api/v1` endpoint, set
 from the invoking shell. A profile-specific `TENON_SECRET_OPENROUTER_API_KEY`
 takes precedence. Other endpoint origins require their own explicit Tenon
 secret reference.
+
+## Workspace reads in an agent turn
+
+Register a workspace, enable tool support on its model, and select the read tool and its capabilities on the agent. The following profile uses a local MLX endpoint.
+
+```toml
+[models.local]
+kind = "mlx"
+model = "fixture"
+endpoint = "http://127.0.0.1:8080/v1"
+tools = true
+
+[agents.reader]
+model = "local"
+instructions = "Read the requested file and summarize it."
+tools = ["workspace_read"]
+capabilities = ["inference_request", "workspace_read"]
+
+[agents.reader.limits]
+max_turns = 2
+max_effects = 3
+max_tokens = 8192
+wall_seconds = 30
+```
+
+Run `tenon --config tenon.toml chat --workspace WORKSPACE_ID --agent reader --json "Summarize README.md"`. An API session created in that workspace uses the same worker. The selected model receives the read result as untrusted tool content. Select a loopback model to keep those bytes local.
+
+Each inference round and each read consumes a separate effect. A read takes a relative file path and a limit of 1 to 16,384 bytes. Oversized files, links, protected metadata and non-UTF-8 input return a structured error. The runtime checks the workspace, config, generation, deadline and remaining authority before continuing. Each result references its originating provider receipt and call ID, and the next inference seal covers the new message history.
+
+The runtime allows up to 32 model rounds, 128 total effects and eight calls per provider response, within the smaller profile limits. It divides the total token budget across the selected rounds, accounts conservatively for prompt and tool configuration bytes, and reserves the full allocation even when a provider omits usage. A missing receipt after a dispatch requires reconciliation. Per-effect receipts carry provider usage when available. The final response carries the last inference round’s usage. The CLI streams text-only turns and emits the final response for tool-enabled profiles.

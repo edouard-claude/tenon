@@ -77,8 +77,10 @@ enum Command {
         #[command(subcommand)]
         command: WorkspaceCommand,
     },
-    /// Run one text-only turn with an explicitly configured agent.
+    /// Run a turn with an explicitly configured agent.
     Chat {
+        #[arg(long)]
+        workspace: Option<tenon_core::WorkspaceId>,
         #[arg(long)]
         agent: String,
         #[arg(long)]
@@ -379,6 +381,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             }
         }
         Command::Chat {
+            workspace,
             agent,
             session,
             json,
@@ -399,24 +402,37 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 .enable_all()
                 .build()
                 .map_err(|error| (1, error.to_string()))?;
-            let answer = runtime
-                .block_on(tenon_runtime::chat::chat(
+            let emit = |text: &str| {
+                if !json && connected {
+                    connected = output
+                        .write_all(text.as_bytes())
+                        .and_then(|_| output.flush())
+                        .is_ok();
+                }
+            };
+            let answer = match workspace.as_ref() {
+                Some(ws) => runtime.block_on(tenon_runtime::chat::chat_in_workspace(
+                    &mut store,
+                    config,
+                    tenon_runtime::chat::WorkspaceChat {
+                        workspace: ws,
+                        session: session.as_ref(),
+                        agent: &agent,
+                        input: &message,
+                    },
+                    emit,
+                )),
+                None => runtime.block_on(tenon_runtime::chat::chat(
                     &mut store,
                     config_path,
                     config,
                     &agent,
                     session.as_ref(),
                     &message,
-                    |text| {
-                        if !json && connected {
-                            connected = output
-                                .write_all(text.as_bytes())
-                                .and_then(|_| output.flush())
-                                .is_ok();
-                        }
-                    },
-                ))
-                .map_err(|err| (err.exit_code(), err.to_string()))?;
+                    emit,
+                )),
+            }
+            .map_err(|err| (err.exit_code(), err.to_string()))?;
             if json {
                 print_json(&answer)?;
             } else {
