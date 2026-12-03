@@ -11,14 +11,9 @@ const WRITE: &str = "workspace_write";
 const READ: &str = "workspace_read";
 const MAX_FILE: u32 = 16 << 10;
 
-pub(super) fn tools(
-    store: &mut Store,
-    agent: &Agent,
-    model: &Model,
-    registered: bool,
-) -> Result<(Vec<Tool>, installed::Bindings)> {
+pub(super) fn validate_profile(agent: &Agent, model: &Model, registered: bool) -> Result<()> {
     if agent.tools.is_empty() {
-        return Ok((vec![], installed::Bindings::new()));
+        return Ok(());
     }
     if agent.tools.len() > 32 {
         return Err(ChatError::Input("native profile exceeds 32 tools"));
@@ -35,6 +30,19 @@ pub(super) fn tools(
             "native tools require a registered workspace, tool-enabled model and explicit capabilities",
         ));
     }
+    Ok(())
+}
+
+pub(super) fn tools(
+    store: &mut Store,
+    agent: &Agent,
+    model: &Model,
+    registered: bool,
+) -> Result<(Vec<Tool>, installed::Bindings)> {
+    if agent.tools.is_empty() {
+        return Ok((vec![], installed::Bindings::new()));
+    }
+    validate_profile(agent, model, registered)?;
     let mut available = Vec::new();
     if agent.tools.contains(READ) {
         available.push(Tool {
