@@ -28,6 +28,11 @@ enum Command {
     Inspect { run: RunId },
     /// Check the local journal against its run projections.
     Doctor,
+    /// Validate an execution contract before publication.
+    Contract {
+        #[command(subcommand)]
+        command: ContractCommand,
+    },
     /// Check the shape and static topology of a workflow.
     Workflow {
         #[command(subcommand)]
@@ -39,6 +44,11 @@ enum Command {
         #[arg(long, default_value = "0")]
         after: String,
     },
+}
+
+#[derive(Subcommand)]
+enum ContractCommand {
+    Validate { path: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -102,21 +112,17 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         Command::Doctor => open()?
             .verify_projections()
             .map_err(|error| (4, error.to_string()))?,
+        Command::Contract {
+            command: ContractCommand::Validate { path },
+        } => {
+            let definition = read_definition(&path)?;
+            tenon_kernel::contract::validate(&definition).map_err(|e| (2, e.to_string()))?;
+            println!("{}", serde_json::json!({"valid":true}));
+        }
         Command::Workflow {
             command: WorkflowCommand::Validate { path },
         } => {
-            use std::io::Read;
-            const MAX_BYTES: usize = 4 * 1024 * 1024;
-            let file = std::fs::File::open(path).map_err(|error| (4, error.to_string()))?;
-            let mut bytes = Vec::new();
-            file.take(MAX_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|error| (4, error.to_string()))?;
-            if bytes.len() > MAX_BYTES {
-                return Err((2, "workflow exceeds 4 MiB".to_owned()));
-            }
-            let workflow =
-                serde_json::from_slice(&bytes).map_err(|error| (2, error.to_string()))?;
+            let workflow = read_definition(&path)?;
             let order =
                 tenon_kernel::workflow::order(&workflow).map_err(|error| (2, error.to_string()))?;
             println!(
@@ -140,4 +146,20 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         }
     }
     Ok(())
+}
+
+fn read_definition<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+) -> Result<T, (u8, String)> {
+    use std::io::Read;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).map_err(|error| (4, error.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| (4, error.to_string()))?;
+    if bytes.len() > MAX_BYTES {
+        return Err((2, "definition exceeds 4 MiB".to_owned()));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| (2, error.to_string()))
 }

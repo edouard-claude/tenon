@@ -1048,6 +1048,7 @@ name = "tenon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "serde",
  "serde_json",
  "tempfile",
  "tenon-core",
