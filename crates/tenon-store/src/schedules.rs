@@ -384,6 +384,41 @@ impl Store {
         Ok(Some(scope))
     }
 
+    /// Select one durable fire awaiting its first workflow step. The cursor lets a
+    /// damaged admission yield to later runs while preserving its recovery evidence.
+    pub fn next_scheduled_run(
+        &self,
+        after: Option<&RunId>,
+        max_active: u32,
+    ) -> Result<Option<RunId>, ScheduleStoreError> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT f.run_id FROM fires f JOIN views v ON v.run_id=f.run_id
+             WHERE v.collection='run' AND v.key=v.run_id
+               AND json_extract(v.value,'$.state')='queued' AND f.run_id>?1
+               AND (SELECT count(*) FROM (SELECT 1 FROM views a
+                    WHERE a.collection='run' AND a.key=a.run_id
+                      AND json_extract(a.value,'$.attempt_active')=1
+                    LIMIT ?2)) < ?2
+             ORDER BY f.run_id LIMIT 1",
+                params![after.map_or("", RunId::as_str), max_active],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(|id| id.parse().map_err(|_| ScheduleStoreError::Inconsistent))
+            .transpose()
+    }
+
+    pub fn scheduled_queue_available(&self, max_queued: u32) -> Result<bool, ScheduleStoreError> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) < ?1 FROM (SELECT 1 FROM views
+             WHERE collection='run' AND key=run_id AND json_extract(value,'$.state')='queued' LIMIT ?1)",
+            [max_queued],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Local embedded-owner admission policy. The workspace handle is checked against its
     /// registered inode, held through commit, and reverified on use by effect executors.
     pub fn tick_local_schedule(

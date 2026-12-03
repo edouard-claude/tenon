@@ -33,6 +33,7 @@ mod browser_auth;
 mod mcp;
 mod operator;
 mod runs;
+mod scheduler;
 mod tls;
 mod web;
 mod workflows;
@@ -344,9 +345,18 @@ pub(super) fn serve(
             )
         });
         let mcp = mcp::routes(&api, &origin, mcp_tools)?;
+        let (stop_scheduler, stopped) = watch::channel(false);
+        let scheduler = scheduler::spawn(
+            api.0.store.clone(),
+            config.and_then(|c| c.limits.max_runs).unwrap_or(1),
+            config.and_then(|c| c.limits.max_queued).unwrap_or(128),
+            stopped,
+        );
         let app = router(api, mcp);
         eprintln!("Listening on {origin}");
         let result = listen(listener, app, tls.map(|profile| profile.acceptor)).await;
+        stop_scheduler.send_replace(true);
+        let _ = scheduler.await;
         if let Some(worker) = worker {
             worker.abort();
             let _ = worker.await;

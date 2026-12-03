@@ -52,6 +52,9 @@ Use `tenon schedule create FILE` with a registered workspace ID and a published
 workflow revision. `schedule preview ID` shows candidate slots without claiming
 them. `schedule tick ID` processes one bounded batch under the local owner,
 records each disposition, and queues each admitted run in the same transaction.
+The server polls enabled schedules, admits due slots within queue capacity and
+starts queued scheduled workflows under the configured active-run limit. Restarting
+the server picks up already-admitted slots. Gates still require an explicit decision.
 Inspect committed slots with `schedule fires ID`. Use `schedule enable`,
 `disable` or `update` with the current `--if-match` revision.
 
