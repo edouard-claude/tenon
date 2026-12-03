@@ -310,6 +310,62 @@ fn checks_authority(step: &Step<'_>) -> bool {
             | Step::ClaimNode { .. }
     )
 }
+/// Verify the same owner, workspace and activation/catalog revision at both grant and dispatch.
+fn current_installed_tool(tx: &Transaction<'_>, seal: &SealedEffect) -> Result<(), Error> {
+    let e = seal.effect();
+    match &e.operation {
+        Operation::Mcp { .. } => {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,mcp_connections c
+               WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND c.name=?4 AND c.enabled=1
+               AND c.revision=?5 AND c.catalog_ref=?6 AND julianday(?7)>julianday('now'))",
+                params![
+                    e.principal.as_str(),
+                    e.workspace_id.as_str(),
+                    e.workspace_revision,
+                    e.adapter_id,
+                    e.adapter_revision,
+                    e.policy_revision,
+                    e.expires_at
+                ],
+                |r| r.get(0),
+            )?;
+            if !current {
+                return Err(Error::Stale);
+            }
+        }
+        Operation::Plugin {
+            component_digest, ..
+        } => {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
+                 JOIN plugin_versions v ON p.id=v.id AND p.active=v.revision
+                 WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND p.id=?4
+                 AND p.active=?5 AND v.component_digest=?6 AND julianday(?7)>julianday('now'))",
+                params![
+                    e.principal.as_str(),
+                    e.workspace_id.as_str(),
+                    e.workspace_revision,
+                    e.adapter_id,
+                    e.adapter_revision,
+                    component_digest,
+                    e.expires_at
+                ],
+                |r| r.get(0),
+            )?;
+            if !current
+                || format!(
+                    "{:x}",
+                    Sha256::digest(policy(tx, &e.adapter_id, &e.adapter_revision)?)
+                ) != e.policy_revision
+            {
+                return Err(Error::Stale);
+            }
+        }
+        _ => return Err(Error::Invalid),
+    }
+    Ok(())
+}
 pub(crate) fn apply_step(
     tx: &Transaction<'_>,
     seal: &SealedEffect,
@@ -484,54 +540,7 @@ pub(crate) fn apply_step(
                     return Err(Error::Stale);
                 }
             }
-            Operation::Mcp { .. } => {
-                let current: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,mcp_connections c
-               WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND c.name=?4 AND c.enabled=1
-               AND c.revision=?5 AND c.catalog_ref=?6 AND julianday(?7)>julianday('now'))",
-                    params![
-                        e.principal.as_str(),
-                        e.workspace_id.as_str(),
-                        e.workspace_revision,
-                        e.adapter_id,
-                        e.adapter_revision,
-                        e.policy_revision,
-                        e.expires_at
-                    ],
-                    |r| r.get(0),
-                )?;
-                if !current {
-                    return Err(Error::Stale);
-                }
-            }
-            Operation::Plugin {
-                component_digest, ..
-            } => {
-                let current: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,plugins p
-                 JOIN plugin_versions v ON p.id=v.id AND p.active=v.revision
-                 WHERE o.principal=?1 AND w.id=?2 AND w.revision=?3 AND p.id=?4
-                 AND p.active=?5 AND v.component_digest=?6 AND julianday(?7)>julianday('now'))",
-                    params![
-                        e.principal.as_str(),
-                        e.workspace_id.as_str(),
-                        e.workspace_revision,
-                        e.adapter_id,
-                        e.adapter_revision,
-                        component_digest,
-                        e.expires_at
-                    ],
-                    |r| r.get(0),
-                )?;
-                if !current
-                    || format!(
-                        "{:x}",
-                        Sha256::digest(policy(tx, &e.adapter_id, &e.adapter_revision)?)
-                    ) != e.policy_revision
-                {
-                    return Err(Error::Stale);
-                }
-            }
+            Operation::Mcp { .. } | Operation::Plugin { .. } => current_installed_tool(tx, seal)?,
             _ => return Err(Error::Invalid),
         }
     }
@@ -968,7 +977,7 @@ impl Store {
                     body.seal.clone(),
                 ))
         {
-            return Err(RunError::Conflict("stale native write approval"));
+            return Err(RunError::Conflict("stale native tool approval"));
         }
         let at: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
             r.get(0)
@@ -977,7 +986,13 @@ impl Store {
         match body.decision {
             ApprovalChoice::Grant => {
                 if e.expires_at <= ctx.at {
-                    return Err(RunError::Conflict("native write approval expired"));
+                    return Err(RunError::Conflict("native tool approval expired"));
+                }
+                if installed {
+                    current_installed_tool(&tx, seal).map_err(|e| match e {
+                        Error::Stale => RunError::Conflict("installed tool revision changed"),
+                        other => other.into(),
+                    })?;
                 }
                 ctx.decide("grant")?;
                 ctx.run(

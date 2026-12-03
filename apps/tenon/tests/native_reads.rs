@@ -686,7 +686,14 @@ fn installed(f: &Fixture, args: &[&str]) -> Value {
 fn installed_plugin_and_mcp_use_one_reviewed_dispatch_and_resume_from_the_receipt() {
     use tenon_protocol::RunState;
     use tenon_runtime::plugin_tools;
-    for case in ["plugin", "mcp", "revoked_plugin", "revoked_mcp", "denied"] {
+    for case in [
+        "plugin",
+        "mcp",
+        "stale_grant",
+        "revoked_plugin",
+        "revoked_mcp",
+        "denied",
+    ] {
         let f = Fixture::new(2, 3);
         let mcp = case.contains("mcp");
         let (alias, cap, args, epoch) = if mcp {
@@ -753,6 +760,15 @@ fn installed_plugin_and_mcp_use_one_reviewed_dispatch_and_resume_from_the_receip
         let seal = pending["seal"].as_str().unwrap();
         let decision=serde_json::from_value(json!({"approval_id":pending["approval_id"],"expected_seq":pending["expected_seq"],"seal":seal,
             "decision":if case=="denied" {"deny"} else {"grant"}})).unwrap();
+        if case == "stale_grant" {
+            db.set_plugin_active("echo", &epoch, false).unwrap();
+            let rejected = plugin_tools::decide_run(&mut db, &run.id, &decision, &request_key());
+            assert!(matches!(
+                rejected,
+                Err(tenon_runtime::runs::RunError::Conflict(_))
+            ));
+            continue;
+        }
         let granted =
             plugin_tools::decide_run(&mut db, &run.id, &decision, &request_key()).unwrap();
         if case == "denied" {
