@@ -67,16 +67,26 @@ fn issue(
 impl Api {
     fn cookie_name(&self, pending: bool) -> String {
         format!(
-            "tenon_{}_{}",
+            "{}tenon_{}_{}",
+            if self.0.scheme == "https" {
+                "__Host-"
+            } else {
+                ""
+            },
             if pending { "login" } else { "session" },
             self.0.port
         )
     }
     fn cookie(&self, pending: bool, secret: &str, ttl: Duration) -> Result<HeaderValue, ApiError> {
         HeaderValue::from_str(&format!(
-            "{}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+            "{}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
             self.cookie_name(pending),
-            ttl.as_secs()
+            ttl.as_secs(),
+            if self.0.scheme == "https" {
+                "; Secure"
+            } else {
+                ""
+            }
         ))
         .map_err(|_| unavailable())
     }
@@ -209,7 +219,10 @@ impl Api {
             }
             if !self.valid_token(token) {
                 let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
-                let cred = crate::auth::tokens::Credential::new(token, host);
+                let cred = crate::auth::tokens::Credential::new(
+                    token,
+                    &format!("{}://{host}", self.0.scheme),
+                );
                 let check = cred.clone();
                 let home = self.0.home.clone();
                 let owner = self.0.principal.clone();

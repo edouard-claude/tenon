@@ -75,3 +75,14 @@ A gate waits for `tenon workflow gate RUN NODE grant --generation G --ordinal N`
 A tool target has the form `PLUGIN/OPERATION@MANIFEST_SHA256`. It must identify an installed capability-free WIT tool. The node returns a `tool_seal`. Inspect it with `tenon plugin status SEAL`, authorize with `tenon plugin grant SEAL`, then run `tenon workflow advance RUN`. The effect is bound to this run and generation. Tool execution uses the node ordinal, the current plugin activation, workspace and expiry. A DAG gate cannot grant a tool effect. Each eligible retry of a failed capability-free guest requires a fresh grant. Ambiguous dispatch blocks the parent run until reconciliation.
 
 The local runner rejects agent nodes, verifier nodes and contract-bearing revisions at admission. A run has a one-hour deadline from admission. Each node inherits the remaining run budget or its shorter configured timeout. Input bindings and node outputs are limited to 64 KiB and 16 input ports per node. Concurrent pending gates and tool approvals count toward `max_parallel`. Guest execution within one CLI process is serialized.
+
+## Self-hosted HTTPS
+
+Select `server.mode = "self_hosted"` and configure `bind`, an exact HTTPS
+`public_origin`, a PEM certificate chain in `tls_cert`, and a process secret
+name in `tls_key_ref`. For example, the key reference `server_key` reads the
+PEM private key from `TENON_SECRET_SERVER_KEY`. Initialize the home first.
+The listener terminates TLS directly and accepts requests addressed to the
+configured authority. It ignores forwarding headers. Browser cookies on this
+profile use Secure, HttpOnly, SameSite=Strict and the __Host- prefix. Bind
+login codes and scoped tokens to the HTTPS origin used by clients.

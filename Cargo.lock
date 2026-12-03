@@ -2266,7 +2266,9 @@ dependencies = [
  "tenon-sdk",
  "tenon-store",
  "tokio",
+ "tokio-rustls",
  "ulid",
+ "url",
 ]
 
 [[package]]
