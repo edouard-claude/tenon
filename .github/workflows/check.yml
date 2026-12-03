@@ -28,6 +28,8 @@ jobs:
         with:
           cache-workspace-crates: 'false'
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Check kernel and browser protocol dependency boundaries
+        run: python3 scripts/check-portable-dependencies.py
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

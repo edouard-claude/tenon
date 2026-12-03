@@ -10,7 +10,7 @@ relocates both paths. The `--dev` option records a debug profile.
 | Baseline native target | Model providers | Isolation and delegation |
 | --- | --- | --- |
 | macOS arm64 | Local chat requires a separate Apple Silicon MLX service. OpenRouter requires HTTPS and an explicitly configured credential. | The adapter pins the inspected macOS Codex executable. Delegation also requires a verified isolation backend. The packaged CLI does not currently configure one. |
-| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | The adapter has no Linux Codex executable pin or verified Linux isolation backend. Delegation is unavailable on this target. |
+| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | The adapter pins the Linux musl Codex app-server executable. The explicit delegation profile uses a read-only container and a local model companion in a network-isolated namespace. Test this profile with the packed binary using `scripts/test-isolated-codex.sh` on a Docker host. G4 requires a successful live turn on the release candidate. |
 
 The archive includes the executable, the project’s MIT LICENSE, operator documentation, example profiles,
 Cargo.lock, an internal SHA-256 manifest, the CycloneDX 1.6 SBOM, build
