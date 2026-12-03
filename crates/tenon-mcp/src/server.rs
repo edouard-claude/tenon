@@ -88,7 +88,7 @@ pub trait RunService {
     ) -> impl Future<Output = Result<Map<String, Value>, ServiceError>> + Send;
 }
 
-enum Phase {
+pub(crate) enum Phase {
     Initial,
     Negotiated,
     Ready,
@@ -173,7 +173,7 @@ impl<S: RunService> Server<S> {
         }
     }
 
-    async fn handle(&mut self, phase: &mut Phase, msg: Value) -> Option<Value> {
+    pub(crate) async fn handle(&mut self, phase: &mut Phase, msg: Value) -> Option<Value> {
         let invalid = || wire::fault(Value::Null, -32600, "Invalid request");
         let Some(obj) = msg.as_object() else {
             return Some(invalid());

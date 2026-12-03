@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+pub mod http;
 mod server;
 mod wire;
 
@@ -61,6 +62,8 @@ pub enum Error {
     Frame,
     #[error("MCP peer violated the protocol")]
     Protocol,
+    #[error("MCP HTTP status {0}")]
+    Http(u16),
     #[error("MCP peer disconnected")]
     Closed,
     #[error("MCP tool call cancelled before dispatch")]

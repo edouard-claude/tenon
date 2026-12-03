@@ -1779,6 +1779,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tenon-network",
  "tenon-protocol",
  "thiserror",
  "tokio",
@@ -1799,13 +1800,25 @@ dependencies = [
 name = "tenon-mcp"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "getrandom 0.4.3",
  "jsonschema",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tenon-core",
+ "tenon-network",
  "tenon-protocol",
  "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "tenon-network"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
  "tokio",
 ]
 
