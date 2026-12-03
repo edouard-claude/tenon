@@ -48,6 +48,9 @@ pub trait IsolationBackend {
     fn visible_paths(&self, workspace: &Path, runtime: &Path) -> (PathBuf, PathBuf) {
         (workspace.to_owned(), runtime.to_owned())
     }
+    fn process_instance(&self) -> Option<&str> {
+        None
+    }
     fn model_route(&self) -> Option<(&str, u16)> {
         None
     }
@@ -59,6 +62,7 @@ pub fn readiness(backend: Option<&dyn IsolationBackend>) -> Result<(), Error> {
 pub(crate) struct Launch {
     pub command: Command,
     pub model: Option<(String, u16)>,
+    pub process_instance: Option<String>,
     pub workspace: PathBuf,
     pub runtime: PathBuf,
 }
@@ -95,6 +99,7 @@ impl Launch {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         Ok(Self {
+            process_instance: backend.process_instance().map(str::to_owned),
             model: backend.model_route().map(|(m, p)| (m.into(), p)),
             command,
             workspace,

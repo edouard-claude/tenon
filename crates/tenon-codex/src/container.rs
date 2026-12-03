@@ -238,6 +238,9 @@ impl IsolationBackend for Container {
     fn visible_paths(&self, _: &Path, _: &Path) -> (PathBuf, PathBuf) {
         ("/workspace".into(), "/state".into())
     }
+    fn process_instance(&self) -> Option<&str> {
+        self.name.strip_prefix("tenon-codex-")
+    }
     fn model_route(&self) -> Option<(&str, u16)> {
         Some((&self.companion.model, self.companion.port))
     }

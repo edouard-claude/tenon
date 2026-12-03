@@ -31,6 +31,8 @@ pub enum Error {
     Timeout,
     #[error("app-server rejected request")]
     Rejected,
+    #[error("app-server rejected {0}")]
+    RejectedAt(&'static str),
     #[error("durable host state unavailable or stale")]
     Journal,
     #[error("turn was claimed and its outcome is unknown")]
@@ -213,10 +215,21 @@ async fn reply(wire: &mut Wire, id: u64) -> Result<Value, Error> {
         return msg.get("result").cloned().ok_or(Error::Rejected);
     }
 }
-async fn call(wire: &mut Wire, id: u64, method: &str, params: Value) -> Result<Value, Error> {
+async fn call(
+    wire: &mut Wire,
+    id: u64,
+    method: &'static str,
+    params: Value,
+) -> Result<Value, Error> {
     wire.send(json!({"id":id,"method":method,"params":params}))
         .await?;
-    reply(wire, id).await
+    reply(wire, id).await.map_err(|e| {
+        if e == Error::Rejected {
+            Error::RejectedAt(method)
+        } else {
+            e
+        }
+    })
 }
 
 #[derive(Default)]
@@ -324,7 +337,10 @@ async fn run_session(
         run: req.run.clone(),
         effect: req.effect.clone(),
         generation: req.generation,
-        process_instance: format!("{nonce:032x}"),
+        process_instance: launch
+            .process_instance
+            .clone()
+            .unwrap_or_else(|| format!("{nonce:032x}")),
         thread: thread_id.to_owned(),
     };
     journal.record_thread(&owner)?;

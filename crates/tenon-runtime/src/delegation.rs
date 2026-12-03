@@ -27,6 +27,8 @@ pub enum Error {
     Denied,
     #[error("delegated turn outcome is unknown")]
     Unknown,
+    #[error(transparent)]
+    Adapter(tenon_codex::Error),
     #[error("delegated runner failed or was interrupted")]
     Failed,
     #[error("delegation store unavailable")]
@@ -335,7 +337,7 @@ pub async fn dispatch(
             status(&*db.lock().map_err(|_| Error::Failed)?, digest)
         }
         Err(tenon_codex::Error::Unknown) => Err(Error::Unknown),
-        Err(_) => {
+        Err(e) => {
             if db
                 .lock()
                 .map_err(|_| Error::Failed)?
@@ -346,7 +348,7 @@ pub async fn dispatch(
                     .map_err(|_| Error::Failed)?
                     .close_unclaimed_delegation(&seal)?;
             }
-            Err(Error::Failed)
+            Err(Error::Adapter(e))
         }
         Ok(_) => Err(Error::Failed),
     }

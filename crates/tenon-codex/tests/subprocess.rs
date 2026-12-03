@@ -110,6 +110,15 @@ fn peer(mode: &str) {
         json!({"id":5,"method":"item/permissions/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","permissions":42}}),
     );
     assert_eq!(receive(&mut input)["error"]["code"], -32601);
+    for (thread, id, text) in [
+        ("other", "stale", "ignored"),
+        ("thread-1", "z", "first"),
+        ("thread-1", "a", "second"),
+    ] {
+        send(
+            json!({"method":"item/completed","params":{"threadId":thread,"turnId":"turn-1","item":{"type":"agentMessage","id":id,"text":text}}}),
+        );
+    }
     for (thread, turn, status) in [
         ("other", "turn-1", "failed"),
         ("thread-1", "other", "failed"),
@@ -124,7 +133,7 @@ fn peer(mode: &str) {
         ),
     ] {
         send(
-            json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"items":[],"status":status}}}),
+            json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"items":[{"type":"agentMessage","id":"a","text":"second"}],"status":status}}}),
         )
     }
 }
@@ -189,6 +198,18 @@ impl Journal for Log<'_> {
     fn finish(&mut self, _: &TurnKey, _: RunnerStatus) -> Result<(), Error> {
         self.events.push("finish");
         Ok(())
+    }
+    fn finish_with_transcript(
+        &mut self,
+        key: &TurnKey,
+        status: RunnerStatus,
+        items: &Value,
+    ) -> Result<(), Error> {
+        assert_eq!(
+            items,
+            &json!([{"id":"z","text":"first"},{"id":"a","text":"second"}])
+        );
+        self.finish(key, status)
     }
     fn unknown(&mut self, _: &ThreadKey) -> Result<(), Error> {
         self.events.push("unknown");

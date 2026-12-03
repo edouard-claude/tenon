@@ -57,3 +57,7 @@ also builds a companion containing the pinned 105 MB SmolLM2 135M Q4_K_M
 weights and a pinned llama.cpp Responses server. The downloads occur before
 the isolated containers start. The test requires a nonempty assistant
 transcript and prints the SHA-256 of the completion receipt.
+
+The journal's process instance identifies the delegated OCI container as
+`tenon-codex-<process_instance>`. This lets the operator check the original
+runner's existence and quiescence when investigating a lost supervisor.
