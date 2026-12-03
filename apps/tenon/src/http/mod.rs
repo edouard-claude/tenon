@@ -41,8 +41,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 struct Api(Arc<ServerState>);
 struct ServerState {
+    live: tenon_runtime::worker::LiveText,
     home: std::path::PathBuf,
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
     port: u16,
     sessions: Mutex<browser_auth::Sessions>,
     principal: PrincipalId,
@@ -165,8 +166,8 @@ impl Api {
 
 async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
     let api_path = req.uri().path().starts_with("/v1/");
-    let asset = req.uri().path() == web::css_path();
-    let mut response = match api.authenticate(&mut req) {
+    let asset = web::asset_path(req.uri().path());
+    let mut response = match api.authenticate(&mut req).await {
         Err(error) => error.into_response(),
         Ok(Some(redirect)) => redirect,
         Ok(None) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
@@ -219,7 +220,7 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+        HeaderValue::from_static("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
     );
     response
 }
@@ -302,9 +303,10 @@ pub(super) fn serve(
         store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
         crate::auth::initialize(home, &principal)?;
+        let store = Arc::new(Mutex::new(store));
         let api = Api(Arc::new(ServerState {
             home: home.to_owned(),
-            store: Mutex::new(store),
+            store,
             port: bound.port(),
             sessions: Mutex::default(),
             principal,
@@ -319,8 +321,16 @@ pub(super) fn serve(
                     .unwrap_or(8)
                     .clamp(1, 24) as usize,
             )),
+            live: Default::default(),
             config: revision.clone(),
         }));
+        let worker = revision.as_ref().map(|r| {
+            tenon_runtime::worker::spawn_worker_with_updates(
+                api.0.store.clone(),
+                r.path().to_owned(),
+                api.0.live.clone(),
+            )
+        });
         let app = Router::new()
             .merge(web::routes())
             .merge(runs::router())
@@ -337,7 +347,12 @@ pub(super) fn serve(
             .layer(middleware::from_fn_with_state(api.clone(), guard))
             .with_state(api);
         eprintln!("Listening on http://{bound}");
-        listen(listener, app).await.map_err(|e| (4, e.to_string()))
+        let result = listen(listener, app).await;
+        if let Some(worker) = worker {
+            worker.abort();
+            let _ = worker.await;
+        }
+        result.map_err(|e| (4, e.to_string()))
     })
 }
 

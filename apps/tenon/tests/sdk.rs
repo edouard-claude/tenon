@@ -1,6 +1,5 @@
 use std::{
     io::{BufRead, BufReader},
-    path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -31,8 +30,8 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
         .unwrap();
     let key = request_key();
     let req = StartRun {
-        session_id: session.id,
-        agent: "reviewer".into(),
+        session_id: session.id.clone(),
+        agent: "deferred".into(),
         input: "test".into(),
         contract_revision: None,
     };
@@ -62,16 +61,80 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
         handle.stream(beyond).next().await,
         Err(Error::Service { status: 409, .. })
     ));
+    let run = client
+        .start(
+            StartRun {
+                session_id: session.id,
+                agent: "reviewer".into(),
+                input: "execute".into(),
+                contract_revision: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let mut stream = run.stream(Counter::default());
+    let mut final_message = false;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        if event.kind == "message.finalized" && event.data["role"] == "assistant" {
+            final_message = true;
+        }
+    }
+    assert!(final_message);
+    assert_eq!(
+        run.wait(Duration::from_secs(2)).await.unwrap().state,
+        RunState::Succeeded
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn embedded_and_http_admission_and_cursor_replay_match() {
-    let config = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../specification/examples/tenon.toml"
-    ));
     for remote in [false, true] {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let provider = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(raw) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = raw.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut input = vec![0; length];
+            reader.read_exact(&mut input).await.unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&input).unwrap();
+            assert_eq!(
+                req["messages"].as_array().unwrap().last().unwrap()["content"],
+                "execute"
+            );
+            let events = concat!(
+                r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"#,
+                "\n\ndata: [DONE]\n\n"
+            );
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",events.len()).as_bytes()).await.unwrap();
+        });
         let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config.toml");
+        let toml = include_str!("../../../specification/examples/tenon.toml")
+            .replace("127.0.0.1:8080", &addr.to_string());
+        let deferred = toml
+            .split_once("[agents.reviewer]")
+            .unwrap()
+            .1
+            .replace("model = \"local\"", "model = \"delegated\"")
+            .replace("agents.reviewer", "agents.deferred");
+        std::fs::write(&config, format!("{toml}\n[agents.deferred]{deferred}")).unwrap();
         let home = temp.path().join("home");
         let root = temp.path().join("workspace");
         std::fs::create_dir(&root).unwrap();
@@ -80,7 +143,15 @@ async fn embedded_and_http_admission_and_cursor_replay_match() {
             .register_workspace(&root, "Example")
             .unwrap()
             .id;
+        let second = temp.path().join("second");
+        std::fs::create_dir(&second).unwrap();
+        let other = Store::open(&home)
+            .unwrap()
+            .register_workspace(&second, "Other")
+            .unwrap()
+            .id;
         let _server;
+        let mut remote_origin = None;
         let client = if remote {
             const TOKEN: &str = "test-sdk-token-value-012345678901234567";
             let mut child = Server(
@@ -88,7 +159,7 @@ async fn embedded_and_http_admission_and_cursor_replay_match() {
                     .arg("--home")
                     .arg(&home)
                     .arg("--config")
-                    .arg(config)
+                    .arg(&config)
                     .args(["serve", "--bind", "127.0.0.1:0"])
                     .env("TENON_API_TOKEN", TOKEN)
                     .stderr(Stdio::piped())
@@ -100,16 +171,120 @@ async fn embedded_and_http_admission_and_cursor_replay_match() {
                 .read_line(&mut line)
                 .unwrap();
             _server = Some(child);
-            Client::remote(
-                line.trim().strip_prefix("Listening on ").expect(&line),
-                TOKEN,
-            )
-            .await
-            .unwrap()
+            let origin = line
+                .trim()
+                .strip_prefix("Listening on ")
+                .expect(&line)
+                .to_owned();
+            let client = Client::remote(&origin, TOKEN).await.unwrap();
+            remote_origin = Some(origin);
+            client
         } else {
             _server = None;
-            Client::embedded(&home, Some(ConfigRevision::load(config).unwrap())).unwrap()
+            Client::embedded(&home, Some(ConfigRevision::load(&config).unwrap())).unwrap()
         };
+        if let Some(origin) = remote_origin {
+            scoped_access(&client, &home, &origin, workspace.clone(), other).await;
+        }
         exercise(client, workspace).await;
+        provider.await.unwrap();
     }
+}
+
+async fn scoped_access(
+    owner: &Client,
+    home: &std::path::Path,
+    origin: &str,
+    ws: WorkspaceId,
+    other_ws: WorkspaceId,
+) {
+    let call = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let issue = |workspace: &str, role: &str| {
+        call(&[
+            "token",
+            "issue",
+            "--workspace",
+            workspace,
+            "--role",
+            role,
+            "--origin",
+            origin,
+        ])
+    };
+    let cred = issue(ws.as_str(), "viewer");
+    let viewer = Client::remote(origin, cred["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    let session = owner
+        .create_session(
+            StartSession {
+                workspace_id: ws.clone(),
+                title: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let run = owner
+        .start(
+            StartRun {
+                session_id: session.id,
+                agent: "deferred".into(),
+                input: "scope check".into(),
+                contract_revision: None,
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let handle = viewer.run(run.id.clone());
+    let view = handle.status().await.unwrap();
+    assert!(matches!(
+        handle.cancel(view.last_seq, &request_key()).await,
+        Err(Error::Service { status: 403, .. })
+    ));
+    let other = issue(other_ws.as_str(), "operator");
+    let foreign = Client::remote(origin, other["token"].as_str().unwrap())
+        .await
+        .unwrap()
+        .run(run.id.clone());
+    assert!(matches!(
+        foreign.status().await,
+        Err(Error::Service { status: 404, .. })
+    ));
+    let mut stream = handle.stream(Counter::default());
+    assert!(stream.next().await.unwrap().is_some());
+    call(&["token", "revoke", cred["id"].as_str().unwrap()]);
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .unwrap(),
+        Err(Error::Service { status: 401, .. })
+    ));
+    let operator = issue(ws.as_str(), "operator");
+    let client = Client::remote(origin, operator["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .run(run.id.clone())
+            .cancel(view.last_seq, &request_key())
+            .await
+            .unwrap()
+            .state,
+        RunState::Cancelled
+    );
 }

@@ -8,6 +8,29 @@ use tenon_store::{
 
 #[derive(Subcommand)]
 pub(super) enum WorkflowCommand {
+    /// Admit and advance the exact published workflow revision.
+    Run {
+        id: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        workspace: tenon_core::WorkspaceId,
+        #[arg(long, default_value = "{}")]
+        inputs: String,
+    },
+    /// Resume a manually admitted or scheduled workflow from its durable journal.
+    Advance { run: tenon_core::RunId },
+    /// Decide one waiting DAG gate for the displayed generation and node ordinal.
+    Gate {
+        run: tenon_core::RunId,
+        node: String,
+        decision: GateAction,
+        #[arg(long)]
+        generation: String,
+        #[arg(long)]
+        ordinal: u8,
+    },
+
     /// Validate a definition and show its static topological order.
     Validate { path: PathBuf },
     /// Publish a definition. Replacing the current revision requires --if-match.
@@ -42,6 +65,24 @@ pub(super) enum WorkflowCommand {
     },
 }
 
+#[derive(Clone, clap::ValueEnum)]
+pub(super) enum GateAction {
+    Grant,
+    Deny,
+}
+
+pub(super) fn runtime_error(e: tenon_runtime::workflow::Error) -> (u8, String) {
+    use tenon_runtime::workflow::Error;
+    (
+        match &e {
+            Error::Denied | Error::Stale => 3,
+            Error::Store(_) => 4,
+            _ => 2,
+        },
+        e.to_string(),
+    )
+}
+
 #[derive(Subcommand)]
 pub(super) enum LayoutCommand {
     Show {
@@ -71,6 +112,46 @@ fn definition(path: &Path) -> Result<WorkflowDefinition, (u8, String)> {
 pub(super) fn execute(command: WorkflowCommand, home: &Path) -> Result<(), (u8, String)> {
     let store = || Store::open(home).map_err(|error| (4, error.to_string()));
     match command {
+        WorkflowCommand::Run {
+            id,
+            revision,
+            workspace,
+            inputs,
+        } => {
+            if inputs.len() > 1 << 20 {
+                return Err((2, "workflow inputs exceed their byte limit".into()));
+            }
+            let inputs = tenon_protocol::json::parse_strict(inputs.as_bytes())
+                .map_err(|e| (2, e.to_string()))?;
+            let mut store = store()?;
+            let run =
+                tenon_runtime::workflow::admit(&mut store, &id, &revision, &workspace, inputs)
+                    .map_err(runtime_error)?;
+            print_json(
+                &tenon_runtime::workflow::advance(&mut store, &run, None).map_err(runtime_error)?,
+            )
+        }
+        WorkflowCommand::Advance { run } => print_json(
+            &tenon_runtime::workflow::advance(&mut store()?, &run, None).map_err(runtime_error)?,
+        ),
+        WorkflowCommand::Gate {
+            run,
+            node,
+            decision,
+            generation,
+            ordinal,
+        } => {
+            let decision = tenon_runtime::workflow::GateDecision {
+                node: &node,
+                granted: matches!(decision, GateAction::Grant),
+                generation: generation.try_into().map_err(|e: &str| (2, e.to_owned()))?,
+                ordinal,
+            };
+            print_json(
+                &tenon_runtime::workflow::advance(&mut store()?, &run, Some(decision))
+                    .map_err(runtime_error)?,
+            )
+        }
         WorkflowCommand::Validate { path } => {
             let parsed = definition(&path)?;
             let order =

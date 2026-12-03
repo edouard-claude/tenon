@@ -20,6 +20,11 @@ use tenon_runtime::chat::{self, ChatError};
 use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
 type Result<T> = std::result::Result<T, ApiError>;
+include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+
+pub(super) fn asset_path(path: &str) -> bool {
+    path == css_path() || EMBEDDED.iter().any(|(p, _, _)| *p == path)
+}
 const CSS: &str = include_str!("console.css");
 pub(super) fn css_path() -> &'static str {
     static PATH: LazyLock<String> =
@@ -27,7 +32,14 @@ pub(super) fn css_path() -> &'static str {
     &PATH
 }
 pub(super) fn routes() -> Router<Api> {
-    Router::new()
+    let mut routes = Router::new();
+    for &(path, mime, asset) in EMBEDDED {
+        routes = routes.route(
+            path,
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], asset) }),
+        );
+    }
+    routes
         .route("/", get(|| async { Redirect::to("/sessions") }))
         .route(
             css_path(),
@@ -391,6 +403,7 @@ async fn workflow_index(
 #[derive(Template)]
 #[template(path = "editor.html")]
 struct Editor<'a> {
+    bootstrap: &'static str,
     page: Page<'a>,
     name: &'a str,
     revision: &'a str,
@@ -422,6 +435,7 @@ fn editor_page(session: &Session, changes: &Changes, error: &str) -> Result<Resp
         format!("/workflows/{}", changes.name)
     };
     html(&Editor {
+        bootstrap: BOOTSTRAP,
         page: page(&title, "workflows", &session.csrf),
         name: &changes.name,
         definition: &changes.definition,

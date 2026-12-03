@@ -2390,6 +2390,7 @@ dependencies = [
  "tenon-core",
  "tenon-effects",
  "tenon-inference",
+ "tenon-kernel",
  "tenon-mcp",
  "tenon-plugin",
  "tenon-protocol",
@@ -2446,6 +2447,19 @@ dependencies = [
  "tenon-scheduler",
  "thiserror",
  "ulid",
+]
+
+[[package]]
+name = "tenon-web"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tenon-kernel",
+ "tenon-protocol",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3296,6 +3310,15 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
 
 [[package]]
 name = "yoke"

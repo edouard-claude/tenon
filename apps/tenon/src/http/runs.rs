@@ -1,8 +1,8 @@
 use super::{Api, ApiError, browser_auth::Session, invalid, json_mutation, single};
 use axum::{
-    Extension, Json, Router,
-    extract::{Path, Query, Request, State},
-    http::{HeaderMap, HeaderName, StatusCode, header},
+    Json, Router,
+    extract::{FromRequestParts, Path, Query, Request, State},
+    http::{HeaderMap, HeaderName, Method, StatusCode, header, request::Parts},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event as Frame, KeepAlive},
@@ -29,6 +29,54 @@ pub(super) fn router() -> Router<Api> {
         .route("/v1/runs/{id}/events", get(events))
 }
 
+pub(super) fn scope_allows(method: &Method, path: &str, role: Role) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "v1", "runs", id] | ["", "v1", "runs", id, "events"] if *method == Method::GET => {
+            id.parse::<RunId>().is_ok()
+        }
+        ["", "v1", "sessions" | "runs"] if *method == Method::POST => role == Role::Operator,
+        ["", "v1", "runs", id, "cancel" | "resume"] if *method == Method::POST => {
+            role == Role::Operator && id.parse::<RunId>().is_ok()
+        }
+        _ => false,
+    }
+}
+#[derive(Clone)]
+struct Caller {
+    session: Option<Session>,
+    credential: Option<crate::auth::tokens::Credential>,
+}
+impl FromRequestParts<Api> for Caller {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _: &Api,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(Self {
+            session: parts.extensions.get().cloned(),
+            credential: parts.extensions.get().cloned(),
+        })
+    }
+}
+impl Caller {
+    fn scope(&self, api: &Api) -> Result<Authority> {
+        if let Some(session) = &self.session {
+            api.require_current(session, &session.csrf)?;
+        }
+        if let Some(cred) = &self.credential {
+            return cred
+                .authority(&api.0.home, &api.0.principal)
+                .map_err(|_| super::unavailable())?
+                .ok_or_else(super::unauthenticated);
+        }
+        Ok(Authority {
+            principal: api.0.principal.clone(),
+            role: Role::Operator,
+            workspace: None,
+        })
+    }
+}
 fn failure(error: RunError) -> ApiError {
     let status =
         StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -48,21 +96,13 @@ fn failure(error: RunError) -> ApiError {
 impl Api {
     async fn run_service<T: Send + 'static>(
         &self,
-        lease: Option<Extension<Session>>,
+        lease: Caller,
         op: impl FnOnce(&mut RunService<'_>) -> std::result::Result<T, RunError> + Send + 'static,
     ) -> Result<T> {
-        let principal = self.0.principal.clone();
         let config = self.0.config.clone();
         let api = self.clone();
         self.query(move |db| {
-            if let Some(Extension(lease)) = lease {
-                api.require_current(&lease, &lease.csrf)?;
-            }
-            let scope = Authority {
-                principal,
-                role: Role::Operator,
-                workspace: None,
-            };
+            let scope = lease.scope(&api)?;
             op(&mut RunService::new(db, &scope, config.as_deref())).map_err(failure)
         })
         .await
@@ -77,7 +117,7 @@ async fn body<T: DeserializeOwned>(api: &Api, request: Request) -> Result<(Strin
 
 async fn create_session(
     State(api): State<Api>,
-    lease: Option<Extension<Session>>,
+    lease: Caller,
     request: Request,
 ) -> Result<Response> {
     let (key, body) = body::<StartSession>(&api, request).await?;
@@ -97,11 +137,7 @@ fn accepted(view: RunView) -> Response {
         .into_response()
 }
 
-async fn create_run(
-    State(api): State<Api>,
-    lease: Option<Extension<Session>>,
-    request: Request,
-) -> Result<Response> {
+async fn create_run(State(api): State<Api>, lease: Caller, request: Request) -> Result<Response> {
     let (key, body) = body::<StartRun>(&api, request).await?;
     Ok(accepted(
         api.run_service(lease, move |s| s.start_run(body, &key))
@@ -111,7 +147,7 @@ async fn create_run(
 
 async fn status(
     State(api): State<Api>,
-    lease: Option<Extension<Session>>,
+    lease: Caller,
     Path(id): Path<RunId>,
 ) -> Result<Json<RunView>> {
     Ok(Json(api.run_service(lease, move |s| s.status(&id)).await?))
@@ -125,7 +161,7 @@ struct Sequence {
 
 async fn cancel(
     State(api): State<Api>,
-    lease: Option<Extension<Session>>,
+    lease: Caller,
     Path(id): Path<RunId>,
     request: Request,
 ) -> Result<Response> {
@@ -138,7 +174,7 @@ async fn cancel(
 
 async fn resume(
     State(api): State<Api>,
-    lease: Option<Extension<Session>>,
+    lease: Caller,
     Path(id): Path<RunId>,
     request: Request,
 ) -> Result<Response> {
@@ -156,7 +192,7 @@ struct Cursor {
 }
 
 struct Subscription {
-    lease: Option<Extension<Session>>,
+    lease: Caller,
     api: Api,
     id: RunId,
     cursor: Counter,
@@ -190,7 +226,7 @@ impl Subscription {
 
 async fn events(
     State(api): State<Api>,
-    lease: Option<Extension<Session>>,
+    lease: Caller,
     Path(id): Path<RunId>,
     Query(query): Query<Cursor>,
     headers: HeaderMap,
@@ -224,10 +260,18 @@ async fn events(
     subscription.refill().await?;
     let stream = stream::unfold(subscription, |mut sub| async move {
         loop {
-            if let Some(Extension(lease)) = &sub.lease {
+            if let Some(lease) = &sub.lease.session {
                 sub.api.require_current(lease, &lease.csrf).ok()?;
             }
             if let Some(event) = sub.pending.pop_front() {
+                if let Some(credential) = sub.lease.credential.clone() {
+                    let home = sub.api.0.home.clone();
+                    let owner = sub.api.0.principal.clone();
+                    tokio::task::spawn_blocking(move || credential.authority(&home, &owner))
+                        .await
+                        .ok()?
+                        .ok()??;
+                }
                 let frame = Frame::default()
                     .event(&event.kind)
                     .id(event.seq.get().to_string())

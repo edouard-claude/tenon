@@ -51,6 +51,9 @@ pub(super) enum ScheduleCommand {
     /// Claim one due batch and admit eligible runs atomically.
     Tick {
         id: ScheduleId,
+        /// Also advance each newly admitted run to a gate or terminal state.
+        #[arg(long)]
+        execute: bool,
     },
     /// Read committed UTC fire dispositions following an exclusive instant.
     Fires {
@@ -107,8 +110,21 @@ pub(super) fn execute(command: ScheduleCommand, home: &Path) -> Result<(), (u8, 
                 .preview_schedule(&id, at.unwrap_or(now))
                 .map_err(failure)?,
         ),
-        ScheduleCommand::Tick { id } => {
-            print_json(&store.tick_local_schedule(&id, now).map_err(failure)?)
+        ScheduleCommand::Tick { id, execute } => {
+            let tick = store.tick_local_schedule(&id, now).map_err(failure)?;
+            if !execute {
+                return print_json(&tick);
+            }
+            let mut runs = Vec::new();
+            for id in tick.fires.iter().filter_map(|f| f.run_id.as_ref()) {
+                match tenon_runtime::workflow::advance(&mut store, id, None) {
+                    Ok(result) => runs.push(result),
+                    Err(error) => {
+                        runs.push(serde_json::json!({"run_id":id,"error":error.to_string()}))
+                    }
+                }
+            }
+            print_json(&serde_json::json!({"tick":tick,"runs":runs}))
         }
         ScheduleCommand::Fires { id, after, limit } => {
             print_json(&store.schedule_fires(&id, after, limit).map_err(failure)?)
