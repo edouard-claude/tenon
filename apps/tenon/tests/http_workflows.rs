@@ -730,3 +730,150 @@ fn browser_transcript_and_run_inspection_show_durable_text() {
     let html = inspect.body.as_str().unwrap();
     assert!(html.contains("succeeded") && html.contains("run.transition"));
 }
+
+#[test]
+fn authenticated_catalog_captures_compares_and_replays_selected_files() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let path = "notes & code.txt";
+    std::fs::write(root.path().join(path), "same\nbefore\n").unwrap();
+    std::fs::write(root.path().join("binary"), [0u8, 255]).unwrap();
+    std::fs::write(root.path().join("large"), vec![b'z'; 32769]).unwrap();
+    std::fs::write(root.path().join("private"), "unselected-secret").unwrap();
+    let register = |dir: &std::path::Path, label: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(home.path())
+            .args([
+                "workspace",
+                "register",
+                dir.to_str().unwrap(),
+                "--label",
+                label,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let id = register(root.path(), "<unsafe-label>");
+    let other = register(other.path(), "other");
+    let server = Server::start_with(home);
+    let uri = format!("/workspaces/{id}");
+    for endpoint in [
+        "/workspaces",
+        "/agents",
+        "/models",
+        &uri,
+        "/agents/reviewer",
+        "/models/remote",
+    ] {
+        let response = server.browse("GET", endpoint, "", &[]);
+        assert_eq!(response.status, 303, "{endpoint}");
+        assert_eq!(response.headers["location"], "/login");
+    }
+    let cookie = server.browser_session();
+    let get = |path: &str| server.browse("GET", path, &cookie, &[]);
+    let workspaces = get("/workspaces");
+    let markup = workspaces.body.as_str().unwrap();
+    assert!(
+        markup.contains(&uri)
+            && markup.contains("unsafe-label")
+            && !markup.contains("<unsafe-label>")
+    );
+    assert!(!markup.contains(root.path().to_str().unwrap()));
+    let detail = get(&uri);
+    let csrf = hidden(&detail, "csrf");
+    let key = hidden(&detail, "key");
+    let revision = hidden(&detail, "revision");
+    let capture = format!("{uri}/checkpoints");
+    let submit = |csrf, rev, paths| {
+        server.browse(
+            "POST",
+            &capture,
+            &cookie,
+            &[
+                ("csrf", csrf),
+                ("key", key),
+                ("revision", rev),
+                ("paths", paths),
+            ],
+        )
+    };
+    assert_eq!(submit("forged", revision, path).status, 403);
+    let stale_revision = "0".repeat(64);
+    assert_eq!(submit(csrf, &stale_revision, path).status, 409);
+    let paths = format!("{path}\nlarge\nbinary");
+    let frozen = submit(csrf, revision, &paths);
+    assert_eq!(frozen.status, 303, "{}", frozen.body);
+    let diff = &frozen.headers["location"];
+    let run = diff.rsplit('/').next().unwrap();
+    assert!(get(&uri).body.as_str().unwrap().contains(run));
+    assert!(
+        get(diff)
+            .body
+            .as_str()
+            .unwrap()
+            .contains("match the checkpoint")
+    );
+    std::fs::write(root.path().join(path), "same\n<script>after</script>\n").unwrap();
+    assert_eq!(submit(csrf, revision, &paths).headers["location"], *diff);
+    assert_eq!(submit(csrf, revision, "private").status, 409);
+    let list = get(diff);
+    assert!(
+        list.body
+            .as_str()
+            .unwrap()
+            .contains("file=notes+%26+code.txt")
+    );
+    let text = get(&format!("{diff}?file=notes+%26+code.txt"));
+    assert!(
+        text.body.as_str().unwrap().contains("-before")
+            && text.body.as_str().unwrap().contains("after")
+            && !text.body.as_str().unwrap().contains("<script>")
+    );
+    for special in ["large", "binary"] {
+        let result = get(&format!("{diff}?file={special}"));
+        assert_eq!(result.status, 200);
+        assert!(
+            result
+                .body
+                .as_str()
+                .unwrap()
+                .contains("UTF-8 files up to 32 KiB")
+        );
+    }
+    let outside = get(&format!("{diff}?file=private"));
+    assert_eq!(outside.status, 422);
+    assert!(!outside.body.to_string().contains("unselected-secret"));
+    assert_eq!(
+        get(&format!("/workspaces/{other}/checkpoints/{run}")).status,
+        409
+    );
+    std::fs::remove_file(root.path().join(path)).unwrap();
+    assert!(get(diff).body.as_str().unwrap().contains("Missing"));
+    assert_eq!(get("/agents/unknown").status, 404);
+    let agents = get("/agents");
+    assert!(agents.body.as_str().unwrap().contains("/agents/reviewer"));
+    let agent = get("/agents/reviewer");
+    let page = agent.body.as_str().unwrap();
+    assert!(
+        page.contains("cite relevant evidence")
+            && page.contains("/models/local")
+            && page.contains("8192")
+    );
+    let models = get("/models");
+    assert!(models.body.as_str().unwrap().contains("/models/remote"));
+    let remote = get("/models/remote");
+    let page = remote.body.as_str().unwrap();
+    assert!(
+        page.contains("OpenRouter")
+            && page.contains("configured-remote-model")
+            && !page.contains("openrouter_key")
+            && !page.contains("api/v1")
+    );
+}

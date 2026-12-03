@@ -24,14 +24,21 @@ fn client(model: &Model) -> Result<InferenceClient, &'static str> {
     )
     .map_err(|e| e.reason)
 }
+pub fn model_status(m: &Model) -> (&'static str, &'static str) {
+    match client(m) {
+        Err(reason) => ("unavailable", reason),
+        Ok(_) if matches!(m.kind, Provider::Openrouter) && m.inference_credential().is_none() => {
+            ("unavailable", "set the configured process secret")
+        }
+        Ok(_) if matches!(m.kind, Provider::Mlx) && m.secret_ref.is_some() => {
+            ("unavailable", "use a credential-free loopback MLX profile")
+        }
+        Ok(_) => ("configured", "run models probe for catalog availability"),
+    }
+}
 pub fn report(revision: Option<&ConfigRevision>) -> Value {
     let models=revision.map(|r|r.config().models.iter().map(|(id,m)|{
-        let (status,action)=match client(m) {
-            Err(reason)=>("unavailable",Some(reason)),
-            Ok(_) if matches!(m.kind,Provider::Openrouter) && m.inference_credential().is_none()=>("unavailable",Some("set the configured process secret")),
-            Ok(_) if matches!(m.kind,Provider::Mlx) && m.secret_ref.is_some()=>("unavailable",Some("use a credential-free loopback MLX profile")),
-            Ok(_)=>("configured",Some("run models probe for catalog availability")),
-        };
+        let (status,action)=model_status(m);
         json!({"id":id,"kind":m.kind,"model":m.model,"status":status,"action":action,"tools_configured":m.tools})
     }).collect::<Vec<_>>()).unwrap_or_default();
     let cfg = revision.map(ConfigRevision::config);

@@ -161,6 +161,19 @@ impl crate::Store {
         Ok(item)
     }
 
+    /// Return None for an oversized artifact before allocating or reading its contents.
+    pub fn read_artifact_with_limit(
+        &self,
+        digest: &str,
+        limit: u32,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let item = lookup(&self.connection, digest)?.ok_or(Error::ArtifactNotFound)?;
+        if item.size > limit {
+            return Ok(None);
+        }
+        self.blobs.read(&item).map(Some)
+    }
+
     /// Read only registered bytes and verify their size and SHA-256 before returning them.
     pub fn read_artifact(&self, digest: &str) -> Result<Vec<u8>, Error> {
         let item = lookup(&self.connection, digest)?.ok_or(Error::ArtifactNotFound)?;

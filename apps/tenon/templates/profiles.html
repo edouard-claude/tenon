@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block content %}
+<nav aria-label="Profile type"><a href="/agents"{% if group == "agents" %} aria-current="page"{% endif %}>Agents</a> · <a href="/models"{% if group == "models" %} aria-current="page"{% endif %}>Models</a></nav>
+{% if items.is_empty() %}<p>No {{ group }} on this page.</p>{% else %}<ul class="entries">{% for item in items %}<li><a href="{{ item.url }}">{{ item.name }}</a><span>{{ item.detail }}</span></li>{% endfor %}</ul>{% endif %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next page</a>{% endif %}
+{% endblock %}

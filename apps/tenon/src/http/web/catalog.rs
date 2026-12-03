@@ -1,0 +1,399 @@
+use super::{
+    After, Api, ApiError, Index, Page, Result, Row, Session, form, html, invalid, not_found, page,
+    random, unavailable,
+};
+use askama::Template;
+use axum::{
+    Extension, Router,
+    extract::{Path, Query, Request, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use tenon_core::{RunId, WorkspaceId};
+use tenon_runtime::{checkpoints, config::Provider};
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/workspaces", get(workspaces))
+        .route("/workspaces/{id}", get(workspace))
+        .route("/workspaces/{id}/checkpoints", axum::routing::post(capture))
+        .route("/workspaces/{id}/checkpoints/{run}", get(diff))
+        .route("/agents", get(agents))
+        .route("/agents/{id}", get(agent))
+        .route("/models", get(models))
+        .route("/models/{id}", get(model))
+}
+
+async fn workspaces(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Query(q): Query<After>,
+) -> Result<Response> {
+    let after: Option<WorkspaceId> = q
+        .after
+        .map(|s| s.parse())
+        .transpose()
+        .map_err(|_| invalid())?;
+    let mut records = api
+        .operator(Some(Extension(session.clone())), move |db| {
+            db.workspace_summaries(after.as_ref(), 51)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    let next = if records.len() == 51 {
+        records.pop();
+        format!("/workspaces?after={}", records[49].id.as_str())
+    } else {
+        String::new()
+    };
+    html(&Index {
+        page: page("Workspaces", "workspaces", &session.csrf),
+        empty: "No workspaces are registered.",
+        items: records
+            .into_iter()
+            .map(|r| Row {
+                url: format!("/workspaces/{}", r.id.as_str()),
+                name: r.label,
+                detail: r.id.as_str().to_owned(),
+            })
+            .collect(),
+        next,
+    })
+}
+#[derive(Template)]
+#[template(path = "workspace.html")]
+struct WorkspacePage<'a> {
+    page: Page<'a>,
+    id: &'a str,
+    revision: &'a str,
+    checkpoints: Vec<(RunId, String)>,
+    key: String,
+    next: String,
+}
+fn workspace_error(e: tenon_store::Error) -> ApiError {
+    match e {
+        tenon_store::Error::Workspace("unknown workspace") => not_found(),
+        tenon_store::Error::Workspace(_) | tenon_store::Error::Io(_) => ApiError(
+            StatusCode::CONFLICT,
+            "workspace_unavailable",
+            "Registered workspace is unavailable or has changed",
+        ),
+        _ => unavailable(),
+    }
+}
+fn snapshot_error(e: checkpoints::Error) -> ApiError {
+    match e {
+        checkpoints::Error::Invalid("source run has no checkpoint") => not_found(),
+        checkpoints::Error::Store(e) => workspace_error(e),
+        checkpoints::Error::Conflict => ApiError(
+            StatusCode::CONFLICT,
+            "checkpoint_conflict",
+            "Workspace revision or checkpoint request differs",
+        ),
+        checkpoints::Error::Invalid(m) => {
+            ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid_checkpoint", m)
+        }
+        checkpoints::Error::File(_) => ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "file_unavailable",
+            "A selected regular file is unavailable or exceeds the limit",
+        ),
+        _ => unavailable(),
+    }
+}
+async fn workspace(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<WorkspaceId>,
+    Query(q): Query<After>,
+) -> Result<Response> {
+    let before: Option<RunId> = q
+        .after
+        .map(|s| s.parse())
+        .transpose()
+        .map_err(|_| invalid())?;
+    let (row, mut checkpoints) = api
+        .operator(Some(Extension(session.clone())), move |db| {
+            let row = db.open_workspace_root(&id).map_err(workspace_error)?.0;
+            let checkpoints = db
+                .workspace_checkpoints(&id, before.as_ref(), 51)
+                .map_err(|_| unavailable())?;
+            Ok((row, checkpoints))
+        })
+        .await?;
+    let next = if checkpoints.len() == 51 {
+        checkpoints.pop();
+        format!(
+            "/workspaces/{}?after={}",
+            row.id.as_str(),
+            checkpoints[49].0.as_str()
+        )
+    } else {
+        String::new()
+    };
+    html(&WorkspacePage {
+        page: page(&row.definition.label, "workspaces", &session.csrf),
+        id: row.id.as_str(),
+        revision: &row.revision,
+        checkpoints,
+        key: random()?,
+        next,
+    })
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Capture {
+    csrf: String,
+    revision: String,
+    key: String,
+    paths: String,
+}
+#[derive(Template)]
+#[template(path = "action-error.html")]
+struct CaptureError<'a> {
+    page: Page<'a>,
+    message: &'a str,
+    back: String,
+}
+async fn capture(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<WorkspaceId>,
+    request: Request,
+) -> Result<Response> {
+    let data: Capture = form(request, 32 << 10).await?;
+    api.require_current(&session, &data.csrf)?;
+    let paths: Vec<String> = data
+        .paths
+        .lines()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if paths.is_empty() || paths.len() > 128 {
+        return Err(invalid());
+    }
+    let resource = id.clone();
+    let captured = api
+        .operator(Some(Extension(session.clone())), move |db| {
+            let row = db.open_workspace_root(&id).map_err(workspace_error)?.0;
+            if row.revision != data.revision {
+                return Err(snapshot_error(checkpoints::Error::Conflict));
+            }
+            checkpoints::checkpoint_keyed(db, &id, &paths, &data.key).map_err(snapshot_error)
+        })
+        .await;
+    let captured = match captured {
+        Ok(value) => value,
+        Err(error) => {
+            let mut response = html(&CaptureError {
+                page: page("Checkpoint unavailable", "workspaces", &session.csrf),
+                message: error.2,
+                back: format!("/workspaces/{}", resource.as_str()),
+            })?;
+            *response.status_mut() = error.0;
+            return Ok(response);
+        }
+    };
+    Ok(Redirect::to(&format!(
+        "/workspaces/{}/checkpoints/{}",
+        resource.as_str(),
+        captured.run.as_str()
+    ))
+    .into_response())
+}
+#[derive(Template)]
+#[template(path = "checkpoint-diff.html")]
+struct Diff<'a> {
+    page: Page<'a>,
+    workspace: &'a str,
+    label: &'a str,
+    run: &'a str,
+    changes: Vec<DiffRow>,
+    selected: Option<(String, String)>,
+}
+struct DiffRow {
+    change: checkpoints::Change,
+    url: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffQuery {
+    file: Option<String>,
+}
+async fn diff(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path((id, run)): Path<(WorkspaceId, RunId)>,
+    Query(q): Query<DiffQuery>,
+) -> Result<Response> {
+    if q.file.as_ref().is_some_and(|f| f.len() > 4096) {
+        return Err(invalid());
+    }
+    let (row, run, changes, selected) = api
+        .operator(Some(Extension(session.clone())), move |db| {
+            let row = db.open_workspace_root(&id).map_err(workspace_error)?.0;
+            let changes = checkpoints::diff(db, &id, &run).map_err(snapshot_error)?;
+            let selected = q
+                .file
+                .map(|path| checkpoints::text_diff(db, &id, &run, &path).map(|v| (path, v)))
+                .transpose()
+                .map_err(snapshot_error)?;
+            let changes = changes
+                .into_iter()
+                .map(|change| {
+                    let query = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("file", &change.path)
+                        .finish();
+                    DiffRow {
+                        change,
+                        url: format!(
+                            "/workspaces/{}/checkpoints/{}?{}",
+                            id.as_str(),
+                            run.as_str(),
+                            query
+                        ),
+                    }
+                })
+                .collect();
+            Ok((row, run, changes, selected))
+        })
+        .await?;
+    html(&Diff {
+        page: page("Checkpoint diff", "workspaces", &session.csrf),
+        workspace: row.id.as_str(),
+        label: &row.definition.label,
+        run: run.as_str(),
+        changes,
+        selected,
+    })
+}
+#[derive(Template)]
+#[template(path = "profiles.html")]
+struct Profiles<'a> {
+    page: Page<'a>,
+    group: &'static str,
+    items: Vec<Row>,
+    next: String,
+}
+fn provider(kind: Provider) -> &'static str {
+    match kind {
+        Provider::Mlx => "MLX",
+        Provider::Openrouter => "OpenRouter",
+        Provider::Codex => "Codex app-server",
+    }
+}
+async fn agents(
+    State(api): State<Api>,
+    Extension(s): Extension<Session>,
+    Query(q): Query<After>,
+) -> Result<Response> {
+    profiles(&api, &s, q, true)
+}
+async fn models(
+    State(api): State<Api>,
+    Extension(s): Extension<Session>,
+    Query(q): Query<After>,
+) -> Result<Response> {
+    profiles(&api, &s, q, false)
+}
+fn profiles(api: &Api, s: &Session, q: After, agents: bool) -> Result<Response> {
+    api.require_current(s, &s.csrf)?;
+    let after = q.after.unwrap_or_default();
+    if after.len() > 64 {
+        return Err(invalid());
+    }
+    let (title, group) = if agents {
+        ("Agent profiles", "agents")
+    } else {
+        ("Model profiles", "models")
+    };
+    let mut entries: Vec<(String, String)> = match api.0.config.as_ref() {
+        Some(revision) if agents => revision
+            .config()
+            .agents
+            .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
+            .take(51)
+            .map(|(id, a)| (id.clone(), a.model.clone()))
+            .collect(),
+        Some(revision) => revision
+            .config()
+            .models
+            .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
+            .take(51)
+            .map(|(id, m)| (id.clone(), provider(m.kind).into()))
+            .collect(),
+        None => Vec::new(),
+    };
+    let next = if entries.len() == 51 {
+        entries.pop();
+        format!("/{group}?after={}", entries[49].0)
+    } else {
+        String::new()
+    };
+    html(&Profiles {
+        page: page(title, "profiles", &s.csrf),
+        group,
+        items: entries
+            .into_iter()
+            .map(|(name, detail)| Row {
+                url: format!("/{group}/{name}"),
+                name,
+                detail,
+            })
+            .collect(),
+        next,
+    })
+}
+#[derive(Template)]
+#[template(path = "agent-profile.html")]
+struct AgentProfile<'a> {
+    page: Page<'a>,
+    agent: &'a tenon_runtime::config::Agent,
+    revision: &'a str,
+}
+async fn agent(
+    State(api): State<Api>,
+    Extension(s): Extension<Session>,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    api.require_current(&s, &s.csrf)?;
+    let cfg = api.0.config.as_ref().ok_or_else(not_found)?;
+    let agent = cfg.config().agents.get(&id).ok_or_else(not_found)?;
+    html(&AgentProfile {
+        page: page(&id, "profiles", &s.csrf),
+        agent,
+        revision: cfg.revision(),
+    })
+}
+#[derive(Template)]
+#[template(path = "model-profile.html")]
+struct ModelProfile<'a> {
+    page: Page<'a>,
+    provider: &'static str,
+    model: &'a str,
+    tools: bool,
+    status: &'static str,
+    action: &'static str,
+    revision: &'a str,
+}
+async fn model(
+    State(api): State<Api>,
+    Extension(s): Extension<Session>,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    api.require_current(&s, &s.csrf)?;
+    let cfg = api.0.config.as_ref().ok_or_else(not_found)?;
+    let m = cfg.config().models.get(&id).ok_or_else(not_found)?;
+    let (status, action) = tenon_runtime::diagnostics::model_status(m);
+    html(&ModelProfile {
+        page: page(&id, "profiles", &s.csrf),
+        provider: provider(m.kind),
+        model: &m.model,
+        tools: m.tools,
+        status,
+        action,
+        revision: cfg.revision(),
+    })
+}

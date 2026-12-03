@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block content %}
+<p><a href="/workspaces">All workspaces</a></p>
+<dl><dt>Workspace ID</dt><dd><code>{{ id }}</code></dd><dt>Registered revision</dt><dd><code>{{ revision }}</code></dd></dl>
+<h2>Checkpoints</h2>
+{% if checkpoints.is_empty() %}<p>No checkpoints recorded.</p>{% else %}<ul class="entries">
+{% for (run, digest) in checkpoints %}<li><a href="/workspaces/{{ id }}/checkpoints/{{ run.as_str() }}">View diff for {{ run.as_str() }}</a><code>{{ digest }}</code></li>{% endfor %}</ul>{% endif %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next page</a>{% endif %}
+<form action="/workspaces/{{ id }}/checkpoints" method="post" class="card">
+<h2>Create a checkpoint</h2>
+<input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="key" value="{{ key }}">
+<label for="paths">Workspace-relative file paths, one per line</label>
+<textarea id="paths" name="paths" rows="4" required maxlength="16000"></textarea>
+<button type="submit">Capture files</button>
+</form>
+{% endblock %}

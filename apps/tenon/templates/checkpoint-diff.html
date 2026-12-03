@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block content %}
+<p><a href="/workspaces/{{ workspace }}">{{ label }}</a> · <a href="/runs/{{ run }}">Inspect checkpoint run</a></p>
+{% if changes.is_empty() %}<p>The selected files match the checkpoint.</p>{% else %}
+<table><caption>Selected files that differ from the checkpoint</caption>
+<thead><tr><th scope="col">File</th><th scope="col">Checkpoint SHA-256</th><th scope="col">Current SHA-256</th></tr></thead>
+<tbody>{% for row in changes %}<tr><th scope="row"><a href="{{ row.url }}"><code>{{ row.change.path }}</code></a></th><td><code>{{ row.change.target }}</code></td>
+<td>{% match row.change.observed %}{% when Some with (current) %}<code>{{ current }}</code>{% when None %}Missing{% endmatch %}</td></tr>{% endfor %}</tbody>
+</table>{% endif %}
+{% if let Some((file, preview)) = selected %}<h2>{{ file }}</h2><pre>{{ preview }}</pre>{% endif %}
+{% endblock %}

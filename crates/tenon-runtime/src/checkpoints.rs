@@ -53,15 +53,13 @@ fn new_run() -> RunId {
         .expect("generated run id")
 }
 fn root(store: &Store, id: &WorkspaceId) -> Result<(Workspace, String)> {
+    root_with_limit(store, id, MAX_ARTIFACT_BYTES as u32)
+}
+fn root_with_limit(store: &Store, id: &WorkspaceId, max_bytes: u32) -> Result<(Workspace, String)> {
     let (row, directory) = store.open_workspace_root(id)?;
     store.require_settled_workspace(&row.revision)?;
     Ok((
-        Workspace::from_directory(
-            id.clone(),
-            row.revision.clone(),
-            directory,
-            MAX_ARTIFACT_BYTES as u32,
-        )?,
+        Workspace::from_directory(id.clone(), row.revision.clone(), directory, max_bytes)?,
         row.revision,
     ))
 }
@@ -140,6 +138,59 @@ impl Journal {
     }
 }
 pub fn checkpoint(store: &mut Store, id: &WorkspaceId, paths: &[String]) -> Result<Checkpoint> {
+    checkpoint_at(store, id, paths, new_run())
+}
+
+/// Replay a browser submission against its original manifest, including after the files change.
+pub fn checkpoint_keyed(
+    store: &mut Store,
+    id: &WorkspaceId,
+    paths: &[String],
+    key: &str,
+) -> Result<Checkpoint> {
+    if !(22..=128).contains(&key.len())
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(Error::Invalid("invalid checkpoint request key"));
+    }
+    let hash = Sha256::digest(serde_jcs::to_vec(&(
+        "tenon.workspace.checkpoint.v1",
+        store.owner_id()?,
+        id,
+        key,
+    ))?);
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    let run: RunId = format!("run_{}", Ulid::from_bytes(bytes))
+        .parse()
+        .map_err(|_| Error::Invalid("invalid checkpoint identity"))?;
+    let projection = store.run_projection(&run)?;
+    if projection.state.is_some() {
+        let checkpoint = store
+            .last_run_checkpoint(&run, projection.last_seq)?
+            .ok_or(Error::Conflict)?;
+        let manifest: Manifest = serde_json::from_slice(&store.read_artifact(&checkpoint)?)?;
+        if manifest.workspace != *id
+            || paths.iter().collect::<BTreeSet<_>>() != manifest.files.keys().collect()
+        {
+            return Err(Error::Conflict);
+        }
+        return Ok(Checkpoint {
+            run,
+            checkpoint,
+            files: manifest.files.len(),
+        });
+    }
+    checkpoint_at(store, id, paths, run)
+}
+fn checkpoint_at(
+    store: &mut Store,
+    id: &WorkspaceId,
+    paths: &[String],
+    run: RunId,
+) -> Result<Checkpoint> {
     let paths: BTreeSet<_> = paths.iter().collect();
     if paths.is_empty() || paths.len() > FILES {
         return Err(Error::Invalid("select between 1 and 128 regular files"));
@@ -174,7 +225,6 @@ pub fn checkpoint(store: &mut Store, id: &WorkspaceId, paths: &[String]) -> Resu
     let checkpoint = store
         .put_artifact(JSON, &serde_jcs::to_vec(&manifest)?)?
         .digest;
-    let run = new_run();
     let (mut journal, mut events) = Journal::start(
         run.clone(),
         "workspace_snapshot",
@@ -263,6 +313,67 @@ fn changes(ws: &Workspace, manifest: &Manifest) -> Result<Vec<Change>> {
 pub fn diff(store: &Store, id: &WorkspaceId, source: &RunId) -> Result<Vec<Change>> {
     let (ws, revision) = root(store, id)?;
     changes(&ws, &manifest(store, id, source, &revision)?.0)
+}
+/// A single text preview is scoped to a file in the source manifest.
+pub fn text_diff(store: &Store, id: &WorkspaceId, source: &RunId, path: &str) -> Result<String> {
+    const LIMIT: u32 = 32 << 10;
+    let (ws, revision) = root_with_limit(store, id, LIMIT)?;
+    let (manifest, _) = manifest(store, id, source, &revision)?;
+    let target = manifest
+        .files
+        .get(path)
+        .ok_or(Error::Invalid("file is outside this checkpoint"))?;
+    let summary = "Text preview is available for UTF-8 files up to 32 KiB.".to_owned();
+    let Some(before) = store.read_artifact_with_limit(target, LIMIT)? else {
+        return Ok(summary);
+    };
+    let current = match ws.checkpoint_file(path) {
+        Ok(content) => content.unwrap_or_default(),
+        Err(WorkspaceError::TooLarge) => return Ok(summary),
+        Err(e) => return Err(e.into()),
+    };
+    let (Ok(before), Ok(after)) = (std::str::from_utf8(&before), std::str::from_utf8(&current))
+    else {
+        return Ok(summary);
+    };
+    if before
+        .chars()
+        .chain(after.chars())
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Ok(summary);
+    }
+    let old: Vec<_> = before.split_inclusive('\n').collect();
+    let new: Vec<_> = after.split_inclusive('\n').collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
+    if old.is_empty() && new.is_empty() {
+        return Ok("No text changes.".into());
+    }
+    let mut output = format!(
+        "@@ -{},{} +{},{} @@\n",
+        prefix + usize::from(!old.is_empty()),
+        old.len(),
+        prefix + usize::from(!new.is_empty()),
+        new.len()
+    );
+    for (marker, lines) in [('-', old), ('+', new)] {
+        for line in lines {
+            output.push(marker);
+            output.push_str(line);
+            if !line.ends_with('\n') {
+                output.push_str("\n\\ No newline at end of file\n");
+            }
+        }
+    }
+    Ok(output)
 }
 pub fn preview(store: &mut Store, id: &WorkspaceId, source: &RunId) -> Result<Preview> {
     let (ws, revision) = root(store, id)?;

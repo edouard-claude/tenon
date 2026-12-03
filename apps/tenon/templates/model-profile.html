@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block content %}
+<p><a href="/models">All models</a></p>
+<dl><dt>Provider</dt><dd>{{ provider }}</dd><dt>Model</dt><dd>{{ model }}</dd>
+<dt>Configuration status</dt><dd>{{ status }} · {{ action }}</dd>
+<dt>Tool support configured</dt><dd>{% if tools %}Yes{% else %}No{% endif %}</dd>
+<dt>Configuration revision</dt><dd><code>{{ revision }}</code></dd></dl>
+{% endblock %}

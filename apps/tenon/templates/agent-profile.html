@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block content %}
+<p><a href="/agents">All agents</a></p>
+<dl><dt>Model profile</dt><dd><a href="/models/{{ agent.model }}">{{ agent.model }}</a></dd>
+<dt>Instructions</dt><dd><pre>{{ agent.instructions }}</pre></dd>
+<dt>Tools</dt><dd>{% if agent.tools.is_empty() %}None{% else %}<ul>{% for item in agent.tools %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>
+<dt>Capabilities</dt><dd>{% if agent.capabilities.is_empty() %}None{% else %}<ul>{% for item in agent.capabilities %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>
+<dt>Maximum turns</dt><dd>{{ agent.limits.max_turns }}</dd><dt>Token budget</dt><dd>{{ agent.limits.max_tokens }}</dd>
+<dt>Wall time</dt><dd>{{ agent.limits.wall_seconds }} seconds</dd>
+{% if let Some(n) = agent.limits.max_children %}<dt>Maximum children</dt><dd>{{ n }}</dd>{% endif %}
+{% if let Some(n) = agent.limits.max_effects %}<dt>Maximum effects</dt><dd>{{ n }}</dd>{% endif %}
+<dt>Configuration revision</dt><dd><code>{{ revision }}</code></dd></dl>
+{% endblock %}

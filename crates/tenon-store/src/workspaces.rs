@@ -176,3 +176,55 @@ impl Store {
         ))
     }
 }
+
+/// Registered identity for operator listings. It never reopens a host path.
+pub struct WorkspaceSummary {
+    pub id: WorkspaceId,
+    pub label: String,
+}
+
+impl Store {
+    pub fn workspace_summaries(
+        &self,
+        after: Option<&WorkspaceId>,
+        limit: u8,
+    ) -> Result<Vec<WorkspaceSummary>, Error> {
+        let mut sql = self
+            .connection
+            .prepare("SELECT id,label FROM workspaces WHERE id>?1 ORDER BY id LIMIT ?2")?;
+        let rows = sql.query_map(
+            params![after.map_or("", WorkspaceId::as_str), limit.min(100)],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
+        )?;
+        rows.map(|r| {
+            let (id, label) = r?;
+            Ok(WorkspaceSummary {
+                id: id.parse().map_err(|_| Error::Invalid)?,
+                label,
+            })
+        })
+        .collect()
+    }
+    /// Last checkpoint visible in each run for the registered workspace, ordered by descending run ID.
+    pub fn workspace_checkpoints(
+        &self,
+        id: &WorkspaceId,
+        before: Option<&tenon_core::RunId>,
+        limit: u8,
+    ) -> Result<Vec<(tenon_core::RunId, String)>, Error> {
+        let mut sql=self.connection.prepare("SELECT run_id,json_extract(value,'$.checkpoint') FROM views WHERE collection='run' AND key=?1 AND (?2 IS NULL OR run_id<?2) ORDER BY run_id DESC LIMIT ?3")?;
+        let rows = sql.query_map(
+            params![
+                format!("checkpoint:{}", id.as_str()),
+                before.map(tenon_core::RunId::as_str),
+                limit.min(100)
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
+        )?;
+        rows.map(|r| {
+            let (id, digest) = r?;
+            Ok((id.parse().map_err(|_| Error::Invalid)?, digest))
+        })
+        .collect()
+    }
+}
