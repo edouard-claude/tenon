@@ -49,8 +49,18 @@ async fn workspaces(
         String::new()
     };
     html(&Index {
-        page: page("Workspaces", "workspaces", &session),
-        empty: "No workspaces are registered.",
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Workspaces", "Espaces de travail"),
+            "workspaces",
+            &session,
+        ),
+        empty: session.navigation.locale.text(
+            "No workspaces are registered.",
+            "Aucun espace de travail enregistré.",
+        ),
         items: records
             .into_iter()
             .map(|r| Row {
@@ -187,9 +197,27 @@ async fn capture(
     let captured = match captured {
         Ok(value) => value,
         Err(error) => {
+            let message=session.navigation.locale.text(error.2,match error.2 {
+"Registered workspace is unavailable or has changed"=>"L’espace de travail enregistré a changé ou est indisponible.",
+"Workspace revision or checkpoint request differs"=>"La révision de l’espace de travail ou la demande de point de contrôle a changé.",
+"A selected regular file is unavailable or exceeds the limit"=>"Un fichier sélectionné est indisponible ou dépasse la limite.",
+"invalid checkpoint request key"=>"La clé de la demande de point de contrôle est invalide.",
+"invalid checkpoint identity"=>"L’identifiant du point de contrôle est invalide.",
+"select between 1 and 128 regular files"=>"Sélectionnez entre 1 et 128 fichiers ordinaires.",
+"path too long"=>"Le chemin est trop long.",
+"selected file is missing"=>"Le fichier sélectionné est introuvable.",
+"checkpoint exceeds 64 MiB"=>"Le point de contrôle dépasse 64 Mio.",
+detail=>detail,});
             let mut response = html(&CaptureError {
-                page: page("Checkpoint unavailable", "workspaces", &session),
-                message: error.2,
+                page: page(
+                    session
+                        .navigation
+                        .locale
+                        .text("Checkpoint unavailable", "Point de contrôle indisponible"),
+                    "workspaces",
+                    &session,
+                ),
+                message,
                 back: format!("/workspaces/{}", resource.as_str()),
             })?;
             *response.status_mut() = error.0;
@@ -261,7 +289,14 @@ async fn diff(
         })
         .await?;
     html(&Diff {
-        page: page("Checkpoint diff", "workspaces", &session),
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Checkpoint diff", "Différences avec le point de contrôle"),
+            "workspaces",
+            &session,
+        ),
         workspace: row.id.as_str(),
         label: &row.definition.label,
         run: run.as_str(),
@@ -305,9 +340,19 @@ fn profiles(api: &Api, s: &Session, q: After, agents: bool) -> Result<Response> 
         return Err(invalid());
     }
     let (title, group) = if agents {
-        ("Profils d’agents", "agents")
+        (
+            s.navigation
+                .locale
+                .text("Agent profiles", "Profils d’agents"),
+            "agents",
+        )
     } else {
-        ("Profils de modèles", "models")
+        (
+            s.navigation
+                .locale
+                .text("Model profiles", "Profils de modèles"),
+            "models",
+        )
     };
     let mut entries: Vec<(String, String)> = match api.config() {
         Some(revision) if agents => revision
@@ -425,7 +470,7 @@ async fn model(
         model: &m.model,
         tools: m.tools,
         status,
-        action: model_action(action),
+        action: s.navigation.locale.text(action, model_action(action)),
         revision: cfg.revision(),
     })
 }

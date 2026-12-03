@@ -2,16 +2,16 @@
 {% if !revision.is_empty() %}
 <p><code>{{ id }}</code></p>
 <form action="/schedules/{{ id }}" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="revision" value="{{ revision }}">
-{% if enabled %}<button name="action" value="disable">Pause schedule</button>{% else %}<button name="action" value="enable">Enable schedule</button>{% endif %}</form>
+{% if enabled %}<button name="action" value="disable">{{ page.locale.text("Pause schedule", "Suspendre la planification") }}</button>{% else %}<button name="action" value="enable">{{ page.locale.text("Enable schedule", "Activer la planification") }}</button>{% endif %}</form>
 {% endif %}
 <form action="/schedules/{{ id }}" method="post"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="revision" value="{{ revision }}">
-<label for="schedule-definition">Schedule definition (JSON)</label>
+<label for="schedule-definition">{{ page.locale.text("Schedule definition (JSON)", "Définition de la planification (JSON)") }}</label>
 <textarea id="schedule-definition" name="document" rows="18" spellcheck="false" required>{{ document }}</textarea>
-<button name="action" value="save">Save schedule</button></form>
-{% if !revision.is_empty() %}<h2>Fire history</h2>
-{% if fires.is_empty() %}<p>No recorded fires.</p>{% else %}
-<table><thead><tr><th scope="col">Scheduled time (UTC)</th><th scope="col">Disposition</th><th scope="col">Run</th></tr></thead><tbody>
+<button name="action" value="save">{{ page.locale.text("Save schedule", "Enregistrer la planification") }}</button></form>
+{% if !revision.is_empty() %}<h2>{{ page.locale.text("Fire history", "Historique des déclenchements") }}</h2>
+{% if fires.is_empty() %}<p>{{ page.locale.text("No recorded fires.", "Aucun déclenchement enregistré.") }}</p>{% else %}
+<table><thead><tr><th scope="col">{{ page.locale.text("Scheduled time (UTC)", "Heure planifiée (UTC)") }}</th><th scope="col">{{ page.locale.text("Disposition", "Décision") }}</th><th scope="col">{{ page.locale.text("Run", "Exécution") }}</th></tr></thead><tbody>
 {% for fire in fires %}<tr><td>{{ fire.time }}</td><td>{{ fire.disposition }}</td><td><code>{{ fire.run }}</code></td></tr>{% endfor %}
 </tbody></table>{% endif %}
-{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next page</a>{% endif %}{% endif %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">{{ page.locale.text("Next page", "Page suivante") }}</a>{% endif %}{% endif %}
 {% endblock %}

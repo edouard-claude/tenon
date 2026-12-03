@@ -34,8 +34,15 @@ async fn list(
         String::new()
     };
     html(&Index {
-        page: page("Contracts", "contracts", &session),
-        empty: "No contracts have been published.",
+        page: page(
+            session.navigation.locale.text("Contracts", "Contrats"),
+            "contracts",
+            &session,
+        ),
+        empty: session
+            .navigation
+            .locale
+            .text("No contracts have been published.", "Aucun contrat publié."),
         items: names
             .into_iter()
             .map(|name| Row {
@@ -69,7 +76,14 @@ struct Editor<'a> {
 }
 fn editor(session: &Session, data: &Changes, error: &str) -> Result<Response> {
     html(&Editor {
-        page: page("Execution contract", "contracts", session),
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Execution contract", "Contrat d’exécution"),
+            "contracts",
+            session,
+        ),
         data,
         error,
     })
@@ -168,7 +182,23 @@ async fn save(api: Api, session: Session, name: Option<String>, req: Request) ->
     match outcome {
         Ok(_) => Ok(Redirect::to(&format!("/contracts/{}", data.name)).into_response()),
         Err(error) => {
-            let mut response = editor(&session, &data, error.2)?;
+            let localized = match error.1 {
+                "invalid_contract" => {
+                    "Vérifiez les champs du contrat, ses critères et la révision du vérificateur."
+                }
+                "verifier_unavailable" => {
+                    "Installez d’abord les règles de la révision du vérificateur."
+                }
+                "precondition_failed" => "La révision de la ressource a changé.",
+                "conflict" => "La demande est en conflit avec une modification déjà enregistrée.",
+                "unavailable" => "Le service est indisponible.",
+                _ => error.2,
+            };
+            let mut response = editor(
+                &session,
+                &data,
+                session.navigation.locale.text(error.2, localized),
+            )?;
             *response.status_mut() = error.0;
             Ok(response)
         }

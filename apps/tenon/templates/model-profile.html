@@ -1,8 +1,8 @@
 {% extends "base.html" %}{% block content %}
-<p><a href="/models">Tous les modèles</a></p>
-<p><a class="button" href="/profiles/models/{{ page.title }}/edit">Modifier le profil</a></p>
-<dl><dt>Fournisseur</dt><dd>{{ provider }}</dd><dt>Modèle</dt><dd>{{ model }}</dd>
-<dt>État de la configuration</dt><dd>{% if status == "configured" %}Configuré{% else %}Indisponible{% endif %} · {{ action }}</dd>
-<dt>Prise en charge des appels d’outils configurée</dt><dd>{% if tools %}Oui{% else %}Non{% endif %}</dd>
-<dt>Révision de la configuration</dt><dd><code>{{ revision }}</code></dd></dl>
+<p><a href="/models">{{ page.locale.text("All models", "Tous les modèles") }}</a></p>
+<p><a class="button" href="/profiles/models/{{ page.title }}/edit">{{ page.locale.text("Edit profile", "Modifier le profil") }}</a></p>
+<dl><dt>{{ page.locale.text("Provider", "Fournisseur") }}</dt><dd>{{ provider }}</dd><dt>{{ page.locale.text("Model", "Modèle") }}</dt><dd>{{ model }}</dd>
+<dt>{{ page.locale.text("Configuration status", "État de la configuration") }}</dt><dd>{% if status == "configured" %}{{ page.locale.text("Configured", "Configuré") }}{% else %}{{ page.locale.text("Unavailable", "Indisponible") }}{% endif %} · {{ action }}</dd>
+<dt>{{ page.locale.text("Tool calls configured", "Prise en charge des appels d’outils configurée") }}</dt><dd>{% if tools %}{{ page.locale.text("Yes", "Oui") }}{% else %}{{ page.locale.text("No", "Non") }}{% endif %}</dd>
+<dt>{{ page.locale.text("Configuration revision", "Révision de la configuration") }}</dt><dd><code>{{ revision }}</code></dd></dl>
 {% endblock %}

@@ -44,14 +44,29 @@ async fn audit(
             let seq: u64 = field("seq")?.parse().map_err(|_| unavailable())?;
             Ok(Row {
                 name: format!("{} · {}", field("kind")?, id),
-                detail: format!("{} · sequence {}", field("at")?, seq),
+                detail: format!(
+                    "{} · {} {}",
+                    field("at")?,
+                    session.navigation.locale.text("sequence", "séquence"),
+                    seq
+                ),
                 url: format!("/runs/{id}?after={}", seq.saturating_sub(1)),
             })
         })
         .collect::<Result<Vec<_>>>()?;
     html(&Index {
-        page: page("Audit log", "audit", &session),
-        empty: "No journal events.",
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Audit log", "Journal d’audit"),
+            "audit",
+            &session,
+        ),
+        empty: session
+            .navigation
+            .locale
+            .text("No journal events.", "Aucun événement dans le journal."),
         items,
         next,
     })
@@ -87,8 +102,18 @@ async fn approvals(
         })
         .collect();
     html(&Index {
-        page: page("Pending approvals", "approvals", &session),
-        empty: "No runs are awaiting approval.",
+        page: page(
+            session
+                .navigation
+                .locale
+                .text("Pending approvals", "Approbations en attente"),
+            "approvals",
+            &session,
+        ),
+        empty: session.navigation.locale.text(
+            "No runs are awaiting approval.",
+            "Aucune exécution en attente d’approbation.",
+        ),
         items,
         next,
     })

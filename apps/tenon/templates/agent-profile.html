@@ -1,13 +1,13 @@
 {% extends "base.html" %}{% block content %}
-<p><a href="/agents">Tous les agents</a></p>
-<p><a class="button" href="/profiles/agents/{{ page.title }}/edit">Modifier le profil</a></p>
-<dl><dt>Profil de modèle</dt><dd><a href="/models/{{ agent.model }}">{{ agent.model }}</a></dd>
+<p><a href="/agents">{{ page.locale.text("All agents", "Tous les agents") }}</a></p>
+<p><a class="button" href="/profiles/agents/{{ page.title }}/edit">{{ page.locale.text("Edit profile", "Modifier le profil") }}</a></p>
+<dl><dt>{{ page.locale.text("Model profile", "Profil de modèle") }}</dt><dd><a href="/models/{{ agent.model }}">{{ agent.model }}</a></dd>
 <dt>Instructions</dt><dd><pre>{{ agent.instructions }}</pre></dd>
-<dt>Outils</dt><dd>{% if agent.tools.is_empty() %}Aucun{% else %}<ul>{% for item in agent.tools %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>
-<dt>Capacités</dt><dd>{% if agent.capabilities.is_empty() %}Aucune{% else %}<ul>{% for item in agent.capabilities %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>
-<dt>Nombre maximal de tours</dt><dd>{{ agent.limits.max_turns }}</dd><dt>Budget de tokens</dt><dd>{{ agent.limits.max_tokens }}</dd>
-<dt>Durée maximale</dt><dd>{{ agent.limits.wall_seconds }} secondes</dd>
-{% if let Some(n) = agent.limits.max_children %}<dt>Nombre maximal de sous-exécutions</dt><dd>{{ n }}</dd>{% endif %}
-{% if let Some(n) = agent.limits.max_effects %}<dt>Nombre maximal d’effets</dt><dd>{{ n }}</dd>{% endif %}
-<dt>Révision de la configuration</dt><dd><code>{{ revision }}</code></dd></dl>
+<dt>{{ page.locale.text("Tools", "Outils") }}</dt><dd>{% if agent.tools.is_empty() %}{{ page.locale.text("None", "Aucun") }}{% else %}<ul>{% for item in agent.tools %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>
+<dt>{{ page.locale.text("Capabilities", "Capacités") }}</dt><dd>{% if agent.capabilities.is_empty() %}{{ page.locale.text("None", "Aucune") }}{% else %}<ul>{% for item in agent.capabilities %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</dd>
+<dt>{{ page.locale.text("Maximum turns", "Nombre maximal de tours") }}</dt><dd>{{ agent.limits.max_turns }}</dd><dt>{{ page.locale.text("Token budget", "Budget de tokens") }}</dt><dd>{{ agent.limits.max_tokens }}</dd>
+<dt>{{ page.locale.text("Time limit", "Durée maximale") }}</dt><dd>{{ agent.limits.wall_seconds }} {{ page.locale.text("seconds", "secondes") }}</dd>
+{% if let Some(n) = agent.limits.max_children %}<dt>{{ page.locale.text("Maximum child runs", "Nombre maximal de sous-exécutions") }}</dt><dd>{{ n }}</dd>{% endif %}
+{% if let Some(n) = agent.limits.max_effects %}<dt>{{ page.locale.text("Maximum effects", "Nombre maximal d’effets") }}</dt><dd>{{ n }}</dd>{% endif %}
+<dt>{{ page.locale.text("Configuration revision", "Révision de la configuration") }}</dt><dd><code>{{ revision }}</code></dd></dl>
 {% endblock %}

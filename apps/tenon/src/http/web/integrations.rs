@@ -76,6 +76,7 @@ async fn index(
     if let Some(id) = &query.after {
         check_name(id)?;
     }
+    let locale = session.navigation.locale;
     let mut rows = api
         .operator(Some(Extension(session.clone())), move |db| {
             let row = |id: String, detail: &'static str| Row {
@@ -90,14 +91,24 @@ async fn index(
                     .into_iter()
                     .map(|id| {
                         let status = db.plugin_status(&id).map_err(failure)?;
-                        Ok(row(id, plugin_status(&status)))
+                        let (en, fr) = plugin_status(&status);
+                        Ok(row(id, locale.text(en, fr)))
                     })
                     .collect::<Result<Vec<_>>>(),
                 Registry::Mcp => Ok(db
                     .mcp_list(query.after.as_deref(), 51)
                     .map_err(failure)?
                     .into_iter()
-                    .map(|c| row(c.name, if c.enabled { "Enabled" } else { "Revoked" }))
+                    .map(|c| {
+                        row(
+                            c.name,
+                            if c.enabled {
+                                locale.text("Enabled", "Activée")
+                            } else {
+                                locale.text("Revoked", "Révoquée")
+                            },
+                        )
+                    })
                     .collect()),
             }
         })
@@ -109,8 +120,17 @@ async fn index(
         String::new()
     };
     let (title, empty) = match reg {
-        Registry::Plugins => ("Plugins", "No plugins installed."),
-        Registry::Mcp => ("MCP connections", "No MCP connections registered."),
+        Registry::Plugins => (
+            locale.text("Plugins", "Extensions"),
+            locale.text("No plugins installed.", "Aucune extension installée."),
+        ),
+        Registry::Mcp => (
+            locale.text("MCP connections", "Connexions MCP"),
+            locale.text(
+                "No MCP connections registered.",
+                "Aucune connexion MCP enregistrée.",
+            ),
+        ),
     };
     html(&Index {
         page: page(title, reg.area(), &session),
@@ -134,13 +154,13 @@ struct Action {
     verb: &'static str,
     revision: String,
 }
-fn plugin_status(plugin: &PluginStatus) -> &'static str {
+fn plugin_status(plugin: &PluginStatus) -> (&'static str, &'static str) {
     if plugin.staged.active {
-        "Active"
+        ("Active", "Actif")
     } else if plugin.active.is_some() {
-        "Earlier revision active"
+        ("Earlier revision active", "Révision antérieure active")
     } else {
-        "Inactive"
+        ("Inactive", "Inactif")
     }
 }
 async fn show(
@@ -151,33 +171,51 @@ async fn show(
 ) -> Result<Response> {
     check_name(&id)?;
     let name = id.clone();
+    let locale = session.navigation.locale;
     let (status, fields, epoch, actions) = api
         .operator(Some(Extension(session.clone())), move |db| match reg {
             Registry::Plugins => {
                 let plugin = db.plugin_status(&name).map_err(failure)?;
                 let mut fields = vec![
-                    ("Staged version", plugin.staged.version.clone()),
-                    ("Staged manifest", plugin.staged.revision.clone()),
-                    ("Staged component", plugin.staged.component_digest.clone()),
+                    (
+                        locale.text("Staged version", "Version préparée"),
+                        plugin.staged.version.clone(),
+                    ),
+                    (
+                        locale.text("Staged manifest", "Manifeste préparé"),
+                        plugin.staged.revision.clone(),
+                    ),
+                    (
+                        locale.text("Staged component", "Composant préparé"),
+                        plugin.staged.component_digest.clone(),
+                    ),
                 ];
                 let mut actions = Vec::new();
                 if let Some(active) = &plugin.active {
-                    fields.push(("Active manifest", active.revision.clone()));
+                    fields.push((
+                        locale.text("Active manifest", "Manifeste actif"),
+                        active.revision.clone(),
+                    ));
                     actions.push(Action {
-                        label: "Disable active revision",
+                        label: locale
+                            .text("Disable active revision", "Désactiver la révision active"),
                         verb: "disable",
                         revision: active.revision.clone(),
                     });
                 }
                 if !plugin.staged.active {
                     actions.push(Action {
-                        label: "Activate staged revision",
+                        label: locale
+                            .text("Activate staged revision", "Activer la révision préparée"),
                         verb: "activate",
                         revision: plugin.staged.revision.clone(),
                     });
                 }
                 Ok((
-                    plugin_status(&plugin),
+                    {
+                        let (en, fr) = plugin_status(&plugin);
+                        locale.text(en, fr)
+                    },
                     fields,
                     plugin.epoch.to_string(),
                     actions,
@@ -186,21 +224,40 @@ async fn show(
             Registry::Mcp => {
                 let conn = db.mcp_connection(&name).map_err(failure)?;
                 let transport = match conn.definition {
-                    Definition::Stdio { .. } => "Standard input/output",
+                    Definition::Stdio { .. } => {
+                        locale.text("Standard input/output", "Entrée et sortie standard")
+                    }
                     Definition::StreamableHttp { .. } => "Streamable HTTP",
                 };
                 let mut fields = vec![
                     ("Transport", transport.to_string()),
-                    ("Revision", conn.info.revision.clone()),
-                    ("Connection epoch", conn.info.epoch.clone()),
+                    (
+                        locale.text("Revision", "Révision"),
+                        conn.info.revision.clone(),
+                    ),
+                    (
+                        locale.text("Connection epoch", "Génération de la connexion"),
+                        conn.info.epoch.clone(),
+                    ),
                 ];
                 if let Some(catalog) = conn.info.catalog_ref {
-                    fields.push(("Catalog digest", catalog));
+                    fields.push((
+                        locale.text("Catalog digest", "Empreinte du catalogue"),
+                        catalog,
+                    ));
                 }
                 let (status, label, verb) = if conn.info.enabled {
-                    ("Enabled", "Revoke connection", "revoke")
+                    (
+                        locale.text("Enabled", "Activée"),
+                        locale.text("Revoke connection", "Révoquer la connexion"),
+                        "revoke",
+                    )
                 } else {
-                    ("Revoked", "Reactivate connection", "activate")
+                    (
+                        locale.text("Revoked", "Révoquée"),
+                        locale.text("Reactivate connection", "Réactiver la connexion"),
+                        "activate",
+                    )
                 };
                 Ok((
                     status,

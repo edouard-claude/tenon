@@ -1,4 +1,4 @@
 {% extends "base.html" %}{% block content %}
 <p class="error" role="alert">{{ message }}</p>
-<a href="{{ back }}">Return to the current record</a>
+<a href="{{ back }}">{{ page.locale.text("Return to the current record", "Revenir à la fiche") }}</a>
 {% endblock %}

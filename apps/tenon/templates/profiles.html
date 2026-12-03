@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block content %}
-<nav aria-label="Type de profil"><a href="/agents"{% if group == "agents" %} aria-current="page"{% endif %}>Agents</a> · <a href="/models"{% if group == "models" %} aria-current="page"{% endif %}>Modèles</a></nav>
-<p><a class="button" href="/profiles/{{ group }}/-/new">{% if group == "agents" %}Créer un profil d’agent{% else %}Créer un profil de modèle{% endif %}</a></p>
-{% if items.is_empty() %}<p>Aucun profil sur cette page.</p>{% else %}<ul class="entries">{% for item in items %}<li><a href="{{ item.url }}">{{ item.name }}</a><span>{{ item.detail }}</span></li>{% endfor %}</ul>{% endif %}
-{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Page suivante</a>{% endif %}
+<nav aria-label="{{ page.locale.text("Profile type", "Type de profil") }}"><a href="/agents"{% if group == "agents" %} aria-current="page"{% endif %}>Agents</a> · <a href="/models"{% if group == "models" %} aria-current="page"{% endif %}>{{ page.locale.text("Models", "Modèles") }}</a></nav>
+<p><a class="button" href="/profiles/{{ group }}/-/new">{% if group == "agents" %}{{ page.locale.text("Create agent profile", "Créer un profil d’agent") }}{% else %}{{ page.locale.text("Create model profile", "Créer un profil de modèle") }}{% endif %}</a></p>
+{% if items.is_empty() %}<p>{{ page.locale.text("No profiles on this page.", "Aucun profil sur cette page.") }}</p>{% else %}<ul class="entries">{% for item in items %}<li><a href="{{ item.url }}">{{ item.name }}</a><span>{{ item.detail }}</span></li>{% endfor %}</ul>{% endif %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">{{ page.locale.text("Next page", "Page suivante") }}</a>{% endif %}
 {% endblock %}

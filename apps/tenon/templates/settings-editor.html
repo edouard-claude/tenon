@@ -1,24 +1,24 @@
 {% extends "base.html" %}{% block content %}
-{% if group == "agents" %}<p><a href="/agents">Tous les agents</a></p>{% else if group == "models" %}<p><a href="/models">Tous les modèles</a></p>{% endif %}
-{% if !error.is_empty() %}<p class="error" role="alert">{{ error }} <a href="{{ action }}">Recharger la version actuelle</a></p>{% endif %}
+{% if group == "agents" %}<p><a href="/agents">{{ page.locale.text("All agents", "Tous les agents") }}</a></p>{% else if group == "models" %}<p><a href="/models">{{ page.locale.text("All models", "Tous les modèles") }}</a></p>{% endif %}
+{% if !error.is_empty() %}<p class="error" role="alert">{{ error }} <a href="{{ action }}">{{ page.locale.text("Reload current revision", "Recharger la version actuelle") }}</a></p>{% endif %}
 {% if quick %}
 <form id="profile-fields" action="{{ action }}" method="post" class="card narrow">
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="base" value="{{ base }}"><input type="hidden" name="key" value="{{ quick_key }}"><input type="hidden" name="source" value="{{ source }}">
 {% if group == "agents" %}
-<label for="instructions">Instructions du profil</label><textarea id="instructions" name="instructions" rows="5" required>{{ instructions }}</textarea>
-<label for="profile-model">Modèle configuré</label><select id="profile-model" name="profile_model" required>{% for model in models %}<option value="{{ model }}"{% if model.as_str() == selected.as_str() %} selected{% endif %}>{{ model }}</option>{% endfor %}</select>
+<label for="instructions">{{ page.locale.text("Profile instructions", "Instructions du profil") }}</label><textarea id="instructions" name="instructions" rows="5" required>{{ instructions }}</textarea>
+<label for="profile-model">{{ page.locale.text("Configured model", "Modèle configuré") }}</label><select id="profile-model" name="profile_model" required>{% for model in models %}<option value="{{ model }}"{% if model.as_str() == selected.as_str() %} selected{% endif %}>{{ model }}</option>{% endfor %}</select>
 {% else %}
-<label for="profile-model">Identifiant du modèle chez le fournisseur</label><input id="profile-model" name="profile_model" value="{{ selected }}" required>
+<label for="profile-model">{{ page.locale.text("Provider model ID", "Identifiant du modèle chez le fournisseur") }}</label><input id="profile-model" name="profile_model" value="{{ selected }}" required>
 {% endif %}
-<button type="submit">Enregistrer le profil</button></form>
-<details><summary>Modifier la définition JSON complète</summary>
+<button type="submit">{{ page.locale.text("Save profile", "Enregistrer le profil") }}</button></form>
+<details><summary>{{ page.locale.text("Edit the full JSON definition", "Modifier la définition JSON complète") }}</summary>
 {% endif %}
 <form action="{{ action }}" method="post" class="card">
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="base" value="{{ base }}"><input type="hidden" name="key" value="{{ key }}">
-{% if new_name %}<label for="name">Identifiant du profil</label><input id="name" name="name" required maxlength="64" pattern="[a-z][a-z0-9_\-]{0,63}" value="{{ name }}">{% endif %}
-<label for="source">{% if group == "settings" %}Configuration{% else %}Définition du profil{% endif %} (JSON)</label>
+{% if new_name %}<label for="name">{{ page.locale.text("Profile ID", "Identifiant du profil") }}</label><input id="name" name="name" required maxlength="64" pattern="[a-z][a-z0-9_\-]{0,63}" value="{{ name }}">{% endif %}
+<label for="source">{% if group == "settings" %}Configuration{% else %}{{ page.locale.text("Profile definition", "Définition du profil") }}{% endif %} (JSON)</label>
 <textarea id="source" name="source" rows="18" spellcheck="false" required>{{ source }}</textarea>
-{% if group != "agents" %}<p>Indiquez les références des secrets. Leurs valeurs sont fournies par l’environnement du serveur.</p>{% endif %}
-{% if group == "settings" %}<p>Les changements de port, de TLS, de répertoire, de limites HTTP et de capacité du planificateur nécessitent un redémarrage du service.</p>{% endif %}
-<button type="submit">Enregistrer les modifications</button></form>{% if quick %}</details>{% endif %}
+{% if group != "agents" %}<p>{{ page.locale.text("Enter secret references. Supply their values through the server environment.", "Indiquez les références des secrets. Leurs valeurs sont fournies par l’environnement du serveur.") }}</p>{% endif %}
+{% if group == "settings" %}<p>{{ page.locale.text("Changes to the port, TLS, home directory, HTTP limits or scheduler capacity require a service restart.", "Les changements de port, de TLS, de répertoire, de limites HTTP et de capacité du planificateur nécessitent un redémarrage du service.") }}</p>{% endif %}
+<button type="submit">{{ page.locale.text("Save changes", "Enregistrer les modifications") }}</button></form>{% if quick %}</details>{% endif %}
 {% endblock %}

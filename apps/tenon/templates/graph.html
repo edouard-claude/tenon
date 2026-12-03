@@ -1,34 +1,34 @@
 <section class="card graph" id="graph" aria-labelledby="graph-title" data-api="/v1/workflows/{{ name }}" data-revision="{{ revision }}" data-csrf="{{ page.csrf }}">
-  <h2 id="graph-title">Workflow graph</h2>
-  <p id="graph-status" role="status">If the graph does not load, edit the definition JSON below.</p>
+  <h2 id="graph-title">{{ page.locale.text("Workflow graph", "Graphe du workflow") }}</h2>
+  <p id="graph-status" role="status">{{ page.locale.text("If the graph does not load, edit the definition JSON below.", "Si le graphe ne se charge pas, modifiez la définition JSON ci-dessous.") }}</p>
   <div id="graph-controls" hidden>
     <svg id="graph-canvas" role="img" aria-labelledby="graph-title" viewBox="0 0 640 240"></svg>
     <fieldset>
-      <legend>Selected node</legend>
-      <label for="graph-selected">Node</label><select id="graph-selected"></select>
+      <legend>{{ page.locale.text("Selected node", "Nœud sélectionné") }}</legend>
+      <label for="graph-selected">{{ page.locale.text("Node", "Nœud") }}</label><select id="graph-selected"></select>
       <label for="graph-x">Position X</label><input id="graph-x" type="number" min="-100000" max="100000" step="1">
       <label for="graph-y">Position Y</label><input id="graph-y" type="number" min="-100000" max="100000" step="1">
-      <button type="button" id="graph-move">Save position</button>
-      <button type="button" id="graph-delete">Remove node</button>
+      <button type="button" id="graph-move">{{ page.locale.text("Save position", "Enregistrer la position") }}</button>
+      <button type="button" id="graph-delete">{{ page.locale.text("Remove node", "Supprimer le nœud") }}</button>
     </fieldset>
     <fieldset>
-      <legend>Add node</legend>
-      <label for="graph-id">Node ID</label><input id="graph-id" maxlength="64">
-      <label for="graph-kind">Kind</label>
-      <select id="graph-kind"><option>agent</option><option>tool</option><option>gate</option><option>verify</option></select>
-      <label for="graph-target">Target</label><input id="graph-target" maxlength="512">
-      <button type="button" id="graph-add">Add node</button>
+      <legend>{{ page.locale.text("Add node", "Ajouter un nœud") }}</legend>
+      <label for="graph-id">{{ page.locale.text("Node ID", "Identifiant du nœud") }}</label><input id="graph-id" maxlength="64">
+      <label for="graph-kind">{{ page.locale.text("Kind", "Type") }}</label>
+      <select id="graph-kind"><option value="agent">Agent</option><option value="tool">{{ page.locale.text("Tool", "Outil") }}</option><option value="gate">{{ page.locale.text("Approval gate", "Approbation") }}</option><option value="verify">{{ page.locale.text("Verification", "Vérification") }}</option></select>
+      <label for="graph-target">{{ page.locale.text("Target", "Cible") }}</label><input id="graph-target" maxlength="512">
+      <button type="button" id="graph-add">{{ page.locale.text("Add node", "Ajouter un nœud") }}</button>
     </fieldset>
     <fieldset>
-      <legend>Connections</legend>
-      <label for="graph-from">From</label><select id="graph-from"></select>
-      <label for="graph-to">To</label><select id="graph-to"></select>
-      <label for="graph-on">When</label>
-      <select id="graph-on"><option>success</option><option>failure</option><option>always</option></select>
-      <button type="button" id="graph-connect">Connect</button>
-      <button type="button" id="graph-disconnect">Disconnect</button>
+      <legend>{{ page.locale.text("Connections", "Connexions") }}</legend>
+      <label for="graph-from">{{ page.locale.text("From", "Origine") }}</label><select id="graph-from"></select>
+      <label for="graph-to">{{ page.locale.text("To", "Destination") }}</label><select id="graph-to"></select>
+      <label for="graph-on">{{ page.locale.text("When", "Condition") }}</label>
+      <select id="graph-on"><option value="success">{{ page.locale.text("Success", "Succès") }}</option><option value="failure">{{ page.locale.text("Failure", "Échec") }}</option><option value="always">{{ page.locale.text("Always", "Toujours") }}</option></select>
+      <button type="button" id="graph-connect">{{ page.locale.text("Connect", "Connecter") }}</button>
+      <button type="button" id="graph-disconnect">{{ page.locale.text("Disconnect", "Déconnecter") }}</button>
     </fieldset>
-    <button type="submit" form="definition-form">Save definition</button>
-    <button type="button" id="graph-refresh">Redraw from JSON</button>
+    <button type="submit" form="definition-form">{{ page.locale.text("Save definition", "Enregistrer la définition") }}</button>
+    <button type="button" id="graph-refresh">{{ page.locale.text("Redraw from JSON", "Redessiner à partir du JSON") }}</button>
   </div>
 </section>

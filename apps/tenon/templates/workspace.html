@@ -1,15 +1,15 @@
 {% extends "base.html" %}{% block content %}
-<p><a href="/workspaces">All workspaces</a></p>
-<dl><dt>Workspace ID</dt><dd><code>{{ id }}</code></dd><dt>Registered revision</dt><dd><code>{{ revision }}</code></dd></dl>
-<h2>Checkpoints</h2>
-{% if checkpoints.is_empty() %}<p>No checkpoints recorded.</p>{% else %}<ul class="entries">
-{% for (run, digest) in checkpoints %}<li><a href="/workspaces/{{ id }}/checkpoints/{{ run.as_str() }}">View diff for {{ run.as_str() }}</a><code>{{ digest }}</code></li>{% endfor %}</ul>{% endif %}
-{% if !next.is_empty() %}<a rel="next" href="{{ next }}">Next page</a>{% endif %}
+<p><a href="/workspaces">{{ page.locale.text("All workspaces", "Tous les espaces de travail") }}</a></p>
+<dl><dt>{{ page.locale.text("Workspace ID", "Identifiant de l’espace de travail") }}</dt><dd><code>{{ id }}</code></dd><dt>{{ page.locale.text("Registered revision", "Révision enregistrée") }}</dt><dd><code>{{ revision }}</code></dd></dl>
+<h2>{{ page.locale.text("Checkpoints", "Points de contrôle") }}</h2>
+{% if checkpoints.is_empty() %}<p>{{ page.locale.text("No checkpoints recorded.", "Aucun point de contrôle enregistré.") }}</p>{% else %}<ul class="entries">
+{% for (run, digest) in checkpoints %}<li><a href="/workspaces/{{ id }}/checkpoints/{{ run.as_str() }}">{{ page.locale.text("View diff for", "Voir les différences pour") }} {{ run.as_str() }}</a><code>{{ digest }}</code></li>{% endfor %}</ul>{% endif %}
+{% if !next.is_empty() %}<a rel="next" href="{{ next }}">{{ page.locale.text("Next page", "Page suivante") }}</a>{% endif %}
 <form action="/workspaces/{{ id }}/checkpoints" method="post" class="card">
-<h2>Create a checkpoint</h2>
+<h2>{{ page.locale.text("Create a checkpoint", "Créer un point de contrôle") }}</h2>
 <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="key" value="{{ key }}">
-<label for="paths">Workspace-relative file paths, one per line</label>
+<label for="paths">{{ page.locale.text("Workspace-relative file paths, one per line", "Chemins relatifs à l’espace de travail, un par ligne") }}</label>
 <textarea id="paths" name="paths" rows="4" required maxlength="16000"></textarea>
-<button type="submit">Capture files</button>
+<button type="submit">{{ page.locale.text("Capture files", "Capturer les fichiers") }}</button>
 </form>
 {% endblock %}

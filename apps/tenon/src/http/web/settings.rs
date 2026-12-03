@@ -56,11 +56,23 @@ fn render(
     error: Option<&ApiError>,
 ) -> Result<Response> {
     let title = match (group, new_name) {
-        ("agents", true) => "Créer un profil d’agent",
-        ("agents", false) => "Modifier le profil d’agent",
-        ("models", true) => "Créer un profil de modèle",
-        ("models", false) => "Modifier le profil de modèle",
-        _ => "Paramètres",
+        ("agents", true) => session
+            .navigation
+            .locale
+            .text("New agent profile", "Créer un profil d’agent"),
+        ("agents", false) => session
+            .navigation
+            .locale
+            .text("Edit agent profile", "Modifier le profil d’agent"),
+        ("models", true) => session
+            .navigation
+            .locale
+            .text("New model profile", "Créer un profil de modèle"),
+        ("models", false) => session
+            .navigation
+            .locale
+            .text("Edit model profile", "Modifier le profil de modèle"),
+        _ => session.navigation.locale.text("Settings", "Paramètres"),
     };
     let definition: Option<Value> = if !new_name && group != "settings" {
         serde_json::from_str(&editor.source).ok()
@@ -101,15 +113,26 @@ fn render(
         key: editor.key,
         source: editor.source,
         error: error.map_or("", |e| match e.0 {
-            StatusCode::PRECONDITION_FAILED => {
-                "La configuration a changé depuis l’ouverture du formulaire."
-            }
-            StatusCode::CONFLICT => "Cette clé a déjà servi pour une autre modification.",
-            StatusCode::PAYLOAD_TOO_LARGE => "La définition dépasse la taille autorisée.",
-            StatusCode::UNPROCESSABLE_ENTITY => {
-                "Vérifiez le JSON, les références de modèles et les adresses des services."
-            }
-            _ => "Impossible d’enregistrer cette modification.",
+            StatusCode::PRECONDITION_FAILED => session.navigation.locale.text(
+                "The configuration changed after you opened this form.",
+                "La configuration a changé depuis l’ouverture du formulaire.",
+            ),
+            StatusCode::CONFLICT => session.navigation.locale.text(
+                "This key has already been used for a different change.",
+                "Cette clé a déjà servi pour une autre modification.",
+            ),
+            StatusCode::PAYLOAD_TOO_LARGE => session.navigation.locale.text(
+                "The definition exceeds the size limit.",
+                "La définition dépasse la taille autorisée.",
+            ),
+            StatusCode::UNPROCESSABLE_ENTITY => session.navigation.locale.text(
+                "Check the JSON, model references and service URLs.",
+                "Vérifiez le JSON, les références de modèles et les adresses des services.",
+            ),
+            _ => session.navigation.locale.text(
+                "Unable to save this change.",
+                "Impossible d’enregistrer cette modification.",
+            ),
         }),
     })?;
     if let Some(e) = error {
