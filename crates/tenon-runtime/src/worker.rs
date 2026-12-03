@@ -258,3 +258,6 @@ pub fn spawn_worker_with_updates(
         }
     })
 }
+
+#[cfg(test)]
+mod fencing_tests;

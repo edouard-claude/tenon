@@ -225,8 +225,7 @@ impl Subscription {
                 let page = s.events(&id, cursor, 16)?;
                 let view = s.status(&id)?;
                 let preview = if page.is_empty() && view.state == RunState::Running {
-                    live.preview(&id)
-                        .filter(|p| p.generation == view.generation && !p.text.is_empty())
+                    live.visible(&view).filter(|p| !p.text.is_empty())
                 } else {
                     None
                 };
@@ -297,6 +296,25 @@ async fn events(
                     .ok()??;
             }
             if let Some(preview) = sub.preview.take() {
+                // Reauthorize buffered transient output at publication. A subscriber can
+                // stop polling between refill and delivery while the run loses its owner.
+                let id = sub.id.clone();
+                let generation = preview.generation;
+                let message = preview.message_id.clone();
+                let live = sub.api.0.live.clone();
+                let current = sub
+                    .api
+                    .run_service(sub.lease.clone(), move |s| {
+                        let view = s.status(&id)?;
+                        Ok(live
+                            .visible(&view)
+                            .is_some_and(|p| p.generation == generation && p.message_id == message))
+                    })
+                    .await
+                    .ok()?;
+                if !current {
+                    continue;
+                }
                 sub.delivered_preview =
                     Some((preview.generation, preview.text.len(), preview.truncated));
                 let frame = Frame::default()
@@ -306,6 +324,8 @@ async fn events(
                 return Some((Ok::<_, Infallible>(frame), sub));
             }
             if let Some(event) = sub.pending.pop_front() {
+                #[cfg(test)]
+                transport_tests::before_notification(&event);
                 let frame = Frame::default()
                     .event(&event.kind)
                     .id(event.seq.get().to_string())
@@ -325,3 +345,6 @@ async fn events(
         .keep_alive(KeepAlive::default())
         .into_response())
 }
+
+#[cfg(test)]
+mod transport_tests;

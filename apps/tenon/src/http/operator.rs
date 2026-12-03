@@ -209,9 +209,7 @@ async fn preview(
     api.operator(lease, move |db| {
         let auth = tenon_runtime::runs::Authority::local(db).map_err(super::runs::failure)?;
         let view = db.run_view(&auth, &id).map_err(super::runs::failure)?;
-        let current = live.preview(&id).filter(|p| {
-            p.generation == view.generation && view.state == tenon_protocol::RunState::Running
-        });
+        let current = live.visible(&view);
         Ok(Json(json!({"preview":current})))
     })
     .await

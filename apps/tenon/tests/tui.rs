@@ -271,7 +271,7 @@ async fn terminal_decisions_require_the_displayed_seal_and_input() {
         )
         .await
         .unwrap();
-    for decision in ["grant", "deny"] {
+    for decision in ["grant", "deny", "cancel"] {
         let handle = api
             .runs
             .start_workflow(
@@ -298,6 +298,25 @@ async fn terminal_decisions_require_the_displayed_seal_and_input() {
         .await
         .unwrap();
         let seal = proposal["seal"].as_str().unwrap();
+        if decision == "cancel" {
+            use tenon_store::plugin_effects::{ApprovalChoice, ApproveRequest};
+            let grant = ApproveRequest {
+                expected_seq: serde_json::from_value(proposal["expected_seq"].clone()).unwrap(),
+                approval_id: proposal["approval_id"].as_str().unwrap().to_owned(),
+                seal: seal.to_owned(),
+                decision: ApprovalChoice::Grant,
+            };
+            handle
+                .cancel(grant.expected_seq, &request_key())
+                .await
+                .unwrap();
+            assert!(matches!(
+                api.decide(&id, &grant, &request_key()).await,
+                Err(tenon_sdk::Error::Service { status: 409, .. })
+            ));
+            assert!(api.approval(&id).await.unwrap().is_none());
+            continue;
+        }
         let unseen = terminal_commands(origin, run, &format!("/{decision} {seal}\n"));
         assert_eq!(unseen.status.code(), Some(2));
         let wrong = terminal_commands(origin, run, &format!("/approval\n/{decision} wrong\n"));
