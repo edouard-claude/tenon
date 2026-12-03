@@ -21,7 +21,7 @@ impl Store {
         agents: &[&str],
         max_active: u32,
     ) -> Result<Option<PendingText>, RunError> {
-        let active:u32=self.connection.query_row("SELECT count(*) FROM (SELECT 1 FROM views WHERE collection='run' AND key=run_id AND json_extract(value,'$.state') IN ('running','awaiting_approval','verifying','cancelling') AND json_extract(value,'$.attempt_active')=1 LIMIT ?1)",[max_active],|r|r.get(0))?;
+        let active:u32=self.connection.query_row("SELECT count(*) FROM (SELECT 1 FROM views v WHERE collection='run' AND key=run_id AND NOT EXISTS (SELECT 1 FROM workflow_children c WHERE c.parent=v.run_id AND c.child=?2) AND json_extract(value,'$.state') IN ('running','awaiting_approval','verifying','cancelling') AND json_extract(value,'$.attempt_active')=1 LIMIT ?1)",params![max_active,selected.map(RunId::as_str)],|r|r.get(0))?;
         if active >= max_active {
             return Ok(None);
         }
@@ -29,6 +29,7 @@ impl Store {
             "SELECT req.run_id,s.workspace,req.workspace_revision,req.config_revision,req.agent,req.input_ref
              FROM views v JOIN run_requests req ON req.run_id=v.run_id JOIN managed_sessions s ON s.id=req.session_id
              WHERE v.collection='run' AND v.key=v.run_id AND json_extract(v.value,'$.state')='queued'
+               AND (?1 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM workflow_children c WHERE c.child=req.run_id))
                AND (?1 IS NULL OR req.run_id=?1) AND req.agent IN (SELECT value FROM json_each(?2))
                AND NOT EXISTS (SELECT 1 FROM run_requests prior JOIN views pv ON pv.run_id=prior.run_id AND pv.collection='run' AND pv.key=pv.run_id
                  WHERE prior.session_id=req.session_id AND prior.rowid<req.rowid AND json_extract(pv.value,'$.state') NOT IN ('succeeded','failed','cancelled'))
@@ -54,7 +55,8 @@ impl Store {
         request: &PendingText,
         revision: &str,
     ) -> Result<(), RunError> {
-        if request.config_revision != revision
+        if !self.child_authorized(&request.view.id)?
+            || request.config_revision != revision
             || checkpoint_workspace(self, &request.workspace)? != request.workspace_revision
         {
             return Err(RunError::Denied);

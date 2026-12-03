@@ -425,3 +425,194 @@ fn tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag() {
     );
     assert!(!raw(&home, &["plugin", "dispatch", retry]).status.success());
 }
+
+#[test]
+fn spec_review_workflow_runs_two_fenced_agent_children_on_loopback() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let wf: Value = serde_json::from_slice(include_bytes!(
+        "../../../specification/examples/workflow.json"
+    ))
+    .unwrap();
+    let (home, ws, revision) = setup(tmp.path(), &wf);
+    let config = tmp.path().join("local.toml");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        &config,
+        format!(
+            r#"version=1
+[limits]
+max_runs=1
+[models.test]
+kind="mlx"
+model="text"
+endpoint="http://{}/v1"
+[agents.reviewer]
+model="test"
+instructions="Review the text."
+[agents.reviewer.limits]
+max_turns=1
+max_tokens=512
+wall_seconds=10
+"#,
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        for (expected, answer) in [("example", "reviewed"), ("reviewed", "final summary")] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut size = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                    size = n.trim().parse().unwrap()
+                }
+            }
+            let mut bytes = vec![0; size];
+            reader.read_exact(&mut bytes).unwrap();
+            assert!(String::from_utf8(bytes).unwrap().contains(expected));
+            let body = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","content":answer},"finish_reason":"stop"}]})
+            );
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    let cfg = config.to_str().unwrap();
+    let first = run(
+        &home,
+        &[
+            "--config",
+            cfg,
+            "workflow",
+            "run",
+            "review",
+            "--revision",
+            &revision,
+            "--workspace",
+            &ws,
+            "--inputs",
+            r#"{"proposal":"example"}"#,
+        ],
+    );
+    assert_eq!(first["state"], "awaiting_approval");
+    let id = first["run_id"].as_str().unwrap();
+    let done = run(
+        &home,
+        &[
+            "--config",
+            cfg,
+            "workflow",
+            "gate",
+            id,
+            "approval",
+            "grant",
+            "--ordinal",
+            "1",
+            "--generation",
+            "1",
+        ],
+    );
+    assert_eq!(done["state"], "succeeded");
+    assert_eq!(
+        run(&home, &["workflow", "inspect", id, "summary"])["output"],
+        "final summary"
+    );
+    server.join().unwrap();
+    let db = rusqlite::Connection::open(home.join("tenon.sqlite")).unwrap();
+    let (count, tokens): (u32, u32) = db
+        .query_row(
+            "SELECT count(*),sum(tokens) FROM workflow_children WHERE parent=?1 AND generation='1'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((count, tokens), (2, 1024));
+}
+
+#[tokio::test]
+async fn cancelling_a_workflow_interrupts_its_inflight_child_and_quarantines_both() {
+    use std::sync::{Arc, Mutex};
+    use tenon_runtime::{
+        config::ConfigRevision,
+        runs::{Authority, RunService, request_key},
+        worker::run_one,
+        workflow,
+    };
+    use tokio::io::AsyncReadExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let def = json!({"version":1,"id":"single","max_parallel":1,"nodes":[{"id":"chat","kind":"agent","target":"reader","inputs":{"text":{"literal":"hello"}}}],"edges":[]});
+    let (home, ws, rev) = setup(tmp.path(), &def);
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let path = tmp.path().join("local.toml");
+    fs::write(
+        &path,
+        format!(
+            r#"version=1
+[limits]
+max_runs=1
+[models.local]
+kind="mlx"
+model="test"
+endpoint="http://{}/v1"
+[agents.reader]
+model="local"
+instructions="read"
+[agents.reader.limits]
+max_tokens=512
+max_turns=1
+wall_seconds=20
+"#,
+            socket.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let cfg = ConfigRevision::load(&path).unwrap();
+    let mut db = tenon_store::Store::open(&home).unwrap();
+    let parent = workflow::admit_with_config(
+        &mut db,
+        "single",
+        &rev,
+        &ws.parse().unwrap(),
+        json!({}),
+        Some(&cfg),
+    )
+    .unwrap();
+    let work = workflow::advance_with_config(&mut db, &parent, None, Some(&cfg)).unwrap();
+    let child = work["pending_child"].as_str().unwrap().parse().unwrap();
+    let db = Arc::new(Mutex::new(db));
+    let task = tokio::spawn(run_one(db.clone(), path, Some(child)));
+    let (mut response, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), socket.accept())
+            .await
+            .unwrap()
+            .unwrap();
+    let mut b = [0; 1];
+    response.read_exact(&mut b).await.unwrap();
+    {
+        let mut db = db.lock().unwrap();
+        let auth = Authority::local(&db).unwrap();
+        let mut svc = RunService::new(&mut db, &auth, None);
+        let p = svc.status(&parent).unwrap();
+        svc.cancel(&parent, p.last_seq, &request_key()).unwrap();
+    }
+    let child = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.state, tenon_protocol::RunState::BlockedUnknown);
+    let view =
+        workflow::advance_with_config(&mut db.lock().unwrap(), &parent, None, Some(&cfg)).unwrap();
+    assert_eq!(view["state"], "blocked_unknown");
+}

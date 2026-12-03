@@ -65,7 +65,7 @@ pub enum Error {
 }
 
 pub mod runs;
-pub const STORE_VERSION: i64 = 7;
+pub const STORE_VERSION: i64 = 8;
 pub mod workspaces;
 
 pub struct Store {
@@ -196,7 +196,14 @@ fn write_event(
                 [event.run_id.as_str()],
                 |row| row.get(0),
             )?;
-            if unresolved {
+            let children: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_children c JOIN views v ON
+                v.run_id=c.child AND v.collection='run' AND v.key=c.child WHERE c.parent=?1 AND
+                json_extract(v.value,'$.state') NOT IN ('succeeded','failed','cancelled'))",
+                [event.run_id.as_str()],
+                |r| r.get(0),
+            )?;
+            if unresolved || children {
                 return Err(Error::Invalid);
             }
             tx.execute(

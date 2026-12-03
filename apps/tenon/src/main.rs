@@ -513,7 +513,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             tenon_kernel::contract::validate(&definition).map_err(|e| (2, e.to_string()))?;
             println!("{}", serde_json::json!({"valid":true}));
         }
-        Command::Workflow { command } => workflows::execute(command, &home)?,
+        Command::Workflow { command } => workflows::execute(command, &home, revision.as_ref())?,
         Command::Replay { run, after } => {
             let cursor = after
                 .try_into()

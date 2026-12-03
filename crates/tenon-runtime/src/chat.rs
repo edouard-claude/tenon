@@ -436,9 +436,10 @@ pub(crate) fn prepare(
     let current = ConfigRevision::load(config_path).ok();
     if current.as_ref().map(ConfigRevision::revision) != Some(revision.revision())
         || pending.is_some_and(|p| {
-            store
-                .open_workspace_root(&p.workspace)
-                .map_or(true, |(ws, _)| ws.revision != p.workspace_revision)
+            !store.child_authorized(&p.view.id).unwrap_or(false)
+                || store
+                    .open_workspace_root(&p.workspace)
+                    .map_or(true, |(ws, _)| ws.revision != p.workspace_revision)
         })
         || Instant::now() >= deadline
         || SystemTime::now() >= expires

@@ -356,6 +356,16 @@ impl Store {
         key: &str,
         profile: Admission<'_>,
     ) -> Result<RunView, RunError> {
+        self.admit_bound_run(auth, body, key, profile, None)
+    }
+    pub fn admit_bound_run(
+        &mut self,
+        auth: &Authority,
+        body: StartRun,
+        key: &str,
+        profile: Admission<'_>,
+        parent: Option<&ParentNode<'_>>,
+    ) -> Result<RunView, RunError> {
         auth.check(self, true)?;
         if body.input.is_empty() || body.agent.is_empty() {
             return Err(RunError::Invalid("agent and input are required"));
@@ -380,7 +390,11 @@ impl Store {
             .ok_or(RunError::NotFound)?;
         auth.in_scope(Some(&workspace))?;
         let workspace_revision = checkpoint_workspace(self, &parse_id(workspace)?)?;
-        let op = "/v1/runs";
+        let op = if parent.is_some() {
+            "/internal/workflow/children"
+        } else {
+            "/v1/runs"
+        };
         let hash = fingerprint(&body)?;
         let tx = self
             .connection
@@ -418,6 +432,15 @@ impl Store {
                 json!({"config":profile.config_revision,"agent":agent.digest,"adapter":model.digest,"workspace":workspace_revision,"input":input.digest}),
             ),
         )?;
+        if let Some(parent) = parent {
+            children::attach(
+                &tx,
+                parent,
+                &run,
+                profile.config_revision,
+                &workspace_revision,
+            )?;
+        }
         let reply = view(&tx, &run, auth)?;
         remember(&tx, auth, op, key, &hash, &reply)?;
         tx.commit()?;
@@ -513,6 +536,10 @@ fn settled(db: &Connection, id: &RunId) -> Result<bool, RunError> {
     Ok(!db.query_row("SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='effect' AND json_extract(value,'$.to') NOT IN ('succeeded','failed','unsent','denied'))",[id.as_str()],|r|r.get::<_,bool>(0))?)
 }
 fn cancel(db: &Connection, id: &RunId, p: Projection) -> Result<(), RunError> {
+    for child in children::unsettled(db, id)? {
+        let child_projection = journal::projection(db, child.as_str())?;
+        cancel(db, &child, child_projection)?;
+    }
     use RunState::{BlockedUnknown, Cancelled, Cancelling, Failed, Interrupted, Queued, Succeeded};
     match p.state.ok_or(RunError::NotFound)? {
         BlockedUnknown if !p.cancel_requested => {
@@ -545,5 +572,8 @@ fn resume(db: &Connection, id: &RunId, p: Projection, max: u32) -> Result<(), Ru
     }
 }
 
+mod children;
 mod worker;
+pub(crate) use children::close_restored_children;
+pub use children::{ChildView, ParentNode};
 pub use worker::PendingText;
