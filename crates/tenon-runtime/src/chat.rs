@@ -252,10 +252,9 @@ pub(crate) fn prepare(
         .as_deref()
         .ok_or(ChatError::Input("missing inference endpoint"))?;
     let secret = match (&model.secret_ref, kind) {
-        (Some(key), Endpoint::OpenRouter) => Some(
-            std::env::var(format!("TENON_SECRET_{}", key.to_ascii_uppercase()))
-                .ok()
-                .filter(|value| !value.is_empty())
+        (Some(_), Endpoint::OpenRouter) => Some(
+            model
+                .inference_credential()
                 .ok_or(ChatError::Denied("missing provider credential"))?,
         ),
         (None, Endpoint::Mlx) => None,

@@ -73,3 +73,47 @@ fn doctor_is_offline_and_model_probe_uses_only_the_configured_catalog() {
     worker.join().unwrap();
     assert_eq!(call(&["models", "probe", "remote"]).status.code(), Some(3));
 }
+
+#[test]
+fn ambient_openrouter_key_is_only_used_for_the_explicit_official_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("models.toml");
+    let template = include_str!("../../../specification/examples/tenon.toml")
+        .replace("openrouter_key", "openrouter_api_key");
+    for (base, expected) in [
+        ("https://openrouter.ai/api/v1", "configured"),
+        ("https://other.invalid/v1", "unavailable"),
+    ] {
+        fs::write(
+            &config,
+            template.replace("https://openrouter.ai/api/v1", base),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(dir.path())
+            .arg("--config")
+            .arg(&config)
+            .arg("doctor")
+            .env("OPENROUTER_API_KEY", "synthetic-unit-key")
+            .env_remove("TENON_SECRET_OPENROUTER_API_KEY")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            report["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == "remote")
+                .unwrap()["status"],
+            expected
+        );
+        assert!(
+            !String::from_utf8(result.stdout)
+                .unwrap()
+                .contains("synthetic-unit-key")
+        );
+    }
+}

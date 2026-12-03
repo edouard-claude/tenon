@@ -101,3 +101,9 @@ Fixture and CI sessions can pipe newline-separated commands into
 `tenon tui --batch --origin URL --session ID --agent NAME`. Batch waits for
 the submitted turn, or returns after admission with `--detach`. A pending
 approval reports exit code 3. An ambiguous provider outcome reports 5.
+
+For the official OpenRouter `https://openrouter.ai/api/v1` endpoint, set
+`secret_ref = "openrouter_api_key"` to use an existing `OPENROUTER_API_KEY`
+from the invoking shell. A profile-specific `TENON_SECRET_OPENROUTER_API_KEY`
+takes precedence. Other endpoint origins require their own explicit Tenon
+secret reference.

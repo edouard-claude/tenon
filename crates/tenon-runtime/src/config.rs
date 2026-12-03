@@ -69,6 +69,32 @@ pub struct Model {
     pub sandbox_profile: Option<String>,
 }
 
+impl Model {
+    /// Resolve only the operator-selected process secret. The conventional OpenRouter
+    /// variable is available exclusively to its official HTTPS origin and API prefix.
+    pub fn inference_credential(&self) -> Option<String> {
+        if !matches!(self.kind, Provider::Openrouter) {
+            return None;
+        }
+        let key = self.secret_ref.as_deref()?;
+        std::env::var(format!("TENON_SECRET_{}", key.to_ascii_uppercase()))
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                if key == "openrouter_api_key"
+                    && self.endpoint.as_deref().map(|v| v.trim_end_matches('/'))
+                        == Some("https://openrouter.ai/api/v1")
+                {
+                    std::env::var("OPENROUTER_API_KEY")
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                } else {
+                    None
+                }
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {

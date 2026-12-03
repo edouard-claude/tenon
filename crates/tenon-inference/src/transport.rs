@@ -270,13 +270,28 @@ impl InferenceClient {
 pub(crate) fn status_failure(code: u16) -> Failure {
     let class = match code {
         400 | 404 | 413 | 422 => FailureClass::InvalidRequest,
-        401 | 403 => FailureClass::Denied,
+        401..=403 => FailureClass::Denied,
         408 | 504 => FailureClass::Timeout,
         429 => FailureClass::Throttled,
         500..=599 => FailureClass::Unavailable,
         _ => FailureClass::ProtocolError,
     };
-    let failure = Failure::new(class, "inference service rejected the request");
+    let reason = match code {
+        400 => "provider rejected the request (HTTP 400)",
+        401 => "provider authentication failed (HTTP 401)",
+        402 => "provider credits or spending limit rejected the request (HTTP 402)",
+        403 => "provider policy denied the request (HTTP 403)",
+        404 => "model or provider endpoint unavailable (HTTP 404)",
+        408 => "provider request timed out (HTTP 408)",
+        413 => "provider request too large (HTTP 413)",
+        422 => "provider rejected the request fields (HTTP 422)",
+        429 => "provider rate limit reached (HTTP 429)",
+        502 => "provider gateway failed (HTTP 502)",
+        503 => "provider unavailable (HTTP 503)",
+        504 => "provider gateway timed out (HTTP 504)",
+        _ => "inference service rejected the request",
+    };
+    let failure = Failure::new(class, reason);
     if code == 408 || code >= 500 {
         failure.submitted()
     } else {

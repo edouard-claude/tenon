@@ -3,13 +3,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tenon_inference::{Endpoint, FailureClass, InferenceClient, Limits};
 
-fn credential(model: &Model) -> Option<String> {
-    model
-        .secret_ref
-        .as_ref()
-        .and_then(|name| std::env::var(format!("TENON_SECRET_{}", name.to_ascii_uppercase())).ok())
-        .filter(|s| !s.is_empty())
-}
 fn client(model: &Model) -> Result<InferenceClient, &'static str> {
     let kind = match model.kind {
         Provider::Mlx => Endpoint::Mlx,
@@ -35,7 +28,7 @@ pub fn report(revision: Option<&ConfigRevision>) -> Value {
     let models=revision.map(|r|r.config().models.iter().map(|(id,m)|{
         let (status,action)=match client(m) {
             Err(reason)=>("unavailable",Some(reason)),
-            Ok(_) if matches!(m.kind,Provider::Openrouter) && credential(m).is_none()=>("unavailable",Some("set the configured process secret")),
+            Ok(_) if matches!(m.kind,Provider::Openrouter) && m.inference_credential().is_none()=>("unavailable",Some("set the configured process secret")),
             Ok(_) if matches!(m.kind,Provider::Mlx) && m.secret_ref.is_some()=>("unavailable",Some("use a credential-free loopback MLX profile")),
             Ok(_)=>("configured",Some("run models probe for catalog availability")),
         };
@@ -47,7 +40,7 @@ pub fn report(revision: Option<&ConfigRevision>) -> Value {
 }
 pub async fn probe(model: &Model) -> Result<Value, (u8, String)> {
     let client = client(model).map_err(|why| (2, why.to_owned()))?;
-    let token = credential(model);
+    let token = model.inference_credential();
     let result = tokio::time::timeout(Duration::from_secs(5), client.probe_model(token.as_deref()))
         .await
         .map_err(|_| (4, "model catalog deadline exceeded".to_owned()))?;
