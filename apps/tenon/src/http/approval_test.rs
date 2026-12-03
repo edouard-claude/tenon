@@ -102,7 +102,7 @@ async fn pending_plugin_decisions_bind_the_visible_seal_and_sequence() {
     let cookie = headers
         .get_all(header::SET_COOKIE)
         .iter()
-        .last()
+        .next_back()
         .unwrap()
         .to_str()
         .unwrap()
