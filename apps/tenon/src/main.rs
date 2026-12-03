@@ -25,6 +25,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Issue or revoke scoped credentials for the run API.
+    Token {
+        #[command(subcommand)]
+        command: auth::tokens::Command,
+    },
     /// Issue a single-use five-minute browser credential for this loopback origin.
     LoginCode {
         #[arg(long, default_value = "http://127.0.0.1:7337")]
@@ -393,6 +398,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
         Command::Serve { bind } => http::serve(&home, bind, revision)?,
+        Command::Token { command } => auth::tokens::execute(&home, command)?,
         Command::LoginCode { origin } => {
             println!("{}", auth::issue(&home, &origin)?);
         }

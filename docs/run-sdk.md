@@ -59,3 +59,17 @@ configuration and verifies the workspace revision before sending a request.
 Work already sent to an opaque provider can require reconciliation after an
 interruption. The run snapshot and journal distinguish that state from a
 confirmed cancellation.
+
+The local owner can issue a bearer credential for one registered workspace:
+
+```sh
+tenon --home HOME token issue --workspace WORKSPACE_ID --role viewer --origin http://127.0.0.1:7337
+tenon --home HOME token revoke TOKEN_ID
+```
+
+Issuance prints the token once. Its default lifetime is 900 seconds. Viewers
+can read status and events for runs in the selected workspace. Operators can
+also create sessions and runs there and explicitly cancel or resume those runs.
+Scope is checked again on retries and while streaming. The private credential
+database stores token hashes and revocation times independently of journal
+backups.

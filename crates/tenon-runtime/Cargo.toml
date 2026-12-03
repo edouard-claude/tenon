@@ -16,6 +16,7 @@ toml = "0.9"
 tenon-inference = { path = "../tenon-inference" }
 tenon-effects = { path = "../tenon-effects" }
 tenon-core.workspace = true
+tenon-kernel.workspace = true
 tenon-protocol.workspace = true
 tenon-store.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
