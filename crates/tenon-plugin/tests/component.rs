@@ -79,3 +79,15 @@ fn bounds_and_corrupt_component_are_rejected() {
         Err(Error::Payload)
     ));
 }
+
+#[test]
+fn manifest_cannot_replace_host_quotas() {
+    let limits = Limits {
+        fuel: 1,
+        ..ceiling()
+    };
+    assert!(matches!(
+        Plugin::stage(MANIFEST, COMPONENT, limits),
+        Err(Error::Limit)
+    ));
+}

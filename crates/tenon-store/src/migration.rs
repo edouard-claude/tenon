@@ -60,9 +60,13 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
             [format!("actor_{}", ulid::Ulid::new())],
         )?;
     }
-    tx.execute_batch(include_str!("schedules.sql"))?;
-    tx.execute_batch(include_str!("lineage.sql"))?;
-    tx.execute_batch(include_str!("idempotency.sql"))?;
+    if version < 6 {
+        tx.execute_batch(include_str!("schedules.sql"))?;
+        tx.execute_batch(include_str!("lineage.sql"))?;
+        tx.execute_batch(include_str!("idempotency.sql"))?;
+    }
+    tx.execute_batch(include_str!("runs.sql"))?;
+    tx.execute_batch(include_str!("plugins.sql"))?;
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())

@@ -5,6 +5,7 @@ use std::{path::PathBuf, process::ExitCode};
 use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
 mod http;
+mod plugins;
 mod schedules;
 mod workflows;
 use workflows::WorkflowCommand;
@@ -50,6 +51,11 @@ enum Command {
     Sessions {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Stage, inspect and activate local WASM components.
+    Plugin {
+        #[command(subcommand)]
+        command: plugins::Command,
     },
     /// Inspect configured model profiles.
     Models {
@@ -283,6 +289,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 )?,
             }
         }
+        Command::Plugin { command } => plugins::execute(&mut open()?, command)?,
         Command::Models { command } => {
             let models = &selected()?.models;
             match command {
