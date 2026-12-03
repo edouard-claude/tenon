@@ -1,5 +1,4 @@
 use std::time::Duration;
-use tenon_core::RunId;
 use tenon_store::{
     Store,
     schedules::{DateTime, ScheduleStoreError, Utc},
@@ -11,14 +10,13 @@ use tokio::{sync::watch, task::JoinHandle};
 #[derive(Default)]
 struct Cursor {
     schedule: Option<String>,
-    run: Option<RunId>,
 }
 
 impl Cursor {
     fn poll(
         &mut self,
         store: &mut Store,
-        max_active: u32,
+        config_revision: Option<&str>,
         max_queued: u32,
         now: DateTime<Utc>,
     ) -> Result<Duration, ScheduleStoreError> {
@@ -28,7 +26,8 @@ impl Cursor {
             for entry in page.items {
                 if entry.definition.enabled
                     && store.scheduled_queue_available(max_queued)?
-                    && let Err(error) = store.tick_local_schedule(&entry.id, now)
+                    && let Err(error) =
+                        store.tick_local_schedule_pinned(&entry.id, now, config_revision)
                     && !matches!(error, ScheduleStoreError::Unavailable)
                 {
                     eprintln!("schedule {} tick failed: {error}", entry.id.as_str());
@@ -36,13 +35,6 @@ impl Cursor {
             }
             self.schedule = page.next_cursor;
             more = self.schedule.is_some();
-        }
-        self.run = store.next_scheduled_run(self.run.as_ref(), max_active)?;
-        if let Some(id) = &self.run {
-            if let Err(error) = tenon_runtime::workflow::advance(store, id, None) {
-                eprintln!("scheduled run {} advance failed: {error}", id.as_str());
-            }
-            more = true;
         }
         Ok(if more {
             Duration::from_millis(50)
@@ -57,10 +49,6 @@ pub(super) fn spawn(api: super::Api, mut stop: watch::Receiver<bool>) -> JoinHan
         let mut cursor = Cursor::default();
         while !*stop.borrow() {
             let cfg = api.config();
-            let max_active = cfg
-                .as_ref()
-                .and_then(|c| c.config().limits.max_runs)
-                .unwrap_or(1);
             let max_queued = cfg
                 .as_ref()
                 .and_then(|c| c.config().limits.max_queued)
@@ -70,7 +58,7 @@ pub(super) fn spawn(api: super::Api, mut stop: watch::Receiver<bool>) -> JoinHan
                 let delay = match store.lock() {
                     Ok(mut db) => cursor.poll(
                         &mut db,
-                        max_active,
+                        cfg.as_ref().map(|c| c.revision()),
                         max_queued,
                         std::time::SystemTime::now().into(),
                     ),
@@ -121,7 +109,7 @@ mod tests {
         let def = ScheduleDefinition::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
         let first = db.create_schedule(&def, &owner, before).unwrap().id;
         let second = db.create_schedule(&def, &owner, before).unwrap().id;
-        Cursor::default().poll(&mut db, 0, 1, due).unwrap();
+        Cursor::default().poll(&mut db, None, 1, due).unwrap();
         let queued = db.next_scheduled_run(None, 1).unwrap().unwrap();
         assert!(!db.scheduled_queue_available(1).unwrap());
         drop(db);
@@ -129,7 +117,10 @@ mod tests {
         db.recover_now().unwrap();
         let mut cursor = Cursor::default();
         for _ in 0..3 {
-            cursor.poll(&mut db, 1, 1, due).unwrap();
+            cursor.poll(&mut db, None, 1, due).unwrap();
+            if let Some(id) = db.next_managed_workflow(None, 1).unwrap() {
+                tenon_runtime::workflow::advance(&mut db, &id, None).unwrap();
+            }
         }
         assert_eq!(
             db.run_projection(&queued).unwrap().state,

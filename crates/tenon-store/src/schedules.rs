@@ -498,9 +498,18 @@ impl Store {
         id: &ScheduleId,
         now: DateTime<Utc>,
     ) -> Result<Tick, ScheduleStoreError> {
+        self.tick_local_schedule_pinned(id, now, None)
+    }
+
+    pub fn tick_local_schedule_pinned(
+        &mut self,
+        id: &ScheduleId,
+        now: DateTime<Utc>,
+        config_revision: Option<&str>,
+    ) -> Result<Tick, ScheduleStoreError> {
         let owner = self.owner_id()?;
         let workspace = self.open_workspace_root(&self.schedule(id)?.definition.workspace_id);
-        self.tick_schedule(id, now, |scope| {
+        self.tick_pinned(id, now, config_revision, |scope| {
             if *scope.principal != owner {
                 return Authorization::Denied;
             }
@@ -566,6 +575,16 @@ impl Store {
         &mut self,
         id: &ScheduleId,
         now: DateTime<Utc>,
+        authorize: impl FnMut(&LaunchScope<'_>) -> Authorization,
+    ) -> Result<Tick, ScheduleStoreError> {
+        self.tick_pinned(id, now, None, authorize)
+    }
+
+    fn tick_pinned(
+        &mut self,
+        id: &ScheduleId,
+        now: DateTime<Utc>,
+        config_revision: Option<&str>,
         mut authorize: impl FnMut(&LaunchScope<'_>) -> Authorization,
     ) -> Result<Tick, ScheduleStoreError> {
         let tx = self
@@ -604,13 +623,16 @@ impl Store {
                             let run: RunId = format!("run_{}", ulid::Ulid::new())
                                 .parse()
                                 .map_err(|_| ScheduleStoreError::Inconsistent)?;
-                            let data = json!({
+                            let mut data = json!({
                                 "from": null, "to": "queued", "reason": "schedule_fired",
                                 "pinned_revisions": {
                                     "workflow": scope.workflow_revision, "schedule": current.view.revision,
                                     "workspace": workspace_revision, "policy": policy_revision
                                 }
                             });
+                            if let Some(rev) = config_revision {
+                                data["pinned_revisions"]["config"] = json!(rev);
+                            }
                             let event = Event {
                                 version: 1,
                                 run_id: run.clone(),

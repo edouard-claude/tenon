@@ -307,7 +307,9 @@ fn scope(store: &Store, run: &RunId, admission: &Event) -> Result<Scope, Error> 
         return Err(Error::Denied);
     }
     Ok(Scope {
-        config: None,
+        config: admission.data["pinned_revisions"]["config"]
+            .as_str()
+            .map(str::to_owned),
         principal: s.principal,
         workspace: s.definition.workspace_id,
         workspace_revision: s.workspace_revision,
