@@ -28,7 +28,7 @@ pub(super) fn router() -> Router<Api> {
         .route("/v1/runs/{id}/preview", get(preview))
 }
 impl Api {
-    async fn operator<T: Send + 'static>(
+    pub(super) async fn operator<T: Send + 'static>(
         &self,
         lease: Option<Extension<Session>>,
         action: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,

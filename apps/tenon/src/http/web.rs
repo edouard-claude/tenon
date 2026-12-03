@@ -54,6 +54,7 @@ pub(super) fn routes() -> Router<Api> {
         .route("/sessions/-/new", get(live::new_session).post(live::create))
         .route("/sessions/{id}/messages", post(live::send))
         .route("/runs/{id}/cancel", post(live::cancel))
+        .route("/runs/{id}/approve", post(live::decide))
         .route("/sessions/{id}", get(history))
         .route("/runs", get(lookup))
         .route("/runs/{id}", get(inspect))
@@ -410,9 +411,12 @@ async fn inspect(
             let stream = if next.is_empty() {
                 let auth =
                     tenon_runtime::runs::Authority::local(store).map_err(super::runs::failure)?;
-                Some(LiveRun::new(
-                    store.run_view(&auth, &run).map_err(super::runs::failure)?,
-                )?)
+                let mut stream =
+                    LiveRun::new(store.run_view(&auth, &run).map_err(super::runs::failure)?)?;
+                if stream.state == "awaiting_approval" {
+                    stream.approval = live::approval(store, &run)?;
+                }
+                Some(stream)
             } else {
                 None
             };

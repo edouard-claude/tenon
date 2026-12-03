@@ -284,15 +284,15 @@ async fn events(
             if let Some(lease) = &sub.lease.session {
                 sub.api.require_current(lease, &lease.csrf).ok()?;
             }
-            if !sub.pending.is_empty() || sub.preview.is_some() {
-                if let Some(credential) = sub.lease.credential.clone() {
-                    let home = sub.api.0.home.clone();
-                    let owner = sub.api.0.principal.clone();
-                    tokio::task::spawn_blocking(move || credential.authority(&home, &owner))
-                        .await
-                        .ok()?
-                        .ok()??;
-                }
+            if (!sub.pending.is_empty() || sub.preview.is_some())
+                && let Some(credential) = sub.lease.credential.clone()
+            {
+                let home = sub.api.0.home.clone();
+                let owner = sub.api.0.principal.clone();
+                tokio::task::spawn_blocking(move || credential.authority(&home, &owner))
+                    .await
+                    .ok()?
+                    .ok()??;
             }
             if let Some(preview) = sub.preview.take() {
                 sub.delivered_preview =

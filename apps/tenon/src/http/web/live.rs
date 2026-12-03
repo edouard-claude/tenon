@@ -1,5 +1,5 @@
 use super::super::runs::Caller;
-use super::{Api, ApiError, Page, Result, Session, form, html, invalid, page, random, unavailable};
+use super::{Api, ApiError, Page, Result, Session, form, html, page, random, unavailable};
 use askama::Template;
 use axum::{
     Extension,
@@ -22,6 +22,8 @@ pub(super) struct LiveRun {
     pub seq: u64,
     pub generation: u64,
     pub key: String,
+    pub approval_key: String,
+    pub approval: Option<Approval>,
     pub can_cancel: bool,
     pub observe: bool,
     pub user: String,
@@ -41,6 +43,8 @@ impl LiveRun {
             seq: view.last_seq.get(),
             generation: view.generation.get(),
             key: random()?,
+            approval_key: random()?,
+            approval: None,
             can_cancel,
             observe: !matches!(
                 view.state,
@@ -204,5 +208,55 @@ pub(super) async fn cancel(
     {
         Ok(_) => Ok(Redirect::to(&url).into_response()),
         Err(e) => present(e, &session, &url),
+    }
+}
+
+pub(super) struct Approval {
+    pub id: String,
+    pub seal: String,
+    pub seq: String,
+    pub description: String,
+}
+pub(super) fn approval(store: &mut tenon_store::Store, id: &RunId) -> Result<Option<Approval>> {
+    tenon_runtime::plugin_tools::pending_approval(store,id).map_err(super::super::runs::failure)?.map(|p|{
+    let get=|k:&str|p[k].as_str().map(str::to_owned).ok_or_else(unavailable);
+    Ok(Approval{id:get("approval_id")?,seal:get("seal")?,seq:get("expected_seq")?,description:serde_json::to_string_pretty(&serde_json::json!({"effect":p["effect"],"input":p["input"],"limits":p["limits"]})).map_err(|_|unavailable())?})
+ }).transpose()
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    #[serde(default)]
+    csrf: String,
+    key: String,
+    expected_seq: Counter,
+    approval_id: String,
+    seal: String,
+    decision: tenon_runtime::plugin_tools::ApprovalChoice,
+}
+pub(super) async fn decide(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<RunId>,
+    req: Request,
+) -> Result<Response> {
+    let form: Decision = form(req, 4096).await?;
+    api.require_current(&session, &form.csrf)?;
+    let back = format!("/runs/{}", id.as_str());
+    let req = tenon_runtime::plugin_tools::ApproveRequest {
+        expected_seq: form.expected_seq,
+        approval_id: form.approval_id,
+        seal: form.seal,
+        decision: form.decision,
+    };
+    match api
+        .operator(Some(Extension(session.clone())), move |db| {
+            tenon_runtime::plugin_tools::decide_run(db, &id, &req, &form.key)
+                .map_err(super::super::runs::failure)
+        })
+        .await
+    {
+        Ok(_) => Ok(Redirect::to(&back).into_response()),
+        Err(e) => present(e, &session, &back),
     }
 }

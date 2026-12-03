@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.server
 import json
 import os
 import pathlib
@@ -13,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -96,12 +98,118 @@ class Browser:
         self.evaluate(f"document.querySelector({json.dumps(selector)}).value={json.dumps(value)}")
 
 
+class InferenceFixture(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def chunk(text, reason=None):
+            part = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": reason}]}
+            self.wfile.write(f"data: {json.dumps(part)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            chunk("<partial>")
+            self.server.finalize.wait(30)
+            chunk(" saved <output>", "stop")
+            self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}\n\ndata: [DONE]\n\n')
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def setup_chat(binary, home, directory, cleanup):
+    provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), InferenceFixture)
+    provider.finalize = threading.Event()
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+    cleanup.callback(provider.server_close)
+    cleanup.callback(provider.shutdown)
+    cleanup.callback(provider.finalize.set)
+    config = directory / "tenon.toml"
+    config.write_text(f"""version=1
+[models.fixture]
+kind="mlx"
+model="fixture"
+endpoint="http://127.0.0.1:{provider.server_port}/v1"
+[agents.writer]
+model="fixture"
+instructions="Respond."
+[agents.writer.limits]
+max_turns=1
+max_tokens=4096
+wall_seconds=45
+""")
+    project = directory / "workspace"
+    project.mkdir()
+    def cli(*args):
+        return json.loads(subprocess.check_output([binary, "--home", home, *args]))
+    workspace = cli("workspace", "register", project, "--label", "Browser test")["id"]
+    plugin = cli("plugin", "install", ROOT / "examples/plugins/echo")
+    cli("plugin", "enable", "echo", "--revision", plugin["revision"])
+    proposal = cli("plugin", "prepare", "echo", "--workspace", workspace, "--revision", plugin["revision"],
+                   "--operation", "echo", "--input-json", '{"message":"inspect <input>"}')
+    return config, provider, workspace, proposal
+
+
+def chat_browser(browser, origin, provider, workspace, proposal, request):
+    browser.call("Page.navigate", url=origin + "/sessions/-/new")
+    browser.wait_for("!!document.querySelector('#workspace')")
+    browser.value("#workspace", workspace)
+    browser.activate("main button")
+    browser.wait_for("!!document.querySelector('#composer')")
+    session = browser.evaluate("location.pathname")
+    browser.value("#input", "Read <user> input")
+    browser.activate("#composer button")
+    browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
+    run = browser.evaluate("document.querySelector('#live-run').dataset.run")
+    assert not browser.evaluate("!!document.querySelector('#live-answer partial')")
+    # Switching views detaches the subscriber; the worker keeps its fenced run.
+    browser.call("Page.navigate", url=origin + "/runs/" + run)
+    browser.wait_for("document.querySelector('#live-status')?.textContent.includes('Streaming')")
+    assert request("/v1/runs/" + run)[0]["state"] == "running"
+    browser.call("Page.navigate", url=origin + session + "?run=" + run)
+    browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
+    provider.finalize.set()
+    browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial> saved <output>' && document.querySelector('#live-state').textContent === 'succeeded'")
+    assert browser.evaluate("document.querySelector('#live-user').textContent") == "Read <user> input"
+    assert not browser.evaluate("!!document.querySelector('#live-answer output')")
+    # Reopen the finalized inspector, then exercise an explicit cancellation on a fresh run.
+    browser.call("Page.navigate", url=origin + "/runs/" + run)
+    browser.wait_for("document.querySelector('#summary-state')?.textContent==='succeeded'")
+    assert not browser.evaluate("!!document.querySelector('#cancel-form')")
+    provider.finalize.clear()
+    browser.call("Page.navigate", url=origin + session)
+    browser.wait_for("!!document.querySelector('#input')")
+    browser.value("#input", "Cancel this turn")
+    browser.activate("#composer button")
+    browser.wait_for("document.querySelector('#live-answer')?.textContent === '<partial>'")
+    cancelled = browser.evaluate("document.querySelector('#live-run').dataset.run")
+    browser.activate("#cancel-form button")
+    browser.wait_for("location.pathname.startsWith('/runs/') && ['cancelling','blocked_unknown','cancelled'].includes(document.querySelector('#summary-state')?.textContent)")
+    assert request("/v1/runs/" + cancelled)[0]["state"] in ("cancelling", "blocked_unknown", "cancelled")
+    provider.finalize.set()
+    approval_run = proposal["effect"]["run_id"]
+    browser.call("Page.navigate", url=origin + "/runs/" + approval_run)
+    browser.wait_for("document.querySelector('#approval')?.hidden===false")
+    assert "inspect <input>" in browser.evaluate("document.querySelector('#approval-description').textContent")
+    assert browser.evaluate("document.querySelector('#approval-digest').textContent") == proposal["seal"]
+    browser.activate("#approval-form button[value=deny]")
+    browser.wait_for("document.querySelector('#approval')?.hidden===true")
+    assert request("/v1/runs/" + approval_run + "/approval")[0]["pending"] is None
+
+
 def exercise(binary, chrome, directory):
     token = secrets.token_urlsafe(32)
     home = directory / "home"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with contextlib.ExitStack() as cleanup:
-        server = subprocess.Popen([binary, "--home", home, "serve", "--bind", "127.0.0.1:0"],
+        config, provider, workspace, proposal = setup_chat(binary, home, directory, cleanup)
+        server = subprocess.Popen([binary, "--home", home, "--config", config, "serve", "--bind", "127.0.0.1:0"],
                                   stderr=subprocess.PIPE, text=True,
                                   env={**os.environ, "TENON_API_TOKEN": token})
         cleanup.callback(server.wait, 5)
@@ -119,7 +227,7 @@ def exercise(binary, chrome, directory):
                                                   "Idempotency-Key": secrets.token_urlsafe(24),
                                                   **(headers or {})})
             with opener.open(req, timeout=5) as response:
-                return json.load(response), response.headers["etag"]
+                return json.load(response), response.headers.get("etag")
 
         route = "/v1/workflows/review"
         example = json.loads((ROOT / "specification/examples/workflow.json").read_text())
@@ -183,6 +291,8 @@ def exercise(binary, chrome, directory):
         browser.activate("#graph-move")
         browser.wait_for("document.querySelector('#graph-status').textContent.includes('changed')")
         assert request(route + "/layout")[0]["positions"]["review"] == {"x": 180, "y": 120}
+
+        chat_browser(browser, origin, provider, workspace, proposal, request)
 
         # Block the actual WASM request and check the progressively rendered form.
         browser.call("Network.enable")

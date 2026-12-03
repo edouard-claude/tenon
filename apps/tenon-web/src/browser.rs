@@ -473,6 +473,9 @@ pub fn start() {
     let Some(document) = window.document() else {
         return;
     };
+    if let Some(root) = document.get_element_by_id("live-run") {
+        crate::live::start(window.clone(), document.clone(), root);
+    }
     let Some(root) = document.get_element_by_id("graph") else {
         return;
     };
