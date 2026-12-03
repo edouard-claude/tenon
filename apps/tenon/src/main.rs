@@ -26,6 +26,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Adjudicate one unknown effect from independent evidence of external outcome and quiescence.
+    Reconcile {
+        run: RunId,
+        #[arg(long)]
+        expected_seq: String,
+        #[arg(long)]
+        effect: tenon_core::EffectId,
+        #[arg(long)]
+        seal: String,
+        #[arg(long,value_parser=["succeeded","failed","unsent"])]
+        disposition: String,
+        #[arg(long)]
+        evidence: PathBuf,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
     /// Connect the interactive terminal to a running Tenon server.
     Tui(tui::Options),
     /// Issue or revoke scoped credentials for the run API.
@@ -503,6 +519,43 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         }
         Command::Restore { snapshot } => {
             Store::restore(&snapshot, &home).map_err(|error| (4, error.to_string()))?
+        }
+        Command::Reconcile {
+            run,
+            expected_seq,
+            effect,
+            seal,
+            disposition,
+            evidence,
+            idempotency_key,
+        } => {
+            use tenon_store::adjudication::{Adjudication, Evidence};
+            let proof: Evidence = serde_json::from_value(
+                tenon_protocol::json::parse_strict(&read_definition_bytes(&evidence)?)
+                    .map_err(|e| (2, e.to_string()))?,
+            )
+            .map_err(|e| (2, e.to_string()))?;
+            let body = Adjudication {
+                expected_seq: expected_seq.try_into().map_err(|e: &str| (2, e.into()))?,
+                effect_id: effect,
+                seal,
+                disposition: serde_json::from_value(serde_json::json!(disposition))
+                    .map_err(|e| (2, e.to_string()))?,
+                evidence_ref: proof.digest().map_err(|e| (2, e.to_string()))?,
+                evidence: Some(proof),
+            };
+            let mut store = open()?;
+            let auth = tenon_runtime::runs::Authority::local(&store)
+                .map_err(|e| (e.exit_code(), e.to_string()))?;
+            let result = store
+                .adjudicate(
+                    &auth,
+                    &run,
+                    &body,
+                    &idempotency_key.unwrap_or_else(tenon_runtime::runs::request_key),
+                )
+                .map_err(|e| (e.exit_code(), e.to_string()))?;
+            print_json(&result)?;
         }
         Command::Recover => {
             let report = open()?

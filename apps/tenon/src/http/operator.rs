@@ -25,6 +25,7 @@ pub(super) fn router() -> Router<Api> {
         .route("/v1/agents", get(agents))
         .route("/v1/agents/{name}", get(agent))
         .route("/v1/models/{name}", get(model))
+        .route("/v1/runs/{id}/reconcile", post(adjudicate))
         .route("/v1/runs/{id}/approval", get(approval))
         .route("/v1/runs/{id}/approve", post(decide))
         .route("/v1/runs/{id}/preview", get(preview))
@@ -262,4 +263,22 @@ async fn model(State(api): State<Api>, Path(name): Path<String>) -> Result<Json<
         "No such model",
     ))?;
     Ok(Json(profile(&name, entry)?))
+}
+
+async fn adjudicate(
+    State(api): State<Api>,
+    lease: Option<Extension<Session>>,
+    Path(id): Path<RunId>,
+    request: Request,
+) -> Result<Response> {
+    let (key, body) =
+        super::runs::body::<tenon_store::adjudication::Adjudication>(&api, request).await?;
+    let result = api
+        .operator(lease, move |db| {
+            let auth = tenon_runtime::runs::Authority::local(db).map_err(super::runs::failure)?;
+            db.adjudicate(&auth, &id, &body, &key)
+                .map_err(super::runs::failure)
+        })
+        .await?;
+    Ok((StatusCode::OK, Json(result)).into_response())
 }

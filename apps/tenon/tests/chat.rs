@@ -479,3 +479,87 @@ fn worker_executes_pending_text_in_session_admission_order() {
     assert_eq!(transcript[1]["run"], b["id"]);
     assert!(json_output(invoke(&home, &config, &["work"])).is_null());
 }
+
+#[test]
+fn explicit_adjudication_preserves_receipt_and_never_reissues_the_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, server) = fixture(tmp.path(), true, 1);
+    let home = tmp.path().join("state");
+    assert_eq!(
+        invoke(
+            &home,
+            &config,
+            &["chat", "--agent", "writer", "--json", "call one"]
+        )
+        .status
+        .code(),
+        Some(5)
+    );
+    server.join().unwrap();
+    let sessions = json_output(invoke(&home, &config, &["sessions", "list"]));
+    let history = json_output(invoke(
+        &home,
+        &config,
+        &["sessions", "show", sessions[0].as_str().unwrap()],
+    ));
+    let run = history[0]["run"].as_str().unwrap();
+    let replay = || {
+        let out = invoke(&home, &config, &["replay", run, "--after", "0"]);
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let events = replay();
+    let unknown = events
+        .iter()
+        .find(|e| e["kind"] == "effect.transition" && e["data"]["to"] == "unknown")
+        .unwrap();
+    let seq = events.last().unwrap()["seq"].as_str().unwrap();
+    let file = tmp.path().join("proof.json");
+    fs::write(&file,br#"{"observation":"Fixture operator observed the failed turn","quiescence":"The fixture server exited and the connection was closed","risk_attribution":"Local operator reviewed the final status"}"#).unwrap();
+    let apply = |seq: &str, key: &str| {
+        invoke(
+            &home,
+            &config,
+            &[
+                "reconcile",
+                run,
+                "--effect",
+                unknown["effect_id"].as_str().unwrap(),
+                "--seal",
+                unknown["data"]["seal"].as_str().unwrap(),
+                "--expected-seq",
+                seq,
+                "--disposition",
+                "failed",
+                "--evidence",
+                file.to_str().unwrap(),
+                "--idempotency-key",
+                key,
+            ],
+        )
+    };
+    let key = "9d49f537-8b22-44b1-af0c-c3dd3efaee29";
+    assert!(!apply("1", key).status.success());
+    let first = json_output(apply(seq, key));
+    assert_eq!(first["state"], "interrupted");
+    assert_eq!(json_output(apply(seq, key)), first);
+    let final_events = replay();
+    assert_eq!(final_events.len(), events.len() + 2);
+    let receipt = final_events[events.len()]["data"]["receipt_ref"]
+        .as_str()
+        .unwrap();
+    let record: Value =
+        serde_json::from_slice(&fs::read(home.join("artifacts").join(receipt)).unwrap()).unwrap();
+    assert_eq!(record["seal"], unknown["data"]["seal"]);
+    assert_eq!(record["kind"], "operator_adjudication");
+    assert_ne!(record["actor"], Value::Null);
+    assert!(
+        home.join("artifacts")
+            .join(record["evidence_ref"].as_str().unwrap())
+            .is_file()
+    );
+}

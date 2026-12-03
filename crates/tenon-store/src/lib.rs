@@ -9,6 +9,7 @@ use std::{
 use tenon_core::{Counter, RunId};
 use tenon_kernel::Projection;
 use tenon_protocol::{Event, RunState};
+pub mod adjudication;
 mod artifact;
 mod backup;
 pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};

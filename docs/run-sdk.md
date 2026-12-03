@@ -73,3 +73,21 @@ also create sessions and runs there and explicitly cancel or resume those runs.
 Scope is checked again on retries and while streaming. The private credential
 database stores token hashes and revocation times independently of journal
 backups.
+
+## Adjudicating an unknown effect
+
+After obtaining independent evidence of the external outcome and quiescence,
+the local owner can run `tenon reconcile RUN --expected-seq SEQ --effect EFFECT
+--seal DIGEST --disposition failed --evidence FILE --idempotency-key KEY`.
+The evidence file is a JSON object with nonempty strings `observation`,
+`quiescence` and `risk_attribution`. Valid dispositions are `succeeded`,
+`failed` and `unsent`. Use `unsent` only with positive evidence that dispatch
+did not execute. A lost reply alone leaves the effect unknown.
+
+The owner-only HTTPS/HTTP route `POST /v1/runs/{id}/reconcile` accepts the same
+fields in JSON (`effect_id`, `expected_seq`, `seal`, `disposition`,
+`evidence_ref`). Supply the evidence object inline on first use, or reference
+previously stored evidence. The reference is SHA-256 over RFC 8785 canonical
+JSON. An adjudication commits its evidence, receipt and actor attribution in one
+transaction. The last resolved effect moves a quiescent run to interrupted.
+Resuming execution remains a separate command.
