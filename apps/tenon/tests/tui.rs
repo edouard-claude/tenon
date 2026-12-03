@@ -1,0 +1,174 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+use tenon_sdk::{StartSession, operator::Operator, request_key};
+use tenon_store::Store;
+
+const TOKEN: &str = "fixture-owner-credential-for-tui-12345";
+#[test]
+fn real_pty_restores_termios_on_quit_signal_and_disconnect() {
+    assert!(
+        Command::new("python3")
+            .args([
+                "-c",
+                include_str!("tui_pty.py"),
+                env!("CARGO_BIN_EXE_tenon")
+            ])
+            .env("TENON_API_TOKEN", TOKEN)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn batch_mode_detaches_and_operator_forks_exactly_once() {
+    use std::{fs, net::TcpListener, thread};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let ws = Store::open(&home)
+        .unwrap()
+        .register_workspace(&project, "test")
+        .unwrap()
+        .id;
+    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = provider.local_addr().unwrap();
+    let (sent, arrived) = std::sync::mpsc::channel();
+    let (release, ready) = std::sync::mpsc::channel();
+    let model = thread::spawn(move || {
+        use std::io::Read;
+        let (mut conn, _) = provider.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
+        let mut reader = BufReader::new(&mut conn);
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = value.trim().parse().unwrap();
+            }
+        }
+        reader.read_exact(&mut vec![0; len]).unwrap();
+        let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n";
+        let last = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" there\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",first.len()+last.len()).unwrap();
+        conn.flush().unwrap();
+        sent.send(()).unwrap();
+        ready.recv_timeout(Duration::from_secs(8)).unwrap();
+        write!(conn, "{last}").unwrap();
+    });
+    let config = tmp.path().join("config.toml");
+    fs::write(
+        &config,
+        include_str!("../../../specification/examples/tenon.toml")
+            .replace("http://127.0.0.1:8080/v1", &format!("http://{addr}/v1")),
+    )
+    .unwrap();
+    let bin = env!("CARGO_BIN_EXE_tenon");
+    let mut server = Server(
+        Command::new(bin)
+            .arg("--home")
+            .arg(&home)
+            .arg("--config")
+            .arg(&config)
+            .args(["serve", "--bind", "127.0.0.1:0"])
+            .env("TENON_API_TOKEN", TOKEN)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut banner = String::new();
+    BufReader::new(server.0.stderr.take().unwrap())
+        .read_line(&mut banner)
+        .unwrap();
+    let origin = banner.trim().strip_prefix("Listening on ").expect(&banner);
+    let api = Operator::connect(origin, TOKEN).await.unwrap();
+    let s = api
+        .runs
+        .create_session(
+            StartSession {
+                workspace_id: ws,
+                title: Some("test".into()),
+            },
+            &request_key(),
+        )
+        .await
+        .unwrap();
+    let mut tui = Command::new(bin)
+        .args([
+            "tui",
+            "--batch",
+            "--detach",
+            "--session",
+            s.id.as_str(),
+            "--origin",
+            origin,
+        ])
+        .env("TENON_API_TOKEN", TOKEN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(
+        tui.stdin.take().unwrap(),
+        "/models\n/model local\nquestion\n/quit\n"
+    )
+    .unwrap();
+    let output = tui.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let output = String::from_utf8(output.stdout).unwrap();
+    let id = output
+        .split_whitespace()
+        .find(|s| s.starts_with("run_"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut partial = None;
+    for _ in 0..30 {
+        partial = api.preview(&id).await.unwrap();
+        if partial.as_ref().is_some_and(|v| v.text == "hello") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert_eq!(partial.unwrap().text, "hello");
+    release.send(()).unwrap();
+    model.join().unwrap();
+    let view = api
+        .runs
+        .run(id.clone())
+        .wait(Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        api.session(&s.id).await.unwrap()["turns"][0]["assistant"],
+        "hello there"
+    );
+    assert!(api.preview(&id).await.unwrap().is_none());
+    let key = request_key();
+    let fork = api.fork(&s.id, &id, view.last_seq, &key).await.unwrap();
+    assert_eq!(
+        api.fork(&s.id, &id, view.last_seq, &key).await.unwrap(),
+        fork
+    );
+    let child = api
+        .session(&fork["session_id"].as_str().unwrap().parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(child["managed"], true);
+}

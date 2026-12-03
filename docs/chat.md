@@ -83,3 +83,21 @@ with a five-second deadline. The JSON response identifies the configured
 model and the provider's declared tool support when supplied. Catalog lookup
 does not submit a completion. Live streaming and structured tool-call
 compatibility require separate executions.
+`tenon tui --origin http://127.0.0.1:7337` connects to a running server
+using `TENON_API_TOKEN`. Use `/new ws_…` or `/session ses_…` and select
+an agent with `/agent reviewer`. Type a message to admit it. `/models`
+lists configured models and `/model NAME` selects its configured agent when
+the mapping is unique. `/sessions`, `/agents` and `/next` navigate the
+catalogs. `/inspect run_…` follows a run and `/fork SEQ` branches the selected
+session at a durable sequence. Page Up and Page Down scroll the transcript.
+
+The terminal displays bounded live provider text, then loads the finalized
+assistant message. `/approval` shows the pending plugin request, including
+the exact seal, arguments, limits and authority. `/grant SEAL` and
+`/deny SEAL` apply to the reviewed sequence. `/quit` or Ctrl-D detaches.
+`/cancel` explicitly cancels the selected run.
+
+Fixture and CI sessions can pipe newline-separated commands into
+`tenon tui --batch --origin URL --session ID --agent NAME`. Batch waits for
+the submitted turn, or returns after admission with `--detach`. A pending
+approval reports exit code 3. An ambiguous provider outcome reports 5.

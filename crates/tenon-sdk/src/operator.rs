@@ -53,6 +53,17 @@ impl Operator {
         }
         self.http.get(&path).await
     }
+    pub async fn agent(&self, name: &str) -> Result<Value> {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        {
+            return Err(Error::Protocol);
+        }
+        self.http.get(&format!("agents/{name}")).await
+    }
     pub async fn session(&self, id: &SessionId) -> Result<Value> {
         self.http.get(&format!("sessions/{}", id.as_str())).await
     }
