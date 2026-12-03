@@ -7,8 +7,19 @@ lock and listens on `127.0.0.1:7337`. Select another loopback socket with
 
 Programmatic requests use `Authorization: Bearer TOKEN`. This profile grants
 the local owner access to the workflow and layout routes. Requests carrying
-cookies are rejected. The Host must match the bound IP or localhost at the
+both a cookie and an Authorization header are rejected. The Host must match the bound IP or localhost at the
 bound port. An Origin, when present, must identify the same HTTP origin.
+
+Open the listener URL in a browser and enter the token on the sign-in page.
+The local console displays session transcripts and run journals. The workflow
+editor can preview a local JSON file, import pasted definitions, replace a
+revision with an ETag precondition, and export the stored definition. All
+views and forms work with JavaScript disabled.
+
+Browser sessions use an HttpOnly, SameSite=Strict cookie. The session ends
+after one hour, at sign-out, or on server restart. Browser mutations require
+a matching Origin and a synchronizer token. API requests authenticated by
+the browser cookie send this value in the X-CSRF-Token header.
 
 | Method | Route | Operation |
 | --- | --- | --- |

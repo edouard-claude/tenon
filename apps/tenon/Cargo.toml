@@ -8,7 +8,10 @@ publish.workspace = true
 tenon-plugin = { path="../../crates/tenon-plugin" }
 rustix = { version="1", features=["fs"] }
 tenon-mcp = { path = "../../crates/tenon-mcp" }
-axum = { version = "0.8", default-features = false, features = ["json", "query", "http1", "tokio"] }
+askama = "0.14"
+getrandom = "0.3"
+serde_urlencoded = "0.7"
+axum = { version = "0.8", default-features = false, features = ["json", "query", "multipart", "http1", "tokio"] }
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"
