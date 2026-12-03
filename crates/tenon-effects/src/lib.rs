@@ -155,7 +155,7 @@ impl SealedEffect {
         if bytes.len() > max_bytes {
             return Err(SealError::TooLarge);
         }
-        let value = json::parse(bytes)?;
+        let value = tenon_protocol::json::parse_strict(bytes)?;
         if let Err(error) = EFFECT_SCHEMA.validate(&value) {
             return Err(SealError::Schema(error.instance_path.to_string()));
         }
