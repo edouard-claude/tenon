@@ -60,6 +60,20 @@ pub enum RunnerStatus {
 /// Resume authorization must verify the old mapping and fresh upstream identity.
 /// Implementations must complete promptly; use a dedicated blocking bridge if needed.
 pub trait Journal {
+    fn needs_account(&self) -> bool {
+        false
+    }
+    fn authenticated(&mut self, _user_id: Option<&str>) -> Result<(), Error> {
+        Ok(())
+    }
+    fn finish_with_transcript(
+        &mut self,
+        key: &TurnKey,
+        status: RunnerStatus,
+        _items: &Value,
+    ) -> Result<(), Error> {
+        self.finish(key, status)
+    }
     fn authorize_resume(
         &mut self,
         run: &RunId,
@@ -225,6 +239,17 @@ async fn run_session(
         return Err(Error::Protocol);
     }
     wire.send(json!({"method":"initialized"})).await?;
+    if journal.needs_account() {
+        let account = call(wire, 5, "account/read", json!({"refreshToken":false})).await?;
+        let id = if account["account"]["type"] == "chatgpt" {
+            account["userId"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+        } else {
+            None
+        };
+        journal.authenticated(id)?;
+    }
     let mut params = json!({"cwd":launch.workspace,"sandbox":"read-only","approvalPolicy":"never","approvalsReviewer":"user"});
     let method = if let Some(thread) = req.resume_thread {
         identifier(&Value::from(thread))?;
@@ -280,6 +305,8 @@ async fn run_session(
         turn: identifier(&ack["turn"]["id"])?.to_owned(),
     };
     journal.acknowledge(&key)?;
+    let mut messages = std::collections::BTreeMap::<String, String>::new();
+    let mut transcript_bytes = 0usize;
     let mut listen = true;
     let mut interrupted = false;
     loop {
@@ -304,6 +331,23 @@ async fn run_session(
             continue;
         }
         let p = &msg["params"];
+        if msg["method"] == "item/completed"
+            && p["threadId"] == key.owner.thread
+            && p["turnId"] == key.turn
+            && p["item"]["type"] == "agentMessage"
+        {
+            let id = identifier(&p["item"]["id"])?;
+            let text = p["item"]["text"].as_str().ok_or(Error::Protocol)?;
+            transcript_bytes = transcript_bytes
+                .checked_add(text.len())
+                .ok_or(Error::Limit)?;
+            if transcript_bytes > 128 * 1024
+                || messages.len() >= 256
+                || messages.insert(id.into(), text.into()).is_some()
+            {
+                return Err(Error::Limit);
+            }
+        }
         if msg["method"] != "turn/completed"
             || p["threadId"] != key.owner.thread
             || p["turn"]["id"] != key.turn
@@ -319,7 +363,7 @@ async fn run_session(
             Some("interrupted") => RunnerStatus::Interrupted,
             _ => return Err(Error::Protocol),
         };
-        journal.finish(&key, status)?;
+        journal.finish_with_transcript(&key, status, &json!(messages))?;
         return Ok(status);
     }
 }

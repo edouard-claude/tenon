@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tenon-codex = { path = "../tenon-codex" }
 url = "2.5.9"
 tenon-effects = { path = "../tenon-effects" }
 rustix = { version = "1", features = ["fs"] }

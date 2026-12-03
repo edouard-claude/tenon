@@ -155,6 +155,11 @@ impl Store {
     /// The trusted tool executor must validate capability intersection and operation
     /// schema before requesting a claim. A committed claim is single-use.
     pub fn plugin_step(&mut self, seal: &SealedEffect, step: Step<'_>) -> Result<(), Error> {
+        if matches!(seal.effect().operation, Operation::DelegatedTurn { .. })
+            && !matches!(step, Step::Grant | Step::Deny | Step::Revoke)
+        {
+            return Err(Error::Invalid);
+        }
         self.check_plugin_root(seal, &step)?;
         let tx = self
             .connection
@@ -163,7 +168,11 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    fn check_plugin_root(&self, seal: &SealedEffect, step: &Step<'_>) -> Result<(), Error> {
+    pub(crate) fn check_plugin_root(
+        &self,
+        seal: &SealedEffect,
+        step: &Step<'_>,
+    ) -> Result<(), Error> {
         let e = seal.effect();
         let positive = checks_authority(step);
         if positive && self.open_workspace_root(&e.workspace_id)?.0.revision != e.workspace_revision
@@ -267,10 +276,28 @@ fn checks_authority(step: &Step<'_>) -> bool {
             | Step::ClaimNode { .. }
     )
 }
-fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Result<(), Error> {
+pub(crate) fn apply_step(
+    tx: &Transaction<'_>,
+    seal: &SealedEffect,
+    step: Step<'_>,
+) -> Result<(), Error> {
     let e = seal.effect();
     let mcp = matches!(e.operation, Operation::Mcp { .. });
+    let delegated = matches!(e.operation, Operation::DelegatedTurn { .. });
+    let (pin, adapter_pin) = match e.operation {
+        Operation::Mcp { .. } => ("mcp_seal", "mcp_connection"),
+        Operation::DelegatedTurn { .. } => ("codex_seal", "codex_backend"),
+        _ => ("plugin_seal", "plugin"),
+    };
     match &e.operation {
+        Operation::DelegatedTurn {
+            backend_profile, ..
+        } if backend_profile == &e.adapter_id
+            && e.capabilities == ["delegated_turn"]
+            && !matches!(
+                step,
+                Step::PrepareNode { .. } | Step::ClaimNode { .. } | Step::CloseNode
+            ) => {}
         Operation::Mcp { connection_id, .. }
             if connection_id == &e.adapter_id
                 && e.capabilities == ["mcp_invoke"]
@@ -289,13 +316,13 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
     let state = journal::projection(tx, e.run_id.as_str())?;
     let at = now(tx)?;
     let ctx = WriterContext { tx, seal, at };
-    let mcp_settlement = mcp
+    let external_settlement = (mcp || delegated)
         && matches!(
             step,
             Step::Unsent(_) | Step::Unknown(_) | Step::Succeeded(_) | Step::Failed(_)
         );
     let cancel_settlement =
-        mcp_settlement && state.state == Some(RunState::Cancelling) && state.cancel_requested;
+        external_settlement && state.state == Some(RunState::Cancelling) && state.cancel_requested;
     let mut standalone = true;
     if matches!(step, Step::Prepare) {
         if state.state.is_some() || Counter::default().next() != Some(e.generation) {
@@ -314,16 +341,12 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
             params![
                 e.run_id.as_str(),
                 seal.digest(),
-                if mcp {
-                    "$.pinned_revisions.mcp_seal"
-                } else {
-                    "$.pinned_revisions.plugin_seal"
-                }
+                format!("$.pinned_revisions.{pin}")
             ],
             |r| r.get(0),
         )?;
         standalone = bound;
-        if mcp && !standalone {
+        if (mcp || delegated) && !standalone {
             return Err(Error::Stale);
         }
         if !standalone {
@@ -363,6 +386,13 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
     }
     if checks_authority(&step) {
         match &e.operation {
+            Operation::DelegatedTurn { .. } => {
+                let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns d,local_owner o,workspaces w WHERE d.seal=?1 AND d.run_id=?2 AND d.effect_id=?3 AND d.owner=o.principal AND o.principal=?4 AND d.workspace=w.id AND w.id=?5 AND d.workspace_revision=w.revision AND w.revision=?6 AND d.backend_revision=?7 AND d.policy_revision=?8 AND julianday(?9)>julianday('now'))",
+                    params![seal.digest(),e.run_id.as_str(),e.effect_id.as_str(),e.principal.as_str(),e.workspace_id.as_str(),e.workspace_revision,e.adapter_revision,e.policy_revision,e.expires_at],|r|r.get(0))?;
+                if !valid {
+                    return Err(Error::Stale);
+                }
+            }
             Operation::Mcp { .. } => {
                 let current: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM local_owner o,workspaces w,mcp_connections c
@@ -414,11 +444,12 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
             _ => return Err(Error::Invalid),
         }
     }
+    let close_delegation=delegated && matches!(step,Step::Deny|Step::Revoke);
     match step {
         Step::Prepare => {
             let pins = json!({
-                (if mcp {"mcp_seal"} else {"plugin_seal"}): seal.digest(),
-                (if mcp {"mcp_connection"} else {"plugin"}): e.adapter_revision,
+                (pin): seal.digest(),
+                (adapter_pin): e.adapter_revision,
                 "workspace": e.workspace_revision,
                 "policy": e.policy_revision
             });
@@ -520,7 +551,11 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
             ctx.effect(
                 Some("dispatching"),
                 "unknown",
-                "mcp_reply_unknown",
+                if delegated {
+                    "delegated_outcome_unknown"
+                } else {
+                    "mcp_reply_unknown"
+                },
                 Some(receipt),
             )?;
             ctx.run(
@@ -530,20 +565,44 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
                     "running"
                 },
                 "blocked_unknown",
-                "mcp_reply_unknown",
+                if delegated {
+                    "delegated_outcome_unknown"
+                } else {
+                    "mcp_reply_unknown"
+                },
             )?;
         }
         Step::Unsent(receipt) => {
             ctx.effect(
                 Some("authorized"),
                 "unsent",
-                "mcp_predispatch_failure",
+                if delegated {
+                    "delegated_unsent"
+                } else {
+                    "mcp_predispatch_failure"
+                },
                 Some(receipt),
             )?;
             if cancel_settlement {
-                ctx.run("cancelling", "cancelled", "mcp_predispatch_failure")?;
+                ctx.run(
+                    "cancelling",
+                    "cancelled",
+                    if delegated {
+                        "delegated_unsent"
+                    } else {
+                        "mcp_predispatch_failure"
+                    },
+                )?;
             } else {
-                ctx.run("running", "failed", "mcp_predispatch_failure")?;
+                ctx.run(
+                    "running",
+                    "failed",
+                    if delegated {
+                        "delegated_unsent"
+                    } else {
+                        "mcp_predispatch_failure"
+                    },
+                )?;
             }
         }
         Step::Succeeded(receipt) | Step::Failed(receipt) => {
@@ -565,9 +624,12 @@ fn apply_step(tx: &Transaction<'_>, seal: &SealedEffect, step: Step<'_>) -> Resu
             }
         }
     }
+    if close_delegation {
+        tx.execute("UPDATE codex_turns SET phase='unsent' WHERE seal=?1 AND phase IN ('new','bound')",[seal.digest()])?;
+    }
     Ok(())
 }
-fn now(db: &Connection) -> Result<String, Error> {
+pub(crate) fn now(db: &Connection) -> Result<String, Error> {
     Ok(
         db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
             r.get(0)
@@ -589,7 +651,7 @@ pub(crate) fn recover_restored_tools(
             .query_row(
                 "SELECT a.run_id FROM views a JOIN views r ON a.run_id=r.run_id
              WHERE a.collection='run' AND a.key='admission' AND a.run_id>?1
-             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal')) IS NOT NULL
+             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal'),json_extract(a.value,'$.pinned_revisions.codex_seal')) IS NOT NULL
              AND r.collection='run' AND r.key=r.run_id
              AND json_extract(r.value,'$.attempt_active')=1 ORDER BY a.run_id LIMIT 1",
                 [&cursor],

@@ -16,6 +16,7 @@ pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
 mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
+pub mod codex;
 mod migration;
 pub mod plugin_effects;
 pub mod plugins;
@@ -67,7 +68,7 @@ pub enum Error {
 
 pub mod mcp;
 pub mod runs;
-pub const STORE_VERSION: i64 = 9;
+pub const STORE_VERSION: i64 = 10;
 pub mod workspaces;
 
 pub struct Store {

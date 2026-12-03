@@ -75,6 +75,9 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
     if version < 9 {
         tx.execute_batch(include_str!("mcp.sql"))?;
     }
+    if version < 10 {
+        tx.execute_batch(include_str!("codex.sql"))?;
+    }
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())
