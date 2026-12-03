@@ -15,7 +15,7 @@ use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
 type Result<T> = std::result::Result<T, ApiError>;
 
-fn failure(error: DefinitionError) -> ApiError {
+pub(super) fn failure(error: DefinitionError) -> ApiError {
     match error {
         DefinitionError::Size => too_large(),
         DefinitionError::IdempotencyConflict => ApiError(
@@ -54,7 +54,7 @@ fn failure(error: DefinitionError) -> ApiError {
         ),
     }
 }
-fn too_large() -> ApiError {
+pub(super) fn too_large() -> ApiError {
     ApiError(
         StatusCode::PAYLOAD_TOO_LARGE,
         "too_large",
@@ -68,7 +68,7 @@ fn valid_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
-fn check_name(name: &str) -> Result<()> {
+pub(super) fn check_name(name: &str) -> Result<()> {
     if valid_name(name) {
         Ok(())
     } else {
@@ -264,6 +264,10 @@ async fn put(
     {
         return Err(too_large());
     }
+    let lease = request
+        .extensions()
+        .get::<super::browser_auth::Session>()
+        .cloned();
     let bytes = to_bytes(request.into_body(), limit)
         .await
         .map_err(|error| {
@@ -277,7 +281,11 @@ async fn put(
             }
         })?;
     let principal = api.0.principal.clone();
+    let auth = api.clone();
     api.query(move |db| {
+        if let Some(lease) = lease {
+            auth.require_current(&lease, &lease.csrf)?;
+        }
         let reply = db
             .put_workflow_resource(
                 &principal,

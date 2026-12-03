@@ -1,0 +1,613 @@
+use super::{
+    Api, ApiError,
+    browser_auth::{Session, random},
+    invalid, single, unavailable, workflows,
+};
+use askama::Template;
+use axum::{
+    Extension, Router,
+    body::{Body, to_bytes},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
+use tenon_core::{Counter, RunId, SessionId};
+use tenon_runtime::chat::{self, ChatError};
+use tenon_store::definitions::{DefinitionError, WorkflowResource};
+
+type Result<T> = std::result::Result<T, ApiError>;
+const CSS: &str = include_str!("console.css");
+pub(super) fn css_path() -> &'static str {
+    static PATH: LazyLock<String> =
+        LazyLock::new(|| format!("/assets/console-{:x}.css", Sha256::digest(CSS)));
+    &PATH
+}
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/", get(|| async { Redirect::to("/sessions") }))
+        .route(
+            css_path(),
+            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], CSS) }),
+        )
+        .route("/login", get(sign_in).post(exchange))
+        .route("/logout", post(sign_out))
+        .route("/sessions", get(sessions))
+        .route("/sessions/{id}", get(history))
+        .route("/runs", get(lookup))
+        .route("/runs/{id}", get(inspect))
+        .route("/workflows", get(workflow_index))
+        .route("/workflows/-/import", get(import).post(create))
+        .route(
+            "/workflows/-/upload",
+            post(upload).layer(DefaultBodyLimit::max(super::BODY_LIMIT + 8192)),
+        )
+        .route("/workflows/{name}", get(editor).post(edit))
+        .route("/workflows/{name}/export", get(export))
+}
+struct Page<'a> {
+    title: &'a str,
+    area: &'static str,
+    csrf: &'a str,
+    css: &'static str,
+}
+fn page<'a>(title: &'a str, area: &'static str, csrf: &'a str) -> Page<'a> {
+    Page {
+        title,
+        area,
+        csrf,
+        css: css_path(),
+    }
+}
+fn html(template: &impl Template) -> Result<Response> {
+    template
+        .render()
+        .map(|s| Html(s).into_response())
+        .map_err(|_| unavailable())
+}
+async fn form<T: DeserializeOwned>(request: Request, limit: usize) -> Result<T> {
+    let content_type = single(request.headers(), &header::CONTENT_TYPE)?.unwrap_or("");
+    if !content_type.split(';').next().is_some_and(|v| {
+        v.trim()
+            .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+    }) {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content_type",
+            "Use the HTML form to submit this request",
+        ));
+    }
+    let bytes = to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|_| workflows::too_large())?;
+    serde_urlencoded::from_bytes(&bytes).map_err(|_| invalid())
+}
+#[derive(Template)]
+#[template(path = "login.html")]
+struct Login<'a> {
+    page: Page<'a>,
+    nonce: String,
+    error: &'a str,
+}
+fn login_page(api: &Api, headers: &HeaderMap, error: &str, status: StatusCode) -> Result<Response> {
+    let (cookie, nonce) = api.login_form(headers)?;
+    let mut response = html(&Login {
+        page: page("Sign in", "login", ""),
+        nonce,
+        error,
+    })?;
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+    *response.status_mut() = status;
+    Ok(response)
+}
+async fn sign_in(State(api): State<Api>, headers: HeaderMap) -> Result<Response> {
+    login_page(&api, &headers, "", StatusCode::OK)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credentials {
+    #[serde(default)]
+    csrf: String,
+    token: String,
+}
+async fn exchange(State(api): State<Api>, request: Request) -> Result<Response> {
+    let headers = request.headers().clone();
+    let data: Credentials = form(request, 4096).await?;
+    match api.login(&headers, &data.csrf, &data.token) {
+        Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => login_page(
+            &api,
+            &headers,
+            "Sign-in failed. Enter the current local access token and try again.",
+            e.0,
+        ),
+        other => other,
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignOut {
+    #[serde(default)]
+    csrf: String,
+}
+async fn sign_out(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    request: Request,
+) -> Result<Response> {
+    let data: SignOut = form(request, 2048).await?;
+    api.logout(&session, &data.csrf)
+}
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct After {
+    after: Option<String>,
+}
+#[derive(Template)]
+#[template(path = "index.html")]
+struct Index<'a> {
+    page: Page<'a>,
+    empty: &'static str,
+    items: Vec<Row>,
+    next: String,
+}
+struct Row {
+    url: String,
+    name: String,
+    detail: String,
+}
+async fn sessions(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Query(query): Query<After>,
+) -> Result<Response> {
+    let after = query
+        .after
+        .map(|s| s.parse::<SessionId>().map_err(|_| invalid()))
+        .transpose()?;
+    let mut ids = api
+        .query(move |store| {
+            store
+                .list_chat_sessions(after.as_ref(), 51)
+                .map_err(|_| unavailable())
+        })
+        .await?;
+    let next = if ids.len() == 51 {
+        ids.pop();
+        format!("/sessions?after={}", ids[49].as_str())
+    } else {
+        String::new()
+    };
+    html(&Index {
+        page: page("Sessions", "sessions", &session.csrf),
+        empty: "No chat sessions have been recorded.",
+        items: ids
+            .into_iter()
+            .map(|id| Row {
+                url: format!("/sessions/{}", id.as_str()),
+                name: id.as_str().into(),
+                detail: String::new(),
+            })
+            .collect(),
+        next,
+    })
+}
+#[derive(Template)]
+#[template(path = "history.html")]
+struct History<'a> {
+    page: Page<'a>,
+    id: String,
+    turns: Vec<Turn>,
+}
+struct Turn {
+    agent: String,
+    run: String,
+    user: String,
+    assistant: Option<String>,
+}
+fn not_found() -> ApiError {
+    ApiError(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "No matching record was found",
+    )
+}
+async fn history(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let sid: SessionId = id.parse().map_err(|_| invalid())?;
+    let turns = api
+        .query(move |store| {
+            chat::history(store, &sid).map_err(|e| match e {
+                ChatError::Input("unknown chat session") => not_found(),
+                ChatError::Input(msg) => {
+                    ApiError(StatusCode::UNPROCESSABLE_ENTITY, "history_limit", msg)
+                }
+                _ => unavailable(),
+            })
+        })
+        .await?
+        .into_iter()
+        .map(|turn| Turn {
+            agent: turn.agent,
+            run: turn.run.as_str().into(),
+            user: turn.user,
+            assistant: turn.assistant,
+        })
+        .collect();
+    html(&History {
+        page: page("Session history", "sessions", &session.csrf),
+        id,
+        turns,
+    })
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lookup {
+    id: Option<String>,
+}
+#[derive(Template)]
+#[template(path = "run.html")]
+struct Inspector<'a> {
+    page: Page<'a>,
+    id: String,
+    state: String,
+    generation: u64,
+    sequence: u64,
+    events: Vec<EventRow>,
+    next: String,
+}
+struct EventRow {
+    sequence: u64,
+    kind: String,
+    at: String,
+    data: String,
+}
+async fn lookup(
+    Extension(session): Extension<Session>,
+    Query(query): Query<Lookup>,
+) -> Result<Response> {
+    if let Some(id) = query.id {
+        let run: RunId = id.parse().map_err(|_| invalid())?;
+        return Ok(Redirect::to(&format!("/runs/{}", run.as_str())).into_response());
+    }
+    html(&Inspector {
+        page: page("Run inspector", "runs", &session.csrf),
+        id: String::new(),
+        state: String::new(),
+        generation: 0,
+        sequence: 0,
+        events: vec![],
+        next: String::new(),
+    })
+}
+async fn inspect(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<String>,
+    Query(query): Query<After>,
+) -> Result<Response> {
+    let run: RunId = id.parse().map_err(|_| invalid())?;
+    let cursor =
+        Counter::try_from(query.after.unwrap_or_else(|| "0".into())).map_err(|_| invalid())?;
+    let (projection, state, events, next) = api
+        .query(move |store| {
+            let projection = store.run_projection(&run).map_err(|_| unavailable())?;
+            let state = projection.state.ok_or_else(not_found)?;
+            let mut cursor = cursor;
+            let mut rows = Vec::new();
+            let mut used = 0;
+            for _ in 0..50 {
+                let Some(event) = store
+                    .events_after(&run, cursor, 1)
+                    .map_err(|_| unavailable())?
+                    .pop()
+                else {
+                    break;
+                };
+                let data = serde_json::to_string_pretty(&event.data).map_err(|_| unavailable())?;
+                used += data.len();
+                if !rows.is_empty() && used > super::BODY_LIMIT {
+                    break;
+                }
+                cursor = event.seq;
+                rows.push(EventRow {
+                    sequence: cursor.get(),
+                    kind: event.kind,
+                    at: event.at,
+                    data,
+                });
+            }
+            let next = if cursor.get() < projection.last_seq.get() {
+                format!("/runs/{}?after={}", run.as_str(), cursor.get())
+            } else {
+                String::new()
+            };
+            let state = serde_json::to_value(state)
+                .ok()
+                .and_then(|s| s.as_str().map(str::to_owned))
+                .ok_or_else(unavailable)?;
+            Ok((projection, state, rows, next))
+        })
+        .await?;
+    html(&Inspector {
+        page: page("Run inspector", "runs", &session.csrf),
+        id,
+        state,
+        generation: projection.generation.get(),
+        sequence: projection.last_seq.get(),
+        events,
+        next,
+    })
+}
+async fn workflow_index(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Query(query): Query<After>,
+) -> Result<Response> {
+    if let Some(name) = &query.after {
+        workflows::check_name(name)?;
+    }
+    let (items, next) = api
+        .query(move |store| {
+            let mut after = query.after;
+            let mut rows = Vec::new();
+            for _ in 0..50 {
+                let mut page = store
+                    .workflows(after.as_deref(), 1)
+                    .map_err(workflows::failure)?;
+                let Some(view) = page.items.pop() else {
+                    break;
+                };
+                rows.push(Row {
+                    url: format!("/workflows/{}", view.id),
+                    name: view.id,
+                    detail: view.revision,
+                });
+                after = page.next_cursor;
+                if after.is_none() {
+                    break;
+                }
+            }
+            Ok((
+                rows,
+                after
+                    .map(|id| format!("/workflows?after={id}"))
+                    .unwrap_or_default(),
+            ))
+        })
+        .await?;
+    html(&Index {
+        page: page("Workflows", "workflows", &session.csrf),
+        items,
+        next,
+        empty: "No workflow definitions have been imported.",
+    })
+}
+#[derive(Template)]
+#[template(path = "editor.html")]
+struct Editor<'a> {
+    page: Page<'a>,
+    name: &'a str,
+    revision: &'a str,
+    definition: &'a str,
+    key: String,
+    action: String,
+    error: &'a str,
+}
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Changes {
+    #[serde(default)]
+    csrf: String,
+    name: String,
+    revision: String,
+    definition: String,
+    key: String,
+}
+fn editor_page(session: &Session, changes: &Changes, error: &str) -> Result<Response> {
+    let new = changes.revision.is_empty();
+    let title = if new {
+        "Import workflow".to_string()
+    } else {
+        format!("Edit {}", changes.name)
+    };
+    let action = if new {
+        "/workflows/-/import".into()
+    } else {
+        format!("/workflows/{}", changes.name)
+    };
+    html(&Editor {
+        page: page(&title, "workflows", &session.csrf),
+        name: &changes.name,
+        definition: &changes.definition,
+        revision: &changes.revision,
+        action,
+        key: random()?,
+        error,
+    })
+}
+async fn import(Extension(session): Extension<Session>) -> Result<Response> {
+    editor_page(&session, &Changes::default(), "")
+}
+async fn editor(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(name): Path<String>,
+) -> Result<Response> {
+    workflows::check_name(&name)?;
+    let view = api
+        .query(move |db| db.workflow(&name, None).map_err(workflows::failure))
+        .await?;
+    editor_page(
+        &session,
+        &Changes {
+            name: view.id,
+            revision: view.revision,
+            definition: serde_json::to_string_pretty(&view.definition)
+                .map_err(|_| unavailable())?,
+            ..Changes::default()
+        },
+        "",
+    )
+}
+async fn export(State(api): State<Api>, Path(name): Path<String>) -> Result<Response> {
+    workflows::check_name(&name)?;
+    let view = api
+        .query(move |db| db.workflow(&name, None).map_err(workflows::failure))
+        .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json".into()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}.json\"", view.id),
+            ),
+            (header::ETAG, format!("\"{}\"", view.revision)),
+        ],
+        axum::Json(view.definition),
+    )
+        .into_response())
+}
+async fn upload(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    request: Request,
+) -> Result<Response> {
+    // Bound the entire multipart envelope, including unrecognized fields and headers.
+    let (parts, body) = request.into_parts();
+    let bytes = to_bytes(body, api.0.body_limit + 8192)
+        .await
+        .map_err(|_| workflows::too_large())?;
+    let mut multipart =
+        Multipart::from_request(Request::from_parts(parts, Body::from(bytes)), &api)
+            .await
+            .map_err(|_| invalid())?;
+    let mut csrf = None;
+    let mut definition = None;
+    while let Some(field) = multipart.next_field().await.map_err(|_| invalid())? {
+        match field.name() {
+            Some("csrf") if csrf.is_none() => {
+                let value = field.text().await.map_err(|_| invalid())?;
+                api.require_current(&session, &value)?;
+                csrf = Some(value);
+            }
+            Some("document") if definition.is_none() => {
+                let bytes = field.bytes().await.map_err(|_| invalid())?;
+                if bytes.len() > api.0.body_limit {
+                    return Err(workflows::too_large());
+                }
+                definition = Some(String::from_utf8(bytes.to_vec()).map_err(|_| invalid())?);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    api.require_current(&session, csrf.as_deref().unwrap_or(""))?;
+    let definition = definition.ok_or_else(invalid)?;
+    let parsed = tenon_protocol::json::parse_strict(definition.as_bytes());
+    let name = parsed
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("id")?.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let error = if parsed.is_err() {
+        "Invalid JSON. Correct the definition before importing."
+    } else if name.is_empty() {
+        "Supply a workflow id in the definition and a matching name."
+    } else {
+        ""
+    };
+    let mut response = editor_page(
+        &session,
+        &Changes {
+            definition,
+            name,
+            ..Changes::default()
+        },
+        error,
+    )?;
+    if !error.is_empty() {
+        *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    }
+    Ok(response)
+}
+async fn create(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    request: Request,
+) -> Result<Response> {
+    save(api, session, None, request).await
+}
+async fn edit(
+    State(api): State<Api>,
+    Extension(session): Extension<Session>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    save(api, session, Some(name), request).await
+}
+async fn save(
+    api: Api,
+    session: Session,
+    name: Option<String>,
+    request: Request,
+) -> Result<Response> {
+    let changes: Changes = form(request, 3 * api.0.body_limit + 2048).await?;
+    api.require_current(&session, &changes.csrf)?;
+    workflows::check_name(&changes.name)?;
+    if name.as_ref().is_some_and(|name| name != &changes.name)
+        || name.is_some() == changes.revision.is_empty()
+    {
+        return Err(invalid());
+    }
+    if changes.key.len() != 43
+        || !changes
+            .key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(invalid());
+    }
+    if changes.definition.len() > api.0.body_limit {
+        return Err(workflows::too_large());
+    }
+    let auth = api.clone();
+    let lease = session.clone();
+    let (changes, result) = api
+        .query(move |db| {
+            auth.require_current(&lease, &changes.csrf)?;
+            let expected = (!changes.revision.is_empty()).then_some(changes.revision.as_str());
+            let result = db.put_workflow_resource(
+                &auth.0.principal,
+                &changes.name,
+                WorkflowResource::Definition,
+                &changes.key,
+                expected,
+                changes.definition.as_bytes(),
+            );
+            Ok((changes, result))
+        })
+        .await?;
+    match result {
+        Ok(_) => Ok(Redirect::to(&format!("/workflows/{}", changes.name)).into_response()),
+        Err(e) => {
+            let message=match &e {
+                DefinitionError::Graph(_) | DefinitionError::Schema(_) | DefinitionError::NameMismatch=>Some(e.to_string()),
+                DefinitionError::Precondition if changes.revision.is_empty()=>Some("A workflow with this name already exists. Open its editor to replace the definition.".into()),
+                DefinitionError::Precondition=>Some("A newer revision exists. Copy your edits before loading the current revision.".into()),
+                DefinitionError::Json(error)=>Some(format!("Invalid JSON at line {}, column {}. Check the syntax and remove duplicate keys.",error.line(),error.column())),
+                _=>None,
+            };
+            let error = workflows::failure(e);
+            let mut response =
+                editor_page(&session, &changes, message.as_deref().unwrap_or(error.2))?;
+            *response.status_mut() = error.0;
+            Ok(response)
+        }
+    }
+}
