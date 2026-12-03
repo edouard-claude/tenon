@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use tenon_core::{RunId, WorkspaceId};
 use tenon_store::Store;
+mod auth;
 mod http;
 mod plugins;
 mod schedules;
@@ -24,6 +25,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Issue a single-use five-minute browser credential for this loopback origin.
+    LoginCode {
+        #[arg(long, default_value = "http://127.0.0.1:7337")]
+        origin: String,
+    },
     /// Admit a pending run for an existing managed session.
     Run(runs::RunArgs),
     /// Request durable cancellation of a run.
@@ -355,8 +361,14 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
         }
         Command::Schedule { command } => schedules::execute(command, &home)?,
         Command::Serve { bind } => http::serve(&home, bind, revision)?,
+        Command::LoginCode { origin } => {
+            println!("{}", auth::issue(&home, &origin)?);
+        }
         Command::Init => {
-            open()?;
+            let store = open()?;
+            let owner = store.owner_id().map_err(|e| (4, e.to_string()))?;
+            auth::initialize(&home, &owner)?;
+            auth::owner(&home)?;
         }
         Command::Backup { destination } => {
             if !home.join("tenon.sqlite").is_file() {

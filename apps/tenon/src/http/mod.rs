@@ -41,6 +41,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 struct Api(Arc<ServerState>);
 struct ServerState {
+    home: std::path::PathBuf,
     store: Mutex<Store>,
     port: u16,
     sessions: Mutex<browser_auth::Sessions>,
@@ -247,12 +248,18 @@ pub(super) fn serve(
     if !bind.ip().is_loopback() {
         return Err((2, "select a loopback bind address".into()));
     }
-    let token = std::env::var("TENON_API_TOKEN").map_err(|_| {
-        (
-            2,
-            "set TENON_API_TOKEN to a random bearer credential".into(),
-        )
-    })?;
+    let token = match std::env::var("TENON_API_TOKEN") {
+        Ok(token) => token,
+        Err(std::env::VarError::NotPresent) if home.join("auth/owner.token").is_file() => {
+            crate::auth::owner(home)?
+        }
+        _ => {
+            return Err((
+                2,
+                "run tenon init or set TENON_API_TOKEN to a random bearer credential".into(),
+            ));
+        }
+    };
     if !(22..=512).contains(&token.len())
         || !token
             .bytes()
@@ -294,7 +301,9 @@ pub(super) fn serve(
         let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
         store.recover_now().map_err(|e| (4, e.to_string()))?;
         let principal = store.owner_id().map_err(|e| (4, e.to_string()))?;
+        crate::auth::initialize(home, &principal)?;
         let api = Api(Arc::new(ServerState {
+            home: home.to_owned(),
             store: Mutex::new(store),
             port: bound.port(),
             sessions: Mutex::default(),
