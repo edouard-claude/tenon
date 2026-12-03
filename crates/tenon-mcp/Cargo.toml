@@ -1,0 +1,23 @@
+[package]
+name = "tenon-mcp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+jsonschema = { version = "0.33", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tenon-core.workspace = true
+tenon-protocol.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["process","io-util","time","rt","macros","sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-std"] }
+
+[[test]]
+name = "subprocess"
+path = "tests/subprocess.rs"
+harness = false
