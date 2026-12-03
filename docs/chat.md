@@ -57,3 +57,21 @@ pins a versioned summary artifact with the covered range, source sessions,
 run sequences and original content digests. Session export and fork continue
 to use the original transcript. If the current input and compacted history
 cannot fit, the command fails before provider dispatch.
+
+A managed session starts with `tenon sessions create --workspace <ws_id>`.
+`tenon --config tenon.toml run --session <ses_id> --agent writer "text"`
+admits a queued turn and prints its run ID. On a local home,
+`tenon --config tenon.toml work --run <run_id>` executes that eligible turn.
+Omit `--run` to claim the oldest eligible request. The command prints JSON
+`null` when there is no eligible work. The runtime worker serves MLX and
+OpenRouter profiles whose agent tools list is empty. It respects the configured
+active-run limit, processes each session in admission order, and pins its
+registered workspace and profile revisions at dispatch.
+
+`tenon cancel <run_id>` records a cancellation request. During provider I/O
+the database remains available to the owning server or embedded client. If
+cancellation stops an opaque request after dispatch and before its receipt,
+the run enters `blocked_unknown` with its cancellation latch set. A process
+restart classifies an abandoned dispatch the same way. An interrupted run
+with a proven unsent effect can be requeued with
+`tenon --config tenon.toml resume <run_id>`.
