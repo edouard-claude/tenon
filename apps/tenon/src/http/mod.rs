@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod browser_auth;
+mod management;
 mod mcp;
 mod operator;
 mod runs;
@@ -374,6 +375,7 @@ fn router(api: Api, mcp: Router<Api>) -> Router {
         .merge(web::routes())
         .merge(runs::router())
         .merge(operator::router())
+        .merge(management::router())
         .route("/v1/workflows", get(workflows::list))
         .route(
             "/v1/workflows/{name}",

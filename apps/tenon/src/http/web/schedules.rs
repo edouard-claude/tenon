@@ -20,8 +20,9 @@ pub(super) fn routes() -> Router<Api> {
         .route("/schedules/{id}", get(detail).post(save))
 }
 
-fn failure(err: ScheduleStoreError) -> ApiError {
+pub(in crate::http) fn failure(err: ScheduleStoreError) -> ApiError {
     match err {
+        ScheduleStoreError::Request(e) => crate::http::runs::failure(e),
         ScheduleStoreError::Precondition => ApiError(
             StatusCode::CONFLICT,
             "stale_revision",

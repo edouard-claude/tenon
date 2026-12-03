@@ -877,3 +877,60 @@ fn authenticated_catalog_captures_compares_and_replays_selected_files() {
             && !page.contains("api/v1")
     );
 }
+
+#[test]
+fn scheduled_http_mutations_bind_keys_and_replay_original_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = tenon_store::Store::open(dir.path())
+        .unwrap()
+        .register_workspace(root.path(), "fixture")
+        .unwrap();
+    let server = Server::start_with(dir);
+    let workflow = server.put(WF, ("If-None-Match", "*"), KEY_A, &definition("review"));
+    assert_eq!(workflow.status, 201);
+    let mut input = json!({"workflow_revision":workflow.body["revision"],"workspace_id":workspace.id,
+        "inputs":{},"trigger":{"at":"2099-01-01T00:00:00Z"},"misfire":"latest","lookback_seconds":60,"enabled":false});
+    let post = |document: &Value| {
+        server.raw(
+            "POST",
+            "/v1/schedules",
+            &server.addr.to_string(),
+            &[
+                ("Authorization", CREDENTIAL),
+                ("Idempotency-Key", KEY_B),
+                ("Content-Type", "application/json"),
+            ],
+            &serde_json::to_vec(document).unwrap(),
+        )
+    };
+    let initial = post(&input);
+    assert_eq!(initial.status, 201, "{}", initial.body);
+    let id = initial.body["id"].as_str().unwrap();
+    let path = format!("/v1/schedules/{id}");
+    assert_eq!(post(&input).body, initial.body);
+    input["enabled"] = json!(true);
+    assert_eq!(post(&input).status, 409);
+    let expected = &initial.headers["etag"];
+    let updated = server.put(&path, ("If-Match", expected), KEY_C, &input);
+    assert_eq!(updated.status, 200);
+    assert_eq!(
+        server
+            .put(&path, ("If-Match", expected), KEY_C, &input)
+            .body,
+        updated.body
+    );
+    assert_eq!(
+        server
+            .put(&path, ("If-Match", expected), KEY_D, &input)
+            .status,
+        412
+    );
+    assert_eq!(server.get(&path).body, updated.body);
+    assert_eq!(
+        server.get("/v1/schedules?limit=1").body["items"],
+        json!([updated.body])
+    );
+    assert_eq!(server.get("/v1/doctor").body["journal"], "verified");
+    assert_eq!(server.get("/v1/audit").status, 200);
+}

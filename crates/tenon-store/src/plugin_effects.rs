@@ -444,7 +444,7 @@ pub(crate) fn apply_step(
             _ => return Err(Error::Invalid),
         }
     }
-    let close_delegation=delegated && matches!(step,Step::Deny|Step::Revoke);
+    let close_delegation = delegated && matches!(step, Step::Deny | Step::Revoke);
     match step {
         Step::Prepare => {
             let pins = json!({
@@ -625,7 +625,10 @@ pub(crate) fn apply_step(
         }
     }
     if close_delegation {
-        tx.execute("UPDATE codex_turns SET phase='unsent' WHERE seal=?1 AND phase IN ('new','bound')",[seal.digest()])?;
+        tx.execute(
+            "UPDATE codex_turns SET phase='unsent' WHERE seal=?1 AND phase IN ('new','bound')",
+            [seal.digest()],
+        )?;
     }
     Ok(())
 }

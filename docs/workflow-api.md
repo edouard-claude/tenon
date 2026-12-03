@@ -97,3 +97,16 @@ A contracted DAG has one terminal `verify` node. Its target is the contract's ve
 Use `workflow inspect RUN NODE` to inspect the candidate digest, verifier seal and current checkpoint. Authorize the exact candidate with `workflow verify RUN NODE --checkpoint DIGEST --generation G --ordinal N`. `workflow evidence RUN` exposes the latest report and its content-addressed criterion evidence. A contract accepts the candidate only when every mandatory criterion passes with evidence for this candidate and correction ordinal.
 
 If the correction budget permits another candidate, the node waits with the outstanding criterion IDs and evidence references. Submit a replacement using `workflow correct RUN NODE --checkpoint DIGEST --generation G --ordinal N --candidate-json JSON` and authorize its fresh verification checkpoint. The old candidate, criteria and proofs remain immutable. This correction path accepts an operator-supplied replacement. A lost verification receipt requires reconciliation.
+
+## Schedule API
+
+The authenticated operator can page through `GET /v1/schedules` and read
+`GET /v1/schedules/{id}`. Create a schedule with `POST /v1/schedules` and a
+fresh `Idempotency-Key`. Replace it with `PUT /v1/schedules/{id}`, the ETag
+in `If-Match`, and a new key. Replaying an identical keyed request returns
+the original representation even after a later edit.
+
+The browser console can create, edit, pause and enable schedules, and displays
+their recorded fires. The server executes enabled schedules under its queue
+and active-run limits. `GET /v1/audit` pages through journal metadata and
+`GET /v1/doctor` verifies projections and reports configured feature readiness.

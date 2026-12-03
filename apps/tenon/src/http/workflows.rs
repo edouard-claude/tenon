@@ -74,7 +74,7 @@ pub(super) fn check_name(name: &str) -> Result<()> {
         Err(invalid())
     }
 }
-fn snapshot(status: StatusCode, etag: &str, body: impl Serialize) -> Result<Response> {
+pub(super) fn snapshot(status: StatusCode, etag: &str, body: impl Serialize) -> Result<Response> {
     let etag = HeaderValue::from_str(&format!("\"{etag}\"")).map_err(|_| unavailable())?;
     let mut response = (status, Json(body)).into_response();
     response.headers_mut().insert(header::ETAG, etag);
@@ -199,7 +199,7 @@ pub(super) async fn put_layout(
 ) -> Result<Response> {
     put(api, name, WorkflowResource::Layout, request).await
 }
-fn precondition(headers: &HeaderMap, layout: bool) -> Result<Option<String>> {
+pub(super) fn precondition(headers: &HeaderMap, layout: bool) -> Result<Option<String>> {
     let current = single(headers, &header::IF_MATCH)?;
     let absent = single(headers, &header::IF_NONE_MATCH)?;
     match (current, absent) {

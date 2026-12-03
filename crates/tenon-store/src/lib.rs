@@ -141,6 +141,27 @@ impl Store {
         Ok(())
     }
 
+    /// Bounded operator audit metadata. Omit message contents and effect arguments.
+    pub fn audit_page(&self, after: u64, limit: usize) -> Result<Vec<serde_json::Value>, Error> {
+        if !(1..=101).contains(&limit) || after > i64::MAX as u64 {
+            return Err(Error::Invalid);
+        }
+        let mut stmt=self.connection.prepare(
+            "SELECT rowid,run_id,json_extract(envelope,'$.seq'),json_extract(envelope,'$.generation'),
+                    json_extract(envelope,'$.kind'),json_extract(envelope,'$.at'),json_extract(envelope,'$.effect_id')
+             FROM events WHERE rowid>?1 ORDER BY rowid LIMIT ?2")?;
+        let rows = stmt.query_map(rusqlite::params![after as i64, limit as u8], |row| {
+            let id: i64 = row.get(0)?;
+            Ok(
+                serde_json::json!({"id":id.to_string(),"run_id":row.get::<_,String>(1)?,
+                "seq":row.get::<_,String>(2)?,"generation":row.get::<_,String>(3)?,
+                "kind":row.get::<_,String>(4)?,"at":row.get::<_,String>(5)?,
+                "effect_id":row.get::<_,Option<String>>(6)?}),
+            )
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn verify_projections(&self) -> Result<(), Error> {
         journal::verify(&self.connection)
     }

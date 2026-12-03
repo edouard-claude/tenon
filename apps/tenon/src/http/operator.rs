@@ -49,7 +49,7 @@ impl Api {
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Page {
+pub(super) struct Page {
     limit: Option<u8>,
     cursor: Option<String>,
 }
@@ -62,7 +62,7 @@ fn cursor_mac(api: &Api, scope: &str, last: &str) -> Hmac<Sha256> {
     sig
 }
 impl Page {
-    fn bounds(&self, api: &Api, scope: &str) -> Result<(usize, Option<String>)> {
+    pub(super) fn bounds(&self, api: &Api, scope: &str) -> Result<(usize, Option<String>)> {
         let n = self.limit.unwrap_or(50);
         if !(1..=100).contains(&n) {
             return Err(invalid());
@@ -82,7 +82,12 @@ impl Page {
         Ok((n.into(), Some(last.into())))
     }
 }
-fn page(api: &Api, scope: &str, mut items: Vec<Value>, limit: usize) -> Json<Value> {
+pub(super) fn encode_cursor(api: &Api, scope: &str, last: &str) -> String {
+    let mut bytes = last.as_bytes().to_vec();
+    bytes.extend_from_slice(&cursor_mac(api, scope, last).finalize().into_bytes());
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+pub(super) fn page(api: &Api, scope: &str, mut items: Vec<Value>, limit: usize) -> Json<Value> {
     let has_next = items.len() > limit;
     items.truncate(limit);
     let mut v = json!({"items":items});
@@ -92,9 +97,7 @@ fn page(api: &Api, scope: &str, mut items: Vec<Value>, limit: usize) -> Json<Val
             .and_then(|a| a.last())
             .and_then(|i| i["id"].as_str())
     {
-        let mut bytes = last.as_bytes().to_vec();
-        bytes.extend_from_slice(&cursor_mac(api, scope, last).finalize().into_bytes());
-        v["next_cursor"] = json!(URL_SAFE_NO_PAD.encode(bytes));
+        v["next_cursor"] = json!(encode_cursor(api, scope, last));
     }
     Json(v)
 }

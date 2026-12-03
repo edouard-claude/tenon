@@ -26,6 +26,8 @@ static SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
 
 #[derive(Debug, Error)]
 pub enum ScheduleStoreError {
+    #[error(transparent)]
+    Request(#[from] crate::runs::RunError),
     #[error("invalid schedule at {0}")]
     Invalid(String),
     #[error("schedule or pinned workflow revision not found")]
@@ -257,6 +259,47 @@ fn plan(db: &Connection, head: &Head, now: DateTime<Utc>) -> Result<Plan, Schedu
     ))
 }
 
+fn create_record(
+    db: &Connection,
+    id: &ScheduleId,
+    definition: &ScheduleDefinition,
+    principal: &PrincipalId,
+    now: DateTime<Utc>,
+) -> Result<ScheduleView, ScheduleStoreError> {
+    let revision = publish(db, id, definition)?;
+    db.execute(
+        "INSERT INTO schedules(id,revision,principal,cursor_utc) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(id) DO NOTHING",
+        params![id.as_str(), revision, principal.as_str(), now.to_rfc3339()],
+    )?;
+    let current = head(db, id)?;
+    if current.principal != *principal || current.view.revision != revision {
+        return Err(ScheduleStoreError::Precondition);
+    }
+    Ok(current.view)
+}
+
+fn replace_record(
+    db: &Connection,
+    id: &ScheduleId,
+    expected: &str,
+    definition: &ScheduleDefinition,
+    now: DateTime<Utc>,
+) -> Result<ScheduleView, ScheduleStoreError> {
+    let current = head(db, id)?;
+    if current.view.revision != expected {
+        return Err(ScheduleStoreError::Precondition);
+    }
+    let revision = publish(db, id, definition)?;
+    if revision != expected {
+        db.execute(
+            "UPDATE schedules SET revision=?2,cursor_utc=?3 WHERE id=?1",
+            params![id.as_str(), revision, current.cursor.max(now).to_rfc3339()],
+        )?;
+    }
+    Ok(head(db, id)?.view)
+}
+
 impl Store {
     pub fn create_schedule(
         &mut self,
@@ -281,21 +324,45 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let revision = publish(&tx, id, definition)?;
-        tx.execute(
-            "INSERT INTO schedules(id,revision,principal,cursor_utc) VALUES(?1,?2,?3,?4)
-             ON CONFLICT(id) DO NOTHING",
-            params![id.as_str(), revision, principal.as_str(), now.to_rfc3339()],
-        )?;
-        let current = head(&tx, id)?;
-        if current.principal != *principal || current.view.revision != revision {
-            return Err(ScheduleStoreError::Precondition);
-        }
-        let view = current.view;
+        let view = create_record(&tx, id, definition, principal, now)?;
         tx.commit()?;
         Ok(view)
     }
 
+    /// Atomically journal the outcome of a keyed operator API mutation with the revision.
+    pub fn mutate_schedule(
+        &mut self,
+        replace: Option<(&ScheduleId, &str)>,
+        key: &str,
+        definition: &ScheduleDefinition,
+        now: DateTime<Utc>,
+    ) -> Result<Value, ScheduleStoreError> {
+        let authority = crate::runs::Authority::local(self)?;
+        let (method, path) = match replace {
+            None => ("POST", String::from("/v1/schedules")),
+            Some((id, _)) => ("PUT", format!("/v1/schedules/{}", id.as_str())),
+        };
+        let hash = crate::runs::fingerprint(&(method, &path, replace.map(|(_, r)| r), definition))?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(reply) = crate::runs::cached(&tx, &authority, &path, key, &hash)? {
+            return Ok(reply);
+        }
+        let view = match replace {
+            Some((id, expected)) => replace_record(&tx, id, expected, definition, now)?,
+            None => {
+                let id = format!("sch_{}", ulid::Ulid::new())
+                    .parse()
+                    .map_err(|_| ScheduleStoreError::Inconsistent)?;
+                create_record(&tx, &id, definition, &authority.principal, now)?
+            }
+        };
+        let body = serde_json::to_value(view)?;
+        crate::runs::remember(&tx, &authority, &path, key, &hash, &body)?;
+        tx.commit()?;
+        Ok(body)
+    }
     pub fn schedule(&self, id: &ScheduleId) -> Result<ScheduleView, ScheduleStoreError> {
         Ok(head(&self.connection, id)?.view)
     }
@@ -337,18 +404,7 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = head(&tx, id)?;
-        if current.view.revision != expected {
-            return Err(ScheduleStoreError::Precondition);
-        }
-        let revision = publish(&tx, id, definition)?;
-        if revision != expected {
-            tx.execute(
-                "UPDATE schedules SET revision=?2,cursor_utc=?3 WHERE id=?1",
-                params![id.as_str(), revision, current.cursor.max(now).to_rfc3339()],
-            )?;
-        }
-        let view = head(&tx, id)?.view;
+        let view = replace_record(&tx, id, expected, definition, now)?;
         tx.commit()?;
         Ok(view)
     }

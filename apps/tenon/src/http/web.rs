@@ -21,7 +21,7 @@ use tenon_store::definitions::{DefinitionError, WorkflowResource};
 
 mod catalog;
 mod live;
-mod schedules;
+pub(super) mod schedules;
 use live::LiveRun;
 
 type Result<T> = std::result::Result<T, ApiError>;
