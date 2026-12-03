@@ -301,3 +301,33 @@ fn persist_result(
         }
     }
 }
+
+pub use tenon_store::plugin_effects::{ApprovalChoice, ApproveRequest};
+
+pub fn pending_approval(
+    store: &mut Store,
+    id: &tenon_core::RunId,
+) -> Result<Option<Value>, tenon_store::runs::RunError> {
+    use tenon_store::runs::{Authority, RunError};
+    let view = store.run_view(&Authority::local(store)?, id)?;
+    let Some(digest) = store.pending_plugin_seal(id)? else {
+        return Ok(None);
+    };
+    let seal = read_seal(store, &digest).map_err(|_| RunError::Denied)?;
+    if &seal.effect().run_id != id {
+        return Err(RunError::Denied);
+    }
+    let details = status(store, &digest).map_err(|_| RunError::Unavailable)?;
+    Ok(Some(
+        json!({"approval_id":tenon_store::plugin_effects::approval_id(&seal),"expected_seq":view.last_seq,"seal":digest,"effect":details["effect"],"input":details["input"],"limits":details["limits"]}),
+    ))
+}
+pub fn decide_run(
+    store: &mut Store,
+    id: &tenon_core::RunId,
+    request: &ApproveRequest,
+    key: &str,
+) -> Result<tenon_store::runs::RunView, tenon_store::runs::RunError> {
+    let seal = read_seal(store, &request.seal).map_err(|_| tenon_store::runs::RunError::Denied)?;
+    store.approve_plugin_run(id, &seal, request, key)
+}

@@ -199,7 +199,7 @@ fn identity(db: &Connection, id: &RunId) -> Result<Identity, RunError> {
         config_revision,
     })
 }
-fn view(db: &Connection, id: &RunId, auth: &Authority) -> Result<RunView, RunError> {
+pub(crate) fn view(db: &Connection, id: &RunId, auth: &Authority) -> Result<RunView, RunError> {
     let p = journal::projection(db, id.as_str())?;
     let state = p.state.ok_or(RunError::NotFound)?;
     let ident = identity(db, id)?;
@@ -216,10 +216,10 @@ fn view(db: &Connection, id: &RunId, auth: &Authority) -> Result<RunView, RunErr
 fn key_valid(key: &str) -> bool {
     (22..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
 }
-fn fingerprint(body: &impl Serialize) -> Result<String, RunError> {
+pub(crate) fn fingerprint(body: &impl Serialize) -> Result<String, RunError> {
     Ok(format!("{:x}", Sha256::digest(serde_jcs::to_vec(body)?)))
 }
-fn cached<T: DeserializeOwned>(
+pub(crate) fn cached<T: DeserializeOwned>(
     db: &Connection,
     auth: &Authority,
     operation: &str,
@@ -245,7 +245,7 @@ fn cached<T: DeserializeOwned>(
         None => Ok(None),
     }
 }
-fn remember(
+pub(crate) fn remember(
     db: &Connection,
     auth: &Authority,
     operation: &str,

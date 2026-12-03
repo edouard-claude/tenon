@@ -51,7 +51,8 @@ impl Store {
 
     pub fn publish_fork(&mut self, fork: &FrozenSession) -> Result<(), Error> {
         let info = &fork.lineage;
-        let changes = self.connection.execute(
+        let tx = self.connection.transaction()?;
+        let changes = tx.execute(
             "INSERT INTO session_forks(session_id,source_session,source_run,source_seq,checkpoint,agent,snapshot)
              SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS
              (SELECT 1 FROM views WHERE collection='message' AND json_extract(value,'$.session_id')=?1)",
@@ -59,6 +60,8 @@ impl Store {
         if changes != 1 {
             return Err(Error::Invalid);
         }
+        tx.execute("INSERT INTO managed_sessions(id, workspace,title) SELECT ?1, workspace,title FROM managed_sessions WHERE id=?2",params![info.session_id.as_str(),info.source_session.as_str()])?;
+        tx.commit()?;
         Ok(())
     }
 
