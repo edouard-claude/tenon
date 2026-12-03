@@ -616,3 +616,215 @@ wall_seconds=20
         workflow::advance_with_config(&mut db.lock().unwrap(), &parent, None, Some(&cfg)).unwrap();
     assert_eq!(view["state"], "blocked_unknown");
 }
+
+#[test]
+fn contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let rules = tmp.path().join("rules.json");
+    fs::write(&rules,json!({"version":1,"verifier":"json_pointer_equals","criteria":{"expected":{"pointer":"/answer","equals":true}}}).to_string()).unwrap();
+    let verifier = run(
+        &home,
+        &["contract", "verifier-revision", rules.to_str().unwrap()],
+    );
+    let contract = json!({"version":1,"verifier":"json_pointer_equals","verifier_revision":verifier["verifier_revision"],
+        "criteria":[{"id":"expected","mandatory":true,"description":"answer must be true","evidence_schema":"tenon.pointer-equality-evidence.v1"}],"max_corrections":1});
+    let file = tmp.path().join("contract.json");
+    fs::write(&file, contract.to_string()).unwrap();
+    let contract = run(
+        &home,
+        &[
+            "contract",
+            "publish",
+            file.to_str().unwrap(),
+            "--rules",
+            rules.to_str().unwrap(),
+        ],
+    );
+    let def = json!({"version":1,"id":"verify","contract_revision":contract["contract_revision"],"max_parallel":1,
+        "nodes":[{"id":"check","kind":"verify","target":"json_pointer_equals","inputs":{"candidate":{"input_pointer":""}}}],"edges":[]});
+    let (home, ws, revision) = setup(tmp.path(), &def);
+    let start = |input: &str| {
+        run(
+            &home,
+            &[
+                "workflow",
+                "run",
+                "verify",
+                "--revision",
+                &revision,
+                "--workspace",
+                &ws,
+                "--inputs",
+                input,
+            ],
+        )
+    };
+    let decide = |id: &str, checkpoint: &str| {
+        run(
+            &home,
+            &[
+                "workflow",
+                "verify",
+                id,
+                "check",
+                "--generation",
+                "1",
+                "--ordinal",
+                "1",
+                "--checkpoint",
+                checkpoint,
+            ],
+        )
+    };
+    let correct = |id: &str, checkpoint: &str, candidate: &str| {
+        run(
+            &home,
+            &[
+                "workflow",
+                "correct",
+                id,
+                "check",
+                "--generation",
+                "1",
+                "--ordinal",
+                "1",
+                "--checkpoint",
+                checkpoint,
+                "--candidate-json",
+                candidate,
+            ],
+        )
+    };
+    for (replacement, expected) in [
+        (r#"{"answer":true}"#, "succeeded"),
+        (r#"{"answer":false}"#, "failed"),
+    ] {
+        let initial = start("{}");
+        let id = initial["run_id"].as_str().unwrap();
+        let checkpoint = initial["nodes"]["check"]["verification_ref"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !raw(
+                &home,
+                &[
+                    "workflow",
+                    "gate",
+                    id,
+                    "check",
+                    "grant",
+                    "--ordinal",
+                    "1",
+                    "--generation",
+                    "1"
+                ]
+            )
+            .status
+            .success()
+        );
+        let waiting = decide(id, checkpoint);
+        let proof = run(&home, &["workflow", "evidence", id]);
+        assert_eq!(proof["report"]["criteria"][0]["status"], "inconclusive");
+        assert_eq!(
+            proof["report"]["contract_revision"],
+            contract["contract_revision"]
+        );
+        let first_candidate = proof["report"]["candidate_ref"].clone();
+        let ptr = waiting["nodes"]["check"]["verification_ref"]
+            .as_str()
+            .unwrap();
+        let inspected = run(&home, &["workflow", "inspect", id, "check"]);
+        assert_eq!(
+            inspected["verification"]["outstanding"],
+            json!(["expected"])
+        );
+        assert_eq!(
+            inspected["verification"]["evidence_refs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            !raw(
+                &home,
+                &[
+                    "workflow",
+                    "verify",
+                    id,
+                    "check",
+                    "--generation",
+                    "1",
+                    "--ordinal",
+                    "1",
+                    "--checkpoint",
+                    checkpoint
+                ]
+            )
+            .status
+            .success()
+        );
+        let replacement = correct(id, ptr, replacement);
+        let fresh = replacement["nodes"]["check"]["verification_ref"]
+            .as_str()
+            .unwrap();
+        assert_ne!(fresh, checkpoint);
+        let result = decide(id, fresh);
+        assert_eq!(result["state"], expected);
+        let proof = run(&home, &["workflow", "evidence", id]);
+        assert_ne!(proof["report"]["candidate_ref"], first_candidate);
+        assert_eq!(proof["report"]["correction_ordinal"], "1");
+        let digest = proof["report"]["criteria"][0]["evidence_refs"][0]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            proof["evidence"][digest]["candidate_ref"],
+            proof["report"]["candidate_ref"]
+        );
+        assert_eq!(
+            proof["evidence"][digest]["verifier_revision"],
+            verifier["verifier_revision"]
+        );
+        if expected == "succeeded" {
+            assert_eq!(
+                run(&home, &["workflow", "inspect", id, "check"])["output"],
+                json!({"answer":true})
+            );
+        }
+    }
+    let lost = start(r#"{"answer":true}"#);
+    let id = lost["run_id"].as_str().unwrap();
+    let checkpoint = lost["nodes"]["check"]["verification_ref"].as_str().unwrap();
+    let verify = [
+        "workflow",
+        "verify",
+        id,
+        "check",
+        "--generation",
+        "1",
+        "--ordinal",
+        "1",
+        "--checkpoint",
+        checkpoint,
+    ];
+    let db = rusqlite::Connection::open(home.join("tenon.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER lost_verifier_receipt BEFORE INSERT ON events WHEN json_extract(NEW.envelope,'$.kind')='verification.result' BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END;").unwrap();
+    assert!(!raw(&home, &verify).status.success());
+    db.execute_batch("DROP TRIGGER lost_verifier_receipt")
+        .unwrap();
+    let after_restart = run(&home, &["workflow", "advance", id]);
+    assert_eq!(after_restart["state"], "blocked_unknown");
+    assert_eq!(after_restart["nodes"]["check"]["phase"], "blocked_unknown");
+    assert!(!raw(&home, &verify).status.success());
+    let claims: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE run_id=?1
+         AND json_extract(envelope,'$.data.reason')='deterministic_verifier'
+         AND json_extract(envelope,'$.data.to')='dispatching'",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(claims, 1);
+}

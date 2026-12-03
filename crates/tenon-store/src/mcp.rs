@@ -133,8 +133,8 @@ impl Store {
     }
     pub fn mcp_revoke(&mut self, name: &str, expected: &str) -> Result<ConnectionInfo, Error> {
         if self.connection.execute(
-            "UPDATE mcp_connections SET enabled=0,catalog_ref=NULL WHERE name=?1 AND epoch=?2",
-            params![name, expected],
+            "UPDATE mcp_connections SET enabled=0,catalog_ref=NULL,epoch=?3 WHERE name=?1 AND epoch=?2",
+            params![name, expected,ulid::Ulid::new().to_string()],
         )? != 1
         {
             return Err(Error::Stale);

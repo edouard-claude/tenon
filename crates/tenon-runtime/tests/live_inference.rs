@@ -39,18 +39,51 @@ fn configured_provider_streams_text_and_one_complete_tool_call() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut streamed=String::new();
-        let request=Request{messages:vec![Message::User{content:"Reply with exactly OK. /no_think".into()}],tools:vec![],max_output_tokens:256};
-        let completed=client.complete(&request,token.as_deref(),|text|streamed.push_str(text)).await.unwrap();
-        assert!(!streamed.trim().is_empty() && streamed==completed.text && completed.calls.is_empty(),"incomplete text stream");
-        println!("text profile={id} model={} usage_present={}",model.model,completed.usage.is_some());
-        let tool=Tool{name:"echo".into(),description:"Return the supplied text.".into(),parameters:json!({"type":"object","properties":{"text":{"type":"string","enum":["tenon"]}},"required":["text"],"additionalProperties":false})};
-        let request=Request{messages:vec![Message::System{content:"Use the supplied tool when asked. Produce exactly one function call and no prose.".into()},Message::User{content:"Call echo now with text equal to tenon. /no_think".into()}],tools:vec![tool],max_output_tokens:512};
-        let completed=client.complete(&request,token.as_deref(),|_|{}).await.unwrap();
-        assert_eq!(completed.finish,FinishReason::ToolCalls);
-        assert_eq!(completed.calls.len(),1);
-        let call=&completed.calls[0];
-        assert_eq!(call.name,"echo");assert_eq!(call.arguments.get("text"),Some(&json!("tenon")));
-        println!("tool profile={id} model={} usage_present={} calls=1",model.model,completed.usage.is_some());
+        let mut streamed = String::new();
+        let request = Request {
+            messages: vec![Message::User {
+                content: "Reply with exactly OK. /no_think".into(),
+            }],
+            tools: vec![],
+            max_output_tokens: 256,
+        };
+        let completed = client
+            .complete(&request, token.as_deref(), |text| streamed.push_str(text))
+            .await
+            .unwrap();
+        assert!(!streamed.trim().is_empty());
+        assert_eq!(streamed, completed.text);
+        assert!(completed.calls.is_empty());
+        println!("text profile={id} model={} usage_present={}", model.model, completed.usage.is_some());
+
+        let tool = Tool {
+            name: "echo".into(),
+            description: "Return the supplied text.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"text": {"type": "string", "enum": ["tenon"]}},
+                "required": ["text"],
+                "additionalProperties": false
+            }),
+        };
+        let request = Request {
+            messages: vec![
+                Message::System {
+                    content: "You are a helpful assistant. Use the provided functions to answer requests.".into(),
+                },
+                Message::User {
+                    content: "Please use the echo function to send the text tenon.".into(),
+                },
+            ],
+            tools: vec![tool],
+            max_output_tokens: 512,
+        };
+        let completed = client.complete(&request, token.as_deref(), |_| {}).await.unwrap();
+        assert_eq!(completed.finish, FinishReason::ToolCalls);
+        assert_eq!(completed.calls.len(), 1);
+        let call = &completed.calls[0];
+        assert_eq!(call.name, "echo");
+        assert_eq!(call.arguments.get("text"), Some(&json!("tenon")));
+        println!("tool profile={id} model={} usage_present={} calls=1", model.model, completed.usage.is_some());
     });
 }

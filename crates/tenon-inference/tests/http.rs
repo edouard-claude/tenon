@@ -107,7 +107,34 @@ async fn streams_text_and_interleaved_tool_fragments() {
     assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1"));
     assert!(!headers.to_lowercase().contains("authorization"));
     assert_eq!(sent["stream"], true);
+    assert_eq!(sent["stream_options"]["include_usage"], true);
     assert_eq!(sent["tools"][0]["function"]["name"], "lookup");
+}
+
+#[tokio::test]
+async fn repeated_terminal_choice_can_report_usage_only() {
+    for (text, reason, valid) in [
+        ("", "stop", true),
+        ("late", "stop", false),
+        ("", "length", false),
+    ] {
+        let usage = json!({"prompt_tokens":5,"completion_tokens":3,"total_tokens":8});
+        let tail = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":text},"finish_reason":reason}],"usage":usage});
+        let mut body = frame(json!({"content":"ok"}), json!("stop"));
+        body.push_str(&format!("data: {tail}\n\ndata: [DONE]\n\n"));
+        let (base, server) = fixture(200, SSE, &body).await;
+        let answer = mlx(&base, Limits::default())
+            .complete(&request(), None, |_| {})
+            .await;
+        if valid {
+            let answer = answer.unwrap();
+            assert_eq!(answer.text, "ok");
+            assert_eq!(answer.usage.unwrap().total_tokens, 8);
+        } else {
+            assert_eq!(answer.unwrap_err().class, FailureClass::ProtocolError);
+        }
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]

@@ -12,4 +12,5 @@ pub mod workflow;
 
 pub mod checkpoints;
 
+pub mod contracts;
 pub mod diagnostics;

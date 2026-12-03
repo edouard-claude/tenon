@@ -8,6 +8,20 @@ use tenon_store::{
 
 #[derive(Subcommand)]
 pub(super) enum WorkflowCommand {
+    /// Authorize the displayed verifier checkpoint for this exact candidate and generation.
+    Verify {
+        #[command(flatten)]
+        check: VerificationArgs,
+    },
+    /// Supply a corrected candidate requested by the current verification report.
+    Correct {
+        #[command(flatten)]
+        check: VerificationArgs,
+        #[arg(long)]
+        candidate_json: String,
+    },
+    /// Read the latest report and its immutable criterion evidence.
+    Evidence { run: tenon_core::RunId },
     /// Admit and advance the exact published workflow revision.
     Run {
         id: String,
@@ -70,6 +84,17 @@ pub(super) enum WorkflowCommand {
     },
 }
 
+#[derive(clap::Args)]
+pub(super) struct VerificationArgs {
+    run: tenon_core::RunId,
+    node: String,
+    #[arg(long)]
+    generation: String,
+    #[arg(long)]
+    ordinal: u8,
+    #[arg(long)]
+    checkpoint: String,
+}
 #[derive(Clone, clap::ValueEnum)]
 pub(super) enum GateAction {
     Grant,
@@ -121,6 +146,21 @@ pub(super) fn execute(
 ) -> Result<(), (u8, String)> {
     let store = || Store::open(home).map_err(|error| (4, error.to_string()));
     match command {
+        WorkflowCommand::Verify { check } => verify(store()?, check, None, cfg),
+        WorkflowCommand::Correct {
+            check,
+            candidate_json,
+        } => {
+            if candidate_json.len() > 64 << 10 {
+                return Err((2, "candidate exceeds 64 KiB".into()));
+            }
+            let candidate = tenon_protocol::json::parse_strict(candidate_json.as_bytes())
+                .map_err(|e| (2, e.to_string()))?;
+            verify(store()?, check, Some(candidate), cfg)
+        }
+        WorkflowCommand::Evidence { run } => print_json(
+            &tenon_runtime::workflow::verify::evidence(&store()?, &run).map_err(runtime_error)?,
+        ),
         WorkflowCommand::Run {
             id,
             revision,
@@ -215,6 +255,9 @@ fn drive(
     use std::sync::{Arc, Mutex};
     // No live worker can share this CLI's exclusively owned home at entry.
     store
+        .recover_abandoned_verifier(run)
+        .map_err(|e| (4, e.to_string()))?;
+    store
         .recover_abandoned_children(run)
         .map_err(|e| (e.exit_code(), e.to_string()))?;
     let db = Arc::new(Mutex::new(store));
@@ -252,4 +295,32 @@ fn drive(
             return print_json(&status);
         }
     }
+}
+
+fn verify(
+    mut store: Store,
+    args: VerificationArgs,
+    candidate: Option<serde_json::Value>,
+    cfg: Option<&tenon_runtime::config::ConfigRevision>,
+) -> Result<(), (u8, String)> {
+    use tenon_runtime::workflow::verify::{Check, decide};
+    store
+        .recover_abandoned_verifier(&args.run)
+        .map_err(|e| (4, e.to_string()))?;
+    decide(
+        &mut store,
+        Check {
+            run: &args.run,
+            node: &args.node,
+            generation: args
+                .generation
+                .try_into()
+                .map_err(|s: &str| (2, s.to_owned()))?,
+            ordinal: args.ordinal,
+            checkpoint: &args.checkpoint,
+        },
+        candidate,
+    )
+    .map_err(runtime_error)?;
+    drive(store, &args.run, None, cfg)
 }

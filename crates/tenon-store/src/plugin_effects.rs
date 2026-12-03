@@ -107,6 +107,9 @@ impl Store {
     }
 
     pub fn plugin_effect_state(&self, seal: &SealedEffect) -> Result<Value, Error> {
+        self.sealed_effect_state(seal)
+    }
+    pub fn sealed_effect_state(&self, seal: &SealedEffect) -> Result<Value, Error> {
         let e = seal.effect();
         let row: String = self
             .connection

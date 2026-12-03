@@ -3,11 +3,17 @@ use serde::{Serialize, Serializer, ser::SerializeSeq};
 use std::io::{self, Write};
 
 #[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+#[derive(Serialize)]
 struct Wire<'a> {
     model: &'a str,
     messages: &'a [Message],
     max_tokens: u32,
     stream: bool,
+    stream_options: StreamOptions,
     #[serde(
         serialize_with = "functions",
         skip_serializing_if = "<[Tool]>::is_empty"
@@ -56,6 +62,9 @@ pub(super) fn encode(model: &str, request: &Request, limit: usize) -> Result<Vec
         messages: &request.messages,
         max_tokens: request.max_output_tokens,
         stream: true,
+        stream_options: StreamOptions {
+            include_usage: true,
+        },
         tools: &request.tools,
     };
     let mut dst = LimitedBytes {

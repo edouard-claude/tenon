@@ -25,14 +25,18 @@ fn descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore() {
         db.mcp_publish(&granted, &second).unwrap().catalog_ref,
         registered.catalog_ref
     );
-    db.mcp_revoke("local", &granted.epoch).unwrap();
+    let revoked = db.mcp_revoke("local", &granted.epoch).unwrap();
     assert!(db.mcp_catalog("local").is_err());
     assert!(matches!(
         db.mcp_publish(&granted, &first),
         Err(Error::Stale)
     ));
+    assert!(matches!(
+        db.mcp_register("local", &def, Some(&granted.epoch)),
+        Err(Error::Stale)
+    ));
     let new = db
-        .mcp_register("local", &def, Some(&granted.epoch))
+        .mcp_register("local", &def, Some(&revoked.epoch))
         .unwrap();
     assert_ne!(new.epoch, granted.epoch);
     assert_eq!(new.revision, granted.revision);

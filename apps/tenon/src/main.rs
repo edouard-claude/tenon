@@ -257,7 +257,17 @@ enum ProfileCommand {
 
 #[derive(Subcommand)]
 enum ContractCommand {
-    Validate { path: PathBuf },
+    VerifierRevision {
+        rules: PathBuf,
+    },
+    Publish {
+        path: PathBuf,
+        #[arg(long)]
+        rules: PathBuf,
+    },
+    Validate {
+        path: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -591,6 +601,26 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 .verify_projections()
                 .map_err(|error| (4, error.to_string()))?;
             print_json(&tenon_runtime::diagnostics::report(revision.as_ref()))?;
+        }
+        Command::Contract {
+            command: ContractCommand::VerifierRevision { rules },
+        } => {
+            let revision =
+                tenon_runtime::contracts::verifier_revision(&read_definition_bytes(&rules)?)
+                    .map_err(|e| (2, e.to_string()))?;
+            print_json(&serde_json::json!({"verifier_revision":revision}))?;
+        }
+        Command::Contract {
+            command: ContractCommand::Publish { path, rules },
+        } => {
+            print_json(
+                &tenon_runtime::contracts::publish(
+                    &mut open()?,
+                    &read_definition_bytes(&path)?,
+                    &read_definition_bytes(&rules)?,
+                )
+                .map_err(|e| (2, e.to_string()))?,
+            )?;
         }
         Command::Contract {
             command: ContractCommand::Validate { path },

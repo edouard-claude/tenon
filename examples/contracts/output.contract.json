@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "verifier": "json_schema",
+  "verifier_revision": "2041e1ee5e8086d47ac2524984bc31eac06fe267cdf4b11590f2bb9f4cdfd5ea",
+  "criteria": [
+    {
+      "id": "expected_output",
+      "description": "Output contains a non-empty answer string.",
+      "mandatory": true,
+      "evidence_schema": "tenon.json-schema-evidence.v1"
+    }
+  ],
+  "max_corrections": 1
+}
