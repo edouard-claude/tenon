@@ -7,14 +7,14 @@ publish.workspace = true
 
 [dependencies]
 tokio-rustls = { version="0.26", default-features=false, features=["ring","tls12"] }
-url = "2"
+url = "2.5.9"
 tempfile = "3"
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tenon-plugin = { path="../../crates/tenon-plugin" }
 rustix = { version="1", features=["fs","process","termios"] }
 tenon-mcp = { path = "../../crates/tenon-mcp" }
-askama = "0.14"
+askama = { version = "0.14", default-features = false, features = ["derive", "std"] }
 getrandom = "0.3"
 serde_urlencoded = "0.7"
 axum = { version = "0.8", default-features = false, features = ["json", "query", "multipart", "http1", "tokio"] }
