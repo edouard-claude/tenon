@@ -116,7 +116,7 @@ pub async fn run_one(
     config_path: PathBuf,
     run: Option<RunId>,
 ) -> Result<Option<RunView>> {
-    let mut turn = match access(store.clone(), move |db| {
+    let turn = match access(store.clone(), move |db| {
         claim(db, &config_path, run.as_ref())
     })
     .await?
@@ -125,6 +125,10 @@ pub async fn run_one(
         Work::Rejected(view) => return Ok(Some(view)),
         Work::Dispatch(turn) => turn,
     };
+    Ok(Some(dispatch(store, *turn).await?))
+}
+
+async fn dispatch(store: Shared, mut turn: chat::Prepared) -> Result<RunView> {
     let (id, generation) = turn.fence();
     let id = id.clone();
     let cancelled = turn.uncertain("cancelled after dispatch without receipt");
@@ -152,7 +156,7 @@ pub async fn run_one(
         if matches!(view.state, RunState::Running | RunState::Cancelling) {
             return Err(WorkerError::Unavailable);
         }
-        Ok(Some(view))
+        Ok(view)
     })
     .await
 }
@@ -161,11 +165,23 @@ pub async fn run_one(
 /// leaves durable recovery evidence. Call Store::recover_now once at home startup.
 pub fn spawn_worker(store: Shared, config_path: PathBuf) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut active = tokio::task::JoinSet::new();
         loop {
-            match run_one(store.clone(), config_path.clone(), None).await {
-                Ok(Some(_)) => continue,
-                Ok(None) => tokio::time::sleep(Duration::from_millis(250)).await,
-                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            // Reap completed tasks even if the input queue stays nonempty.
+            while active.try_join_next().is_some() {}
+            let path = config_path.clone();
+            let idle = match access(store.clone(), move |db| claim(db, &path, None)).await {
+                Ok(Work::Dispatch(turn)) => {
+                    active.spawn(dispatch(store.clone(), *turn));
+                    continue;
+                }
+                Ok(Work::Rejected(_)) => continue,
+                Ok(Work::Idle) => Duration::from_millis(250),
+                Err(_) => Duration::from_secs(1),
+            };
+            tokio::select! {
+                _=tokio::time::sleep(idle)=>{},
+                _=active.join_next(),if !active.is_empty()=>{},
             }
         }
     })

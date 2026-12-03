@@ -34,6 +34,8 @@ async fn setup() -> Fixture {
         &config,
         format!(
             r#"version=1
+[limits]
+max_runs=2
 [models.test]
 kind="mlx"
 model="sample"
@@ -201,18 +203,85 @@ async fn replacing_workspace_or_configuration_denies_work_before_provider_io() {
             .unwrap()
             .unwrap();
         assert_eq!(view.state, RunState::Failed);
-        let db = f.store.lock().unwrap();
-        let events = db.events_after(&f.id, Default::default(), 20).unwrap();
-        assert!(events.iter().all(|e| e.kind != "effect.transition"));
-        assert_eq!(
-            events.last().unwrap().data["reason"],
-            Value::from("authority_denied")
-        );
-        drop(db);
+        {
+            let db = f.store.lock().unwrap();
+            let events = db.events_after(&f.id, Default::default(), 20).unwrap();
+            assert!(events.iter().all(|e| e.kind != "effect.transition"));
+            assert_eq!(
+                events.last().unwrap().data["reason"],
+                Value::from("authority_denied")
+            );
+        }
         assert!(
             timeout(Duration::from_millis(150), f.listener.accept())
                 .await
                 .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn worker_loop_reserves_global_capacity_and_releases_it_after_settlement() {
+    let f = setup().await;
+    let mut ids = vec![f.id.clone()];
+    {
+        let mut db = f.store.lock().unwrap();
+        let ws = db.register_workspace(&f.project, "sample").unwrap();
+        let rev = ConfigRevision::load(&f.config).unwrap();
+        let auth = Authority::local(&db).unwrap();
+        let mut service = RunService::new(&mut db, &auth, Some(&rev));
+        for _ in 0..2 {
+            let s = service
+                .start_session(
+                    StartSession {
+                        workspace_id: ws.id.clone(),
+                        title: None,
+                    },
+                    &request_key(),
+                )
+                .unwrap();
+            let v = service
+                .start_run(
+                    StartRun {
+                        session_id: s.id,
+                        agent: "writer".into(),
+                        input: "hi again".into(),
+                        contract_revision: None,
+                    },
+                    &request_key(),
+                )
+                .unwrap();
+            ids.push(v.id);
+        }
+    }
+    let worker = tenon_runtime::worker::spawn_worker(f.store.clone(), f.config.clone());
+    let _a = request_arrived(&f.listener).await;
+    let _b = request_arrived(&f.listener).await;
+    assert!(
+        timeout(Duration::from_millis(300), f.listener.accept())
+            .await
+            .is_err()
+    );
+    {
+        let mut db = f.store.lock().unwrap();
+        let auth = Authority::local(&db).unwrap();
+        let mut service = RunService::new(&mut db, &auth, None);
+        let v = service.status(&ids[0]).unwrap();
+        assert_eq!(v.state, RunState::Running);
+        assert_eq!(service.status(&ids[1]).unwrap().state, RunState::Running);
+        assert_eq!(service.status(&ids[2]).unwrap().state, RunState::Queued);
+        service.cancel(&v.id, v.last_seq, &request_key()).unwrap();
+    }
+    let _c = request_arrived(&f.listener).await;
+    worker.abort();
+    let _ = worker.await;
+    let mut db = f.store.lock().unwrap();
+    let recovered = db.recover_now().unwrap();
+    assert_eq!(recovered.unknown_effects, 2);
+    for id in ids {
+        assert_eq!(
+            db.run_projection(&id).unwrap().state,
+            Some(RunState::BlockedUnknown)
         );
     }
 }

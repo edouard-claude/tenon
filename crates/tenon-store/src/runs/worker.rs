@@ -21,7 +21,7 @@ impl Store {
         agents: &[&str],
         max_active: u32,
     ) -> Result<Option<PendingText>, RunError> {
-        let active:u32=self.connection.query_row("SELECT count(*) FROM views WHERE collection='run' AND key=run_id AND json_extract(value,'$.attempt_active')=1",[],|r|r.get(0))?;
+        let active:u32=self.connection.query_row("SELECT count(*) FROM (SELECT 1 FROM views WHERE collection='run' AND key=run_id AND json_extract(value,'$.state') IN ('running','awaiting_approval','verifying','cancelling') AND json_extract(value,'$.attempt_active')=1 LIMIT ?1)",[max_active],|r|r.get(0))?;
         if active >= max_active {
             return Ok(None);
         }
