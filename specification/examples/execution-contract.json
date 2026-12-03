@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "verifier": "fixture_check",
+  "verifier_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "criteria": [{"id":"expected_output","description":"Output meets the fixture schema.","mandatory":true,"evidence_schema":"fixture.v1"}],
+  "max_corrections": 1
+}

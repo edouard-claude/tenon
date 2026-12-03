@@ -1,0 +1,37 @@
+version = 1
+data_dir = "./state"
+
+[server]
+mode = "local"
+bind = "127.0.0.1:7337"
+
+[models.local]
+kind = "mlx"
+model = "configured-local-model"
+endpoint = "http://127.0.0.1:8080/v1"
+tools = false
+
+[models.remote]
+kind = "openrouter"
+model = "configured-remote-model"
+endpoint = "https://openrouter.ai/api/v1"
+secret_ref = "openrouter_key"
+
+[models.delegated]
+kind = "codex"
+model = "configured-codex-model"
+codex_executable = "codex"
+sandbox_profile = "review_isolation"
+
+[agents.reviewer]
+model = "local"
+instructions = "Review the supplied input and cite relevant evidence."
+tools = []
+capabilities = []
+
+[agents.reviewer.limits]
+max_turns = 4
+max_tokens = 8192
+wall_seconds = 180
+max_children = 0
+max_effects = 8

@@ -1,0 +1,99 @@
+#![forbid(unsafe_code)]
+
+use clap::{Parser, Subcommand};
+use std::{path::PathBuf, process::ExitCode};
+use tenon_core::RunId;
+use tenon_store::Store;
+
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[arg(long, env = "TENON_HOME", global = true, default_value = ".tenon")]
+    home: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Initialize the local journal.
+    Init,
+    /// Check the local journal against its run projections.
+    Doctor,
+    /// Check the shape and static topology of a workflow.
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+    /// Read a bounded page of committed run events as JSON Lines.
+    Replay {
+        run: RunId,
+        #[arg(long, default_value = "0")]
+        after: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkflowCommand {
+    Validate { path: PathBuf },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match execute(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err((code, error)) => {
+            eprintln!("{error}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn execute(cli: Cli) -> Result<(), (u8, String)> {
+    let open = || Store::open(&cli.home).map_err(|error| (4, error.to_string()));
+    match cli.command {
+        Command::Init => {
+            open()?;
+        }
+        Command::Doctor => open()?
+            .verify_projections()
+            .map_err(|error| (4, error.to_string()))?,
+        Command::Workflow {
+            command: WorkflowCommand::Validate { path },
+        } => {
+            use std::io::Read;
+            const MAX_BYTES: usize = 4 * 1024 * 1024;
+            let file = std::fs::File::open(path).map_err(|error| (4, error.to_string()))?;
+            let mut bytes = Vec::new();
+            file.take(MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| (4, error.to_string()))?;
+            if bytes.len() > MAX_BYTES {
+                return Err((2, "workflow exceeds 4 MiB".to_owned()));
+            }
+            let workflow =
+                serde_json::from_slice(&bytes).map_err(|error| (2, error.to_string()))?;
+            let order =
+                tenon_kernel::workflow::order(&workflow).map_err(|error| (2, error.to_string()))?;
+            println!(
+                "{}",
+                serde_json::to_string(&order).map_err(|error| (1, error.to_string()))?
+            );
+        }
+        Command::Replay { run, after } => {
+            let cursor = after
+                .try_into()
+                .map_err(|reason: &str| (2, reason.to_owned()))?;
+            let events = open()?
+                .events_after(&run, cursor, 1000)
+                .map_err(|error| (4, error.to_string()))?;
+            for event in events {
+                println!(
+                    "{}",
+                    serde_json::to_string(&event).map_err(|error| (1, error.to_string()))?
+                );
+            }
+        }
+    }
+    Ok(())
+}

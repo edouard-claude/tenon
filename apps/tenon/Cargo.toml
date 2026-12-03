@@ -1,0 +1,16 @@
+[package]
+name = "tenon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+serde_json.workspace = true
+tenon-core.workspace = true
+tenon-kernel.workspace = true
+tenon-store.workspace = true
+tenon-protocol.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

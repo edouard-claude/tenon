@@ -1,0 +1,23 @@
+package tenon:plugin@1.0.0;
+
+interface types {
+    enum failure-code { invalid-input, denied, limit, unavailable, internal }
+    record failure { code: failure-code, message: string }
+    record request { operation: string, input-json: string }
+    record response { output-json: string }
+}
+
+interface host {
+    use types.{request, response, failure};
+    invoke: func(input: request) -> result<response, failure>;
+}
+
+interface guest {
+    use types.{request, response, failure};
+    run: func(input: request) -> result<response, failure>;
+}
+
+world extension {
+    import host;
+    export guest;
+}

@@ -1,0 +1,10 @@
+[package]
+name = "tenon-kernel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+tenon-protocol.workspace = true
+thiserror.workspace = true
+tenon-core.workspace = true

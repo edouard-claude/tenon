@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "seq": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "kind": {
+      "type": "string",
+      "pattern": "^[a-z_]+\\.[a-z_]+$"
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "data": {
+      "type": "object"
+    },
+    "caused_by": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "effect_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    }
+  },
+  "required": [
+    "version",
+    "run_id",
+    "seq",
+    "generation",
+    "kind",
+    "at",
+    "data"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "principal": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "workspace_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "workspace_revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "effect_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "inference.request",
+        "workspace.read",
+        "workspace.write",
+        "process.run",
+        "mcp.invoke",
+        "delegated.turn",
+        "plugin.invoke",
+        "verifier.invoke"
+      ]
+    },
+    "args": {
+      "type": "object"
+    },
+    "adapter_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "adapter_revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "policy_revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+      },
+      "uniqueItems": true
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "idempotency": {
+      "type": "string",
+      "enum": [
+        "read_only",
+        "idempotent_key",
+        "opaque"
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "principal",
+    "workspace_id",
+    "workspace_revision",
+    "run_id",
+    "generation",
+    "effect_id",
+    "operation",
+    "args",
+    "adapter_id",
+    "adapter_revision",
+    "policy_revision",
+    "capabilities",
+    "expires_at",
+    "idempotency"
+  ],
+  "additionalProperties": false
+}

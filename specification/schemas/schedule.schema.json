@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "workflow_revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "workspace_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "inputs": {
+      "type": "object"
+    },
+    "trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cron": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "timezone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "required": [
+            "cron",
+            "timezone"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "misfire": {
+      "type": "string",
+      "enum": [
+        "skip",
+        "latest"
+      ]
+    },
+    "lookback_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800
+    },
+    "enabled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "workflow_revision",
+    "workspace_id",
+    "inputs",
+    "trigger",
+    "misfire",
+    "lookback_seconds",
+    "enabled"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,32 @@
+# Tenon
+
+Tenon is a local-first runtime for durable agent execution. This development
+version contains the Rust workspace, protocol types, run transition rules,
+an exclusive SQLite journal and static workflow validation.
+
+The [implementation epics](specification/IMPLEMENTATION.md) define the full
+scope. The [release contract](specification/RELEASE-CONTRACT.md) and
+[acceptance matrix](specification/tests/acceptance.md) track the evidence
+required for 1.0. The 1.0 release gates are open.
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo check -p tenon-protocol --target wasm32-unknown-unknown --locked
+uv run --locked --script scripts/check-schemas.py
+```
+
+## Local commands
+
+```sh
+cargo run --locked -- --home /path/to/tenon-home init
+cargo run --locked -- --home /path/to/tenon-home doctor
+cargo run --locked -- workflow validate specification/examples/workflow.json
+cargo run --locked -- --home /path/to/tenon-home replay RUN_ID --after 0
+```
+
+Validation checks the static graph and prints a deterministic topological
+order. Replay reads up to 1,000 committed events after the provided sequence.

@@ -1,0 +1,16 @@
+[package]
+name = "tenon-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde_json.workspace = true
+tenon-core.workspace = true
+tenon-kernel.workspace = true
+tenon-protocol.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

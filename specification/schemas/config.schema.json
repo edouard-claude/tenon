@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "data_dir": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "bind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "public_origin": {
+          "type": "string",
+          "format": "uri"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "local",
+            "self_hosted"
+          ]
+        },
+        "tls_cert": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "tls_key_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "models": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "openrouter",
+              "mlx",
+              "codex"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "endpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "secret_ref": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          },
+          "tools": {
+            "type": "boolean"
+          },
+          "codex_executable": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "sandbox_profile": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          }
+        },
+        "required": [
+          "kind",
+          "model"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "openrouter"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "endpoint",
+                "secret_ref"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "mlx"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "endpoint"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "codex"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "codex_executable",
+                "sandbox_profile"
+              ]
+            }
+          }
+        ]
+      },
+      "minProperties": 1
+    },
+    "agents": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 65536
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "max_turns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "max_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "wall_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "max_children": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "max_effects": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              }
+            },
+            "required": [
+              "max_turns",
+              "max_tokens",
+              "wall_seconds"
+            ],
+            "additionalProperties": false
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+            },
+            "uniqueItems": true
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "model",
+          "instructions",
+          "limits"
+        ],
+        "additionalProperties": false
+      },
+      "minProperties": 1
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "max_queued": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "max_input_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "max_streams": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "models",
+    "agents"
+  ],
+  "additionalProperties": false
+}
