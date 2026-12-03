@@ -185,7 +185,10 @@ impl Api {
         bool::from(digest.ct_eq(&self.0.token_hash))
     }
 
-    pub(super) fn authenticate(&self, request: &mut Request) -> Result<Option<Response>, ApiError> {
+    pub(super) async fn authenticate(
+        &self,
+        request: &mut Request,
+    ) -> Result<Option<Response>, ApiError> {
         self.check_origin(request)?;
         let headers = request.headers();
         let auth = single(headers, &header::AUTHORIZATION)?;
@@ -201,12 +204,28 @@ impl Api {
                 return Err(invalid());
             }
             let (scheme, token) = auth.split_once(' ').ok_or_else(unauthenticated)?;
-            if !api
-                || !scheme.eq_ignore_ascii_case("Bearer")
-                || token.len() > 512
-                || !self.valid_token(token)
-            {
+            if !api || !scheme.eq_ignore_ascii_case("Bearer") || token.len() > 512 {
                 return Err(unauthenticated());
+            }
+            if !self.valid_token(token) {
+                let host = single(headers, &header::HOST)?.ok_or_else(denied)?;
+                let cred = crate::auth::tokens::Credential::new(token, host);
+                let check = cred.clone();
+                let home = self.0.home.clone();
+                let owner = self.0.principal.clone();
+                let authority = tokio::task::spawn_blocking(move || check.authority(&home, &owner))
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(unauthenticated)?;
+                if !super::runs::scope_allows(request.method(), path, authority.role) {
+                    return Err(ApiError(
+                        axum::http::StatusCode::FORBIDDEN,
+                        "denied",
+                        "Credential is outside its scope",
+                    ));
+                }
+                request.extensions_mut().insert(cred);
             }
             return Ok(None);
         }

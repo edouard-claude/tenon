@@ -166,7 +166,7 @@ impl Api {
 async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
     let api_path = req.uri().path().starts_with("/v1/");
     let asset = req.uri().path() == web::css_path();
-    let mut response = match api.authenticate(&mut req) {
+    let mut response = match api.authenticate(&mut req).await {
         Err(error) => error.into_response(),
         Ok(Some(redirect)) => redirect,
         Ok(None) => match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {

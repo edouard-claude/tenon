@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 use tenon_core::PrincipalId;
+pub(super) mod tokens;
 type Result<T> = std::result::Result<T, (u8, String)>;
 
 fn unavailable(_: impl std::fmt::Display) -> (u8, String) {
@@ -114,10 +115,16 @@ pub(super) fn initialize(home: &Path, principal: &PrincipalId) -> Result<()> {
         [principal.as_str()],
     )
     .map_err(unavailable)?;
+    tx.execute_batch(tokens::SCHEMA).map_err(unavailable)?;
     tx.commit().map_err(unavailable)
 }
 
 pub(super) fn issue(home: &Path, origin: &str) -> Result<String> {
+    validate_origin(origin)?;
+    issue_code(home, origin)
+}
+
+fn validate_origin(origin: &str) -> Result<()> {
     let authority = origin
         .strip_prefix("http://")
         .ok_or((2, "supply the loopback HTTP origin from serve".into()))?;
@@ -135,6 +142,10 @@ pub(super) fn issue(home: &Path, origin: &str) -> Result<String> {
             "supply an exact loopback HTTP origin including port".into(),
         ));
     }
+    Ok(())
+}
+
+fn issue_code(home: &Path, origin: &str) -> Result<String> {
     let mut db = database(home, false)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
