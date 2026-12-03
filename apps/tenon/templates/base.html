@@ -6,6 +6,7 @@
 {% if !page.csrf.is_empty() %}<nav aria-label="Console"><a href="/sessions"{% if page.area == "sessions" %} aria-current="page"{% endif %}>Sessions</a>
 <a href="/runs"{% if page.area == "runs" %} aria-current="page"{% endif %}>Run inspector</a>
 <a href="/workflows"{% if page.area == "workflows" %} aria-current="page"{% endif %}>Workflows</a>
+<a href="/contracts"{% if page.area == "contracts" %} aria-current="page"{% endif %}>Contracts</a>
 <a href="/workspaces"{% if page.area == "workspaces" %} aria-current="page"{% endif %}>Workspaces</a>
 <a href="/agents"{% if page.area == "profiles" %} aria-current="page"{% endif %}>Profiles</a>
 <a href="/schedules"{% if page.area == "schedules" %} aria-current="page"{% endif %}>Schedules</a>

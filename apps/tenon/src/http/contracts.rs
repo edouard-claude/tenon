@@ -1,7 +1,7 @@
 use super::{
     Api, ApiError,
     browser_auth::Session,
-    invalid, json_mutation,
+    json_mutation,
     operator::{Page, encode_cursor},
     unavailable,
     workflows::{check_name, precondition, snapshot},
@@ -88,23 +88,28 @@ async fn put(State(api): State<Api>, Path(name): Path<String>, req: Request) -> 
     let expected = precondition(req.headers(), false)?;
     let (key, bytes) = json_mutation(req, api.0.body_limit).await?;
     api.operator(lease, move |db| {
-        let rev = tenon_runtime::contracts::publish_with_registered_rules(db, &bytes).map_err(
-            |e| match e {
-                tenon_runtime::contracts::Error::Store(tenon_store::Error::ArtifactNotFound) => {
-                    ApiError(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "verifier_unavailable",
-                        "Install the pinned verifier rules first",
-                    )
-                }
-                tenon_runtime::contracts::Error::Store(_) => unavailable(),
-                _ => invalid(),
-            },
-        )?;
+        let rev = tenon_runtime::contracts::publish_with_registered_rules(db, &bytes)
+            .map_err(verifier_failure)?;
         let v = db
             .bind_contract(&name, &rev, expected.as_deref(), &key)
             .map_err(failure)?;
         snapshot(StatusCode::OK, &rev, &v)
     })
     .await
+}
+pub(super) fn verifier_failure(error: tenon_runtime::contracts::Error) -> ApiError {
+    use tenon_runtime::contracts::Error;
+    match error {
+        Error::Store(tenon_store::Error::ArtifactNotFound) => ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "verifier_unavailable",
+            "Install the pinned verifier rules first",
+        ),
+        Error::Store(_) => unavailable(),
+        _ => ApiError(
+            StatusCode::BAD_REQUEST,
+            "invalid_contract",
+            "Check the contract fields, criteria and pinned verifier revision.",
+        ),
+    }
 }

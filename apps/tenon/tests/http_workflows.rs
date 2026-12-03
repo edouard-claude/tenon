@@ -1602,6 +1602,42 @@ fn named_contracts_bind_verifiers_and_preserve_keyed_responses() {
             .status,
         412
     );
+    let cookie = server.browser_session();
+    let page = server.browse("GET", "/contracts/-/new", &cookie, &[]);
+    let submit = |csrf| {
+        server.browse(
+            "POST",
+            "/contracts/-/new",
+            &cookie,
+            &[
+                ("csrf", csrf),
+                ("key", hidden(&page, "key")),
+                ("revision", ""),
+                ("name", "review"),
+                ("definition", std::str::from_utf8(contract).unwrap()),
+                ("rules", std::str::from_utf8(rules).unwrap()),
+            ],
+        )
+    };
+    assert_eq!(submit("bad").status, 403);
+    assert_eq!(submit(hidden(&page, "csrf")).status, 303);
+    let view = server.browse("GET", "/contracts/review", &cookie, &[]);
+    assert_eq!(
+        hidden(&view, "revision"),
+        published["contract_revision"].as_str().unwrap()
+    );
+    assert_eq!(
+        server.get("/v1/contracts/review").body["definition"],
+        original
+    );
+    assert!(
+        server
+            .browse("GET", "/contracts", &cookie, &[])
+            .body
+            .as_str()
+            .unwrap()
+            .contains("/contracts/review")
+    );
 }
 
 #[test]

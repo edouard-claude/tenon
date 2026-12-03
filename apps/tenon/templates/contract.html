@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block content %}
+{% if !error.is_empty() %}<p role="alert">{{ error }}</p>{% endif %}
+<form class="card" method="post">
+<input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ data.key }}"><input type="hidden" name="revision" value="{{ data.revision }}">
+<label for="name">Contract name</label><input id="name" name="name" value="{{ data.name }}" required {% if !data.revision.is_empty() %}readonly{% endif %}>
+{% if !data.revision.is_empty() %}<p>Current revision <code>{{ data.revision }}</code></p>{% endif %}
+<label for="definition">Contract definition (JSON)</label><textarea id="definition" name="definition" rows="16" required>{{ data.definition }}</textarea>
+<label for="rules">Verifier rules (JSON)</label><p id="rules-hint">Leave blank to use the installed verifier revision pinned in the definition.</p><textarea id="rules" name="rules" rows="6" aria-describedby="rules-hint">{{ data.rules }}</textarea>
+<button>Publish contract</button></form>{% endblock %}
