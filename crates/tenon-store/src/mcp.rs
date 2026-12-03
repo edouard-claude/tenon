@@ -32,7 +32,7 @@ pub struct Registered {
     pub info: ConnectionInfo,
     pub definition: Definition,
 }
-fn name_ok(name: &str) -> bool {
+pub(crate) fn name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name.as_bytes()[0].is_ascii_lowercase()
@@ -83,6 +83,36 @@ fn info(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionInfo> {
     })
 }
 impl Store {
+    /// Approve the exact bytes of one operator-supplied local profile without activating it.
+    pub fn approve_mcp_profile(&mut self, name: &str, def: &Definition) -> Result<String, Error> {
+        if !name_ok(name) || !def.valid() {
+            return Err(Error::Invalid);
+        }
+        let definition = serde_jcs::to_string(def)?;
+        let revision = format!("{:x}", Sha256::digest(definition.as_bytes()));
+        self.connection.execute(
+            "INSERT INTO mcp_approved_profiles VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
+            params![name, revision, definition],
+        )?;
+        Ok(revision)
+    }
+
+    pub fn forget_mcp_profile(&mut self, name: &str, revision: &str) -> Result<(), Error> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "DELETE FROM mcp_approved_profiles WHERE name=?1 AND revision=?2",
+            params![name, revision],
+        )? != 1
+        {
+            return Err(Error::Stale);
+        }
+        tx.execute("UPDATE mcp_connections SET enabled=0,catalog_ref=NULL,epoch=?3 WHERE name=?1 AND revision=?2",params![name,revision,ulid::Ulid::new().to_string()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn mcp_register(
         &mut self,
         name: &str,
@@ -108,8 +138,11 @@ impl Store {
         if existing.as_deref() != expected {
             return Err(Error::Stale);
         }
-        let epoch = ulid::Ulid::new().to_string();
-        tx.execute("INSERT INTO mcp_connections VALUES(?1,?2,?3,?4,1,NULL) ON CONFLICT(name) DO UPDATE SET definition=excluded.definition,revision=excluded.revision,epoch=excluded.epoch,enabled=1,catalog_ref=NULL",params![name,canonical,revision,epoch])?;
+        tx.execute(
+            "INSERT INTO mcp_approved_profiles VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
+            params![name, revision, canonical],
+        )?;
+        let epoch = set_connection(&tx, name, canonical, &revision, true)?;
         tx.commit()?;
         Ok(ConnectionInfo {
             name: name.into(),
@@ -151,6 +184,12 @@ impl Store {
         Ok(self.connection.prepare("SELECT name,revision,epoch,enabled,catalog_ref FROM mcp_connections WHERE name>?1 ORDER BY name LIMIT ?2")?
             .query_map(params![after.unwrap_or(""),limit],info)?.collect::<rusqlite::Result<_>>()?)
     }
+    /// Reactivate only a locally approved profile after rechecking its displayed epoch.
+    pub fn mcp_reactivate(&mut self, name: &str, expected: &str) -> Result<ConnectionInfo, Error> {
+        if self.connection.execute("UPDATE mcp_connections SET enabled=1,catalog_ref=NULL,epoch=?3 WHERE name=?1 AND epoch=?2 AND enabled=0 AND EXISTS(SELECT 1 FROM mcp_approved_profiles p WHERE p.name=mcp_connections.name AND p.revision=mcp_connections.revision)",params![name,expected,ulid::Ulid::new().to_string()])? != 1{return Err(Error::Stale);}
+        Ok(self.mcp_connection(name)?.info)
+    }
+
     pub fn mcp_revoke(&mut self, name: &str, expected: &str) -> Result<ConnectionInfo, Error> {
         if self.connection.execute(
             "UPDATE mcp_connections SET enabled=0,catalog_ref=NULL,epoch=?3 WHERE name=?1 AND epoch=?2",
@@ -225,4 +264,16 @@ pub fn receipt(
         "operation":e.operation,"adapter_revision":e.adapter_revision,"policy_revision":e.policy_revision,
         "disposition":disposition,"output_ref":output_ref,"observed_at":at
     })
+}
+
+pub(crate) fn set_connection(
+    db: &rusqlite::Connection,
+    name: &str,
+    canonical: &str,
+    revision: &str,
+    enabled: bool,
+) -> Result<String, Error> {
+    let epoch = ulid::Ulid::new().to_string();
+    db.execute("INSERT INTO mcp_connections VALUES(?1,?2,?3,?4,?5,NULL) ON CONFLICT(name) DO UPDATE SET definition=excluded.definition,revision=excluded.revision,epoch=excluded.epoch,enabled=excluded.enabled,catalog_ref=NULL",params![name,canonical,revision,epoch,enabled])?;
+    Ok(epoch)
 }

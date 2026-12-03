@@ -4,6 +4,16 @@ use tenon_runtime::mcp_tools;
 use tenon_store::Store;
 #[derive(Subcommand)]
 pub(super) enum Commands {
+    /// Approve a local definition for conditional selection by the owner API.
+    ApproveProfile {
+        name: String,
+        definition: PathBuf,
+    },
+    /// Withdraw a local approval and revoke its matching active connection.
+    ForgetProfile {
+        name: String,
+        revision: String,
+    },
     Register {
         name: String,
         definition: PathBuf,
@@ -38,19 +48,33 @@ fn error(e: tenon_store::Error) -> (u8, String) {
         _ => (4, "MCP registry unavailable".into()),
     }
 }
+fn local_definition(path: &std::path::Path) -> Result<tenon_store::mcp::Definition, (u8, String)> {
+    let bytes = crate::read_definition_bytes(path)?;
+    let value = tenon_protocol::json::parse_strict(&bytes)
+        .map_err(|_| (2, "invalid MCP definition JSON".into()))?;
+    serde_json::from_value(value).map_err(|_| (2, "invalid MCP connection definition".into()))
+}
 pub(super) fn execute(home: &std::path::Path, command: Commands) -> Result<(), (u8, String)> {
     let mut db = Store::open(home).map_err(error)?;
     match command {
+        Commands::ApproveProfile { name, definition } => {
+            let body = local_definition(&definition)?;
+            crate::print_json(
+                &serde_json::json!({"name":name,"revision":db.approve_mcp_profile(&name,&body).map_err(error)?}),
+            )
+        }
+        Commands::ForgetProfile { name, revision } => {
+            db.forget_mcp_profile(&name, &revision).map_err(error)?;
+            crate::print_json(
+                &serde_json::json!({"name":name,"revision":revision,"approved":false}),
+            )
+        }
         Commands::Register {
             name,
             definition,
             expected_epoch,
         } => {
-            let bytes = crate::read_definition_bytes(&definition)?;
-            let value = tenon_protocol::json::parse_strict(&bytes)
-                .map_err(|_| (2, "invalid MCP definition JSON".into()))?;
-            let body = serde_json::from_value(value)
-                .map_err(|_| (2, "invalid MCP connection definition".into()))?;
+            let body = local_definition(&definition)?;
             crate::print_json(
                 &db.mcp_register(&name, &body, expected_epoch.as_deref())
                     .map_err(error)?,

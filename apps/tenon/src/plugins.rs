@@ -42,6 +42,10 @@ pub enum Command {
     Status {
         seal: String,
     },
+    /// Approve this local component revision without changing the staged or active plugin.
+    ApproveRevision {
+        directory: PathBuf,
+    },
     /// Stage manifest.json and component.wasm from the selected local directory.
     Install {
         directory: PathBuf,
@@ -91,7 +95,7 @@ fn read_local(directory: &File, name: &str, limit: usize) -> Result<Vec<u8>, (u8
     Ok(bytes)
 }
 
-fn install(store: &mut Store, path: &Path) -> Result<(), (u8, String)> {
+fn install(store: &mut Store, path: &Path, approve_only: bool) -> Result<(), (u8, String)> {
     let dir = File::from(
         rustix::fs::open(
             path,
@@ -114,6 +118,19 @@ fn install(store: &mut Store, path: &Path) -> Result<(), (u8, String)> {
     let manifest = store
         .put_artifact("application/json", &canonical)
         .map_err(store_error)?;
+    if approve_only {
+        store
+            .approve_plugin(
+                plugin.id(),
+                plugin.version(),
+                &manifest.digest,
+                &component.digest,
+            )
+            .map_err(store_error)?;
+        return super::print_json(
+            &serde_json::json!({"id":plugin.id(),"revision":manifest.digest}),
+        );
+    }
     super::print_json(
         &store
             .stage_plugin(
@@ -163,7 +180,8 @@ pub fn execute(store: &mut Store, cmd: Command) -> Result<(), (u8, String)> {
         }
         Command::Dispatch { seal } => tool_result(plugin_tools::dispatch(store, &seal)),
         Command::Status { seal } => tool_result(plugin_tools::status(store, &seal)),
-        Command::Install { directory } => install(store, &directory),
+        Command::Install { directory } => install(store, &directory, false),
+        Command::ApproveRevision { directory } => install(store, &directory, true),
         Command::List { after } => {
             super::print_json(&store.plugin_ids(&after, 100).map_err(error)?)
         }

@@ -5,14 +5,14 @@ use super::{
 use crate::http::operator;
 use askama::Template;
 use axum::{
-    Extension, Json, Router,
+    Extension, Router,
     extract::{Path, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tenon_store::{Error, mcp::Definition, plugins::PluginStatus};
 
 #[derive(Clone, Copy)]
@@ -46,8 +46,13 @@ pub(super) fn routes() -> Router<Api> {
         .nest(Registry::Plugins.path(), panels(Registry::Plugins))
         .nest(Registry::Mcp.path(), panels(Registry::Mcp))
         .route("/v1/plugins", get(plugin_list))
-        .route("/v1/plugins/{id}", get(plugin_json))
-        .route("/v1/mcp/{id}", get(mcp_json))
+        .route("/v1/plugins/{id}", get(plugin_json).put(put_plugin))
+        .route(
+            "/v1/plugins/{id}/activation",
+            axum::routing::post(activate_plugin),
+        )
+        .route("/v1/mcp", get(mcp_list))
+        .route("/v1/mcp/{id}", get(mcp_json).put(put_mcp))
 }
 
 fn failure(error: Error) -> ApiError {
@@ -270,8 +275,7 @@ async fn change(
                         db.mcp_revoke(&id, &data.epoch).map_err(failure)?;
                     }
                     "activate" if !conn.info.enabled => {
-                        db.mcp_register(&id, &conn.definition, Some(&data.epoch))
-                            .map_err(failure)?;
+                        db.mcp_reactivate(&id, &data.epoch).map_err(failure)?;
                     }
                     "revoke" | "activate" => return Err(failure(Error::Stale)),
                     _ => return Err(invalid()),
@@ -327,20 +331,163 @@ async fn plugin_json(
     lease: Option<Extension<Session>>,
     Path(id): Path<String>,
 ) -> Result<Response> {
-    check_name(&id)?;
-    let view = api
-        .operator(lease, move |db| db.public_plugin(&id).map_err(failure))
-        .await?;
-    Ok(([("x-tenon-redacted", "operation-schemas")], Json(view)).into_response())
+    read_integration(api, lease, id, Kind::Plugins).await
 }
 async fn mcp_json(
     State(api): State<Api>,
     lease: Option<Extension<Session>>,
     Path(id): Path<String>,
 ) -> Result<Response> {
-    check_name(&id)?;
-    let view = api
-        .operator(lease, move |db| db.public_mcp(&id).map_err(failure))
+    read_integration(api, lease, id, Kind::Mcp).await
+}
+
+use crate::http::{browser_auth, contracts, json_mutation, workflows};
+use axum::http::{HeaderMap, HeaderValue, header};
+use tenon_store::integrations::{Change, IntegrationSnapshot, Registry as Kind};
+
+async fn mcp_list(
+    State(api): State<Api>,
+    lease: Option<Extension<Session>>,
+    headers: HeaderMap,
+    Query(q): Query<operator::Page>,
+) -> Result<Response> {
+    if browser_auth::mcp_stream_headers(&headers) {
+        return Ok((
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "POST, DELETE")],
+        )
+            .into_response());
+    }
+    let (limit, after) = q.bounds(&api, "mcp")?;
+    let items = api
+        .operator(lease, move |db| {
+            let mut items = Vec::new();
+            for connection in db
+                .mcp_list(after.as_deref(), limit as u8)
+                .map_err(failure)?
+            {
+                items.push(db.public_mcp(&connection.name).map_err(failure)?);
+            }
+            if items.len() == limit
+                && let Some(id) = items.last().and_then(|v| v["id"].as_str())
+                && !db.mcp_list(Some(id), 1).map_err(failure)?.is_empty()
+            {
+                items.push(Value::Null);
+            }
+            Ok(items)
+        })
         .await?;
-    Ok(([("x-tenon-redacted", "connection-parameters")], Json(view)).into_response())
+    Ok((
+        [("x-tenon-redacted", "connection-parameters")],
+        operator::page(&api, "mcp", items, limit),
+    )
+        .into_response())
+}
+fn redacted(status: StatusCode, kind: Kind, data: IntegrationSnapshot) -> Result<Response> {
+    let mut response = workflows::snapshot(status, &data.revision, data.body)?;
+    response.headers_mut().insert(
+        "x-tenon-redacted",
+        HeaderValue::from_static(match kind {
+            Kind::Mcp => "connection-parameters",
+            Kind::Plugins => "operation-schemas",
+        }),
+    );
+    Ok(response)
+}
+async fn read_integration(
+    api: Api,
+    lease: Option<Extension<Session>>,
+    id: String,
+    kind: Kind,
+) -> Result<Response> {
+    check_name(&id)?;
+    let info = api
+        .operator(lease, move |db| {
+            db.integration_snapshot(kind, &id)
+                .map_err(contracts::failure)
+        })
+        .await?;
+    redacted(StatusCode::OK, kind, info)
+}
+enum ActionKind {
+    Stage,
+    Activate,
+    Select,
+}
+async fn put_plugin(
+    State(api): State<Api>,
+    lease: Option<Extension<Session>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    mutate(api, lease, id, request, ActionKind::Stage).await
+}
+async fn activate_plugin(
+    State(api): State<Api>,
+    lease: Option<Extension<Session>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    mutate(api, lease, id, request, ActionKind::Activate).await
+}
+async fn put_mcp(
+    State(api): State<Api>,
+    lease: Option<Extension<Session>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    mutate(api, lease, id, request, ActionKind::Select).await
+}
+async fn mutate(
+    api: Api,
+    lease: Option<Extension<Session>>,
+    id: String,
+    request: Request,
+    action: ActionKind,
+) -> Result<Response> {
+    check_name(&id)?;
+    let expected =
+        workflows::precondition(request.headers(), matches!(action, ActionKind::Activate))?;
+    let (key, bytes) = json_mutation(request, api.0.body_limit).await?;
+    let body = tenon_protocol::json::parse_strict(&bytes).map_err(|_| invalid())?;
+    let change = match action {
+        ActionKind::Stage => {
+            if body.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                return Err(invalid());
+            }
+            use sha2::{Digest, Sha256};
+            Change::PluginRevision(format!(
+                "{:x}",
+                Sha256::digest(tenon_protocol::json::canonical(&body).map_err(|_| invalid())?)
+            ))
+        }
+        ActionKind::Activate => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Toggle {
+                enabled: bool,
+            }
+            Change::PluginActivation(
+                serde_json::from_value::<Toggle>(body)
+                    .map_err(|_| invalid())?
+                    .enabled,
+            )
+        }
+        ActionKind::Select => {
+            Change::McpProfile(serde_json::from_value(body).map_err(|_| invalid())?)
+        }
+    };
+    let kind = change.registry();
+    let status = if expected.is_none() {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    let view = api
+        .operator(lease, move |db| {
+            db.mutate_integration(&id, &change, expected.as_deref(), &key)
+                .map_err(contracts::failure)
+        })
+        .await?;
+    redacted(status, kind, view)
 }

@@ -420,10 +420,19 @@
           "410": {
             "description": "Cursor outside the retained SSE window. Fetch details.snapshot and reconnect after its last_seq.",
             "headers": {
-              "Link": {"description": "Relative authenticated run snapshot, rel=snapshot", "schema": {"type": "string"}}
+              "Link": {
+                "description": "Relative authenticated run snapshot, rel=snapshot",
+                "schema": {
+                  "type": "string"
+                }
+              }
             },
             "content": {
-              "application/json": {"schema": {"$ref": "#/components/schemas/Error"}}
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
             }
           },
           "default": {
@@ -1313,6 +1322,26 @@
                 }
               }
             }
+          },
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginView"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -1691,6 +1720,26 @@
                 }
               }
             }
+          },
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpView"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -1747,7 +1796,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Mcp"
+                "$ref": "#/components/schemas/LocalMcpProfile"
               }
             }
           }
@@ -1763,7 +1812,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Record"
+                  "$ref": "#/components/schemas/PluginView"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
                 }
               }
             }
@@ -1808,6 +1867,15 @@
               "maxLength": 512
             },
             "description": "Required with cookie authentication."
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Quoted state ETag returned by GET."
           }
         ],
         "requestBody": {
@@ -3986,6 +4054,24 @@
           "items"
         ],
         "additionalProperties": false
+      },
+      "LocalMcpProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "enabled"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Exact revision previously approved for this name by the local owner."
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "securitySchemes": {

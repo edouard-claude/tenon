@@ -143,6 +143,11 @@ where
         .port()
         .map(|p| format!("{host}:{p}"))
         .unwrap_or_else(|| host.into());
+    let methods = if credentials.is_some() {
+        any(route::<S, F>)
+    } else {
+        axum::routing::post(route::<S, F>).delete(route::<S, F>)
+    };
     let state = Endpoint {
         origin: origin.origin().ascii_serialization(),
         host,
@@ -156,7 +161,7 @@ where
         dispatch: Arc::new(Semaphore::new(config.max_concurrent_requests)),
     };
     Ok(Router::new()
-        .route("/mcp", any(route::<S, F>))
+        .route("/mcp", methods)
         .with_state(Arc::new(state)))
 }
 

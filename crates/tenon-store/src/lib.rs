@@ -70,11 +70,12 @@ pub enum Error {
     Transition(#[from] tenon_kernel::InvalidTransition),
 }
 
+pub mod integrations;
 pub mod mcp;
 pub mod resources;
 pub mod runs;
 pub mod uploads;
-pub const STORE_VERSION: i64 = 13;
+pub const STORE_VERSION: i64 = 14;
 pub mod workspaces;
 
 pub struct Store {

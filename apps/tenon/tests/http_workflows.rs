@@ -1347,6 +1347,25 @@ fn operator_integrations_bind_actions_to_revisions_and_hide_parameters() {
         None,
     )
     .unwrap();
+    let profile = db
+        .approve_mcp_profile(
+            "approved",
+            &Definition::Stdio {
+                command: "/private/local-tool".into(),
+                args: vec![],
+            },
+        )
+        .unwrap();
+    let mut approved_manifest = manifest.clone();
+    approved_manifest["id"] = json!("approved");
+    let artifact = db
+        .put_artifact(
+            "application/json",
+            &tenon_protocol::json::canonical(&approved_manifest).unwrap(),
+        )
+        .unwrap();
+    db.approve_plugin("approved", "1.0.0", &artifact.digest, &component.digest)
+        .unwrap();
     drop(db);
     let server = Server::start_with(dir);
     assert_eq!(
@@ -1443,6 +1462,73 @@ fn operator_integrations_bind_actions_to_revisions_and_hide_parameters() {
         assert_eq!(submit(&path, name, &fresh, rev, "activate", csrf), 303);
         assert_eq!(server.get(&rest).body["status"], "enabled");
     }
+    let path = "/v1/mcp/approved";
+    let absent = ("If-None-Match", "*");
+    let body = json!({"revision":profile,"enabled":true});
+    assert_eq!(
+        server
+            .put(
+                path,
+                absent,
+                KEY_A,
+                &json!({"transport":"stdio","command":"/unauthorized/path"})
+            )
+            .status,
+        400
+    );
+    assert_eq!(
+        server.put("/v1/mcp/another", absent, KEY_A, &body).status,
+        403
+    );
+    let created = server.put(path, absent, KEY_A, &body);
+    assert_eq!(created.status, 201);
+    assert!(!created.body.to_string().contains("local-tool"));
+    let tag = created.headers["etag"].as_str();
+    let off = json!({"revision":profile,"enabled":false});
+    let revoked = server.put(path, ("If-Match", tag), KEY_B, &off);
+    assert_eq!(revoked.status, 200);
+    assert_ne!(revoked.headers["etag"], tag);
+    assert_eq!(
+        server.put(path, ("If-Match", tag), KEY_C, &body).status,
+        412
+    );
+    assert_eq!(server.put(path, absent, KEY_A, &body).headers["etag"], tag);
+    assert_eq!(server.get(path).body["status"], "revoked");
+    let page = server.get("/v1/mcp?limit=1");
+    assert_eq!(page.body["items"][0]["id"], "approved");
+    assert!(page.body.get("next_cursor").is_some());
+    let path = "/v1/plugins/approved";
+    let mut changed = approved_manifest.clone();
+    changed["version"] = json!("2.0.0");
+    assert_eq!(server.put(path, absent, KEY_A, &changed).status, 403);
+    let created = server.put(path, absent, KEY_A, &approved_manifest);
+    assert_eq!(created.status, 201);
+    let post = |tag: &str, key: &str, enabled: bool| {
+        server.raw(
+            "POST",
+            "/v1/plugins/approved/activation",
+            &server.addr.to_string(),
+            &[
+                ("Authorization", CREDENTIAL),
+                ("Content-Type", "application/json"),
+                ("If-Match", tag),
+                ("Idempotency-Key", key),
+            ],
+            &serde_json::to_vec(&json!({"enabled":enabled})).unwrap(),
+        )
+    };
+    let activated = post(&created.headers["etag"], KEY_A, true);
+    assert_eq!(activated.body["status"], "active");
+    assert_eq!(
+        post(&activated.headers["etag"], KEY_B, false).body["status"],
+        "inactive"
+    );
+    assert_eq!(
+        post(&created.headers["etag"], KEY_A, true).headers["etag"],
+        activated.headers["etag"]
+    );
+    assert_eq!(post(&created.headers["etag"], KEY_C, true).status, 412);
+    assert_eq!(server.get(path).body["status"], "inactive");
     let host = server.addr.to_string();
     for role in ["viewer", "operator"] {
         let out = Command::new(env!("CARGO_BIN_EXE_tenon"))
@@ -1467,7 +1553,7 @@ fn operator_integrations_bind_actions_to_revisions_and_hide_parameters() {
         );
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
         let auth = format!("Bearer {}", result["token"].as_str().unwrap());
-        for path in ["/v1/plugins", "/v1/mcp/tools"] {
+        for path in ["/v1/plugins", "/v1/mcp", "/v1/mcp/tools"] {
             assert_eq!(
                 server
                     .raw("GET", path, &host, &[("Authorization", &auth)], &[])

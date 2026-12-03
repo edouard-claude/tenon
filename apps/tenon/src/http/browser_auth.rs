@@ -209,6 +209,9 @@ impl Api {
             *request.method(),
             Method::GET | Method::HEAD | Method::OPTIONS
         );
+        let mcp = path == "/v1/mcp"
+            && (!matches!(*request.method(), Method::GET | Method::HEAD)
+                || mcp_stream_headers(headers));
         if let Some(auth) = auth {
             if headers.contains_key(header::COOKIE) {
                 return Err(invalid());
@@ -217,7 +220,6 @@ impl Api {
             if !api || !scheme.eq_ignore_ascii_case("Bearer") || token.len() > 512 {
                 return Err(unauthenticated());
             }
-            let mcp = path == "/v1/mcp";
             let binding: [u8; 32] = Sha256::digest(token.as_bytes()).into();
             let mut mcp_writer = true;
             if !self.valid_token(token) {
@@ -255,7 +257,7 @@ impl Api {
             }
             return Ok(None);
         }
-        if path == "/v1/mcp" {
+        if mcp {
             return Err(unauthenticated());
         }
         if mutation && single(headers, &header::ORIGIN)?.is_none() {
@@ -303,4 +305,21 @@ mod tests {
             Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, ..))
         ));
     }
+}
+
+pub(super) fn mcp_stream_headers(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key("mcp-session-id")
+        || headers.contains_key("mcp-protocol-version")
+        || headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|value| {
+                value.split(',').any(|media| {
+                    media
+                        .split(';')
+                        .next()
+                        .is_some_and(|ty| ty.trim().eq_ignore_ascii_case("text/event-stream"))
+                })
+            })
 }

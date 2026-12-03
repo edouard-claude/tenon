@@ -62,6 +62,22 @@ fn audit(db: &Connection, id: &str, revision: &str, action: &str) -> Result<(), 
 }
 
 impl Store {
+    /// Retain a validated local revision for subsequent conditional staging.
+    pub fn approve_plugin(
+        &self,
+        id: &str,
+        version: &str,
+        manifest_digest: &str,
+        component_digest: &str,
+    ) -> Result<(), Error> {
+        record_version(
+            &self.connection,
+            id,
+            version,
+            manifest_digest,
+            component_digest,
+        )
+    }
     /// Called by the trusted installer after validating manifest, digest, imports and exports.
     pub fn stage_plugin(
         &mut self,
@@ -73,18 +89,8 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO plugin_versions VALUES(?1,?2,?3,?4) ON CONFLICT(id,revision) DO NOTHING",
-            params![id, version, manifest_digest, component_digest],
-        )?;
-        let changed = tx.execute(
-            "INSERT INTO plugins(id,staged) VALUES(?1,?2)
-            ON CONFLICT(id) DO UPDATE SET staged=excluded.staged WHERE staged!=excluded.staged",
-            params![id, manifest_digest],
-        )?;
-        if changed != 0 {
-            audit(&tx, id, manifest_digest, "stage")?;
-        }
+        record_version(&tx, id, version, manifest_digest, component_digest)?;
+        set_staged(&tx, id, manifest_digest)?;
         let view = read(&tx, id, Some(manifest_digest))?;
         if view.version != version || view.component_digest != component_digest {
             return Err(Error::Invalid);
@@ -159,41 +165,81 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(expected) = expected_epoch {
-            let current = state(&tx, id)?;
-            let target = if enable {
-                Some(&current.staged)
-            } else {
-                current.active.as_ref()
-            };
-            if current.epoch != expected
-                || target.is_none_or(|v| v.revision != revision || v.active == enable)
-            {
-                return Err(Error::Stale);
-            }
-        }
-        let mut view = read(&tx, id, Some(revision))?;
-        let changed = if enable {
-            tx.execute(
-                "UPDATE plugins SET active=?2 WHERE id=?1 AND active IS NOT ?2",
-                params![id, revision],
-            )?
-        } else {
-            tx.execute(
-                "UPDATE plugins SET active=NULL WHERE id=?1 AND active=?2",
-                params![id, revision],
-            )?
-        };
-        if changed != 0 {
-            audit(
-                &tx,
-                id,
-                revision,
-                if enable { "activate" } else { "disable" },
-            )?;
-        }
-        view.active = enable;
+        let view = activate(&tx, id, revision, enable, expected_epoch)?;
         tx.commit()?;
         Ok(view)
     }
+}
+
+pub(crate) fn set_staged(db: &Connection, id: &str, manifest_digest: &str) -> Result<(), Error> {
+    let changed = db.execute(
+        "INSERT INTO plugins(id,staged) VALUES(?1,?2)
+            ON CONFLICT(id) DO UPDATE SET staged=excluded.staged WHERE staged!=excluded.staged",
+        params![id, manifest_digest],
+    )?;
+    if changed != 0 {
+        audit(db, id, manifest_digest, "stage")?;
+    }
+    Ok(())
+}
+pub(crate) fn activate(
+    db: &Connection,
+    id: &str,
+    revision: &str,
+    enable: bool,
+    expected_epoch: Option<i64>,
+) -> Result<PluginRevision, Error> {
+    if let Some(expected) = expected_epoch {
+        let current = state(db, id)?;
+        let target = if enable {
+            Some(&current.staged)
+        } else {
+            current.active.as_ref()
+        };
+        if current.epoch != expected
+            || target.is_none_or(|v| v.revision != revision || v.active == enable)
+        {
+            return Err(Error::Stale);
+        }
+    }
+    let mut view = read(db, id, Some(revision))?;
+    let changed = if enable {
+        db.execute(
+            "UPDATE plugins SET active=?2 WHERE id=?1 AND active IS NOT ?2",
+            params![id, revision],
+        )?
+    } else {
+        db.execute(
+            "UPDATE plugins SET active=NULL WHERE id=?1 AND active=?2",
+            params![id, revision],
+        )?
+    };
+    if changed != 0 {
+        audit(
+            db,
+            id,
+            revision,
+            if enable { "activate" } else { "disable" },
+        )?;
+    }
+    view.active = enable;
+    Ok(view)
+}
+
+fn record_version(
+    db: &Connection,
+    id: &str,
+    version: &str,
+    manifest_digest: &str,
+    component_digest: &str,
+) -> Result<(), Error> {
+    db.execute(
+        "INSERT INTO plugin_versions VALUES(?1,?2,?3,?4) ON CONFLICT(id,revision) DO NOTHING",
+        params![id, version, manifest_digest, component_digest],
+    )?;
+    let stored:bool=db.query_row("SELECT version=?3 AND component_digest=?4 FROM plugin_versions WHERE id=?1 AND revision=?2",params![id,manifest_digest,version,component_digest],|r|r.get(0))?;
+    if !stored {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }

@@ -114,6 +114,10 @@ fn publish_snapshot(
                         )?;
                         crate::runs::close_restored_children(&mut copy, &blobs)?;
                     }
+                    if version >= 14 {
+                        copy.execute("DELETE FROM mcp_approved_profiles", [])?;
+                        copy.execute("UPDATE mcp_connections SET enabled=0,catalog_ref=NULL,epoch=lower(hex(randomblob(16)))", [])?;
+                    }
                     if version >= 13 {
                         crate::keyed::close_restored_targets(&mut copy, &blobs)?;
                     }
