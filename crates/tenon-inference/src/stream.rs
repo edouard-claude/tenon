@@ -151,8 +151,7 @@ impl<F: FnMut(&str)> Decoder<F> {
             .choices
             .try_into()
             .map_err(|_| Failure::protocol("expected exactly one choice"))?;
-        if self.finish_reason.is_some()
-            || choice.index != 0
+        if choice.index != 0
             || choice
                 .delta
                 .role
@@ -160,6 +159,17 @@ impl<F: FnMut(&str)> Decoder<F> {
                 .is_some_and(|role| role != "assistant")
         {
             return Err(Failure::protocol("unexpected choice or role"));
+        }
+        if let Some(finished) = self.finish_reason {
+            // OpenRouter can repeat the terminal choice alongside the final usage.
+            if has_usage
+                && choice.finish_reason == Some(finished)
+                && choice.delta.content.as_deref().is_none_or(str::is_empty)
+                && choice.delta.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            {
+                return Ok(());
+            }
+            return Err(Failure::protocol("unexpected choice after finish"));
         }
         if let Some(text) = choice.delta.content {
             (self.on_text)(&text);
