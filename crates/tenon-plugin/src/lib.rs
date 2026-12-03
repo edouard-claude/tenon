@@ -39,8 +39,10 @@ pub enum Error {
     Limit,
     #[error("plugin operation is disabled or unregistered")]
     Disabled,
-    #[error("component trapped or exceeded its execution deadline")]
+    #[error("component trapped")]
     Trap,
+    #[error("component exceeded its execution deadline")]
+    Timeout,
     #[error("input or output violates the operation contract")]
     Payload,
     #[error("guest reported failure")]
@@ -304,8 +306,15 @@ impl Plugin {
                     engine.increment_epoch();
                 }
             })?;
+        let trap = |_| {
+            if Instant::now() >= deadline {
+                Error::Timeout
+            } else {
+                Error::Trap
+            }
+        };
         let result = (|| {
-            let instance = self.pre.instantiate(&mut store).map_err(|_| Error::Trap)?;
+            let instance = self.pre.instantiate(&mut store).map_err(trap)?;
             let response = instance
                 .tenon_plugin_guest()
                 .call_run(
@@ -315,9 +324,12 @@ impl Plugin {
                         input_json,
                     },
                 )
-                .map_err(|_| Error::Trap)?
+                .map_err(trap)?
                 .map_err(|_| Error::Guest)?;
-            if self.disabled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            if self.disabled.load(Ordering::Acquire) {
                 return Err(Error::Trap);
             }
             if response.output_json.len() > self.limits.max_output_bytes {

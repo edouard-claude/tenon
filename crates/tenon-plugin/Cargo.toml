@@ -13,3 +13,7 @@ sha2 = "0.10"
 thiserror.workspace = true
 tenon-protocol.workspace = true
 wasmtime = { version = "48", default-features = false, features = ["std", "runtime", "cranelift", "component-model"] }
+
+[dev-dependencies]
+wasm-encoder = "0.254.2"
+wasmparser = "0.254.2"

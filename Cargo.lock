@@ -2410,6 +2410,8 @@ dependencies = [
  "sha2",
  "tenon-protocol",
  "thiserror",
+ "wasm-encoder",
+ "wasmparser",
  "wasmtime",
 ]
 
