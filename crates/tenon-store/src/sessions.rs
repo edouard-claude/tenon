@@ -66,13 +66,14 @@ impl Store {
         session: &SessionId,
         limit: u16,
     ) -> Result<Vec<ChatTurnRefs>, Error> {
-        let mut stmt=self.connection.prepare("SELECT m.run_id, json_extract(a.value,'$.pinned_revisions.chat_turn'),
+        let mut stmt=self.connection.prepare("SELECT m.run_id, coalesce(json_extract(a.value,'$.pinned_revisions.chat_turn'),(
+            SELECT json_extract(e.envelope,'$.data.pinned_revisions.chat_turn') FROM events e WHERE e.run_id=m.run_id
+            AND json_extract(e.envelope,'$.data.pinned_revisions.chat_turn') IS NOT NULL ORDER BY e.seq LIMIT 1)) AS turn_meta,
           max(CASE json_extract(m.value,'$.role') WHEN 'user' THEN json_extract(m.value,'$.content_ref') END),
           max(CASE json_extract(m.value,'$.role') WHEN 'assistant' THEN json_extract(m.value,'$.content_ref') END)
           FROM views m JOIN views a ON a.run_id=m.run_id AND a.collection='run' AND a.key='admission'
           WHERE m.collection='message' AND json_extract(m.value,'$.session_id')=?1
-            AND json_extract(a.value,'$.pinned_revisions.chat_turn') IS NOT NULL
-          GROUP BY m.run_id LIMIT ?2")?;
+          GROUP BY m.run_id HAVING turn_meta IS NOT NULL LIMIT ?2")?;
         stmt.query_map(params![session.as_str(), limit], |r| {
             Ok(ChatTurnRefs {
                 run: r.get(0)?,

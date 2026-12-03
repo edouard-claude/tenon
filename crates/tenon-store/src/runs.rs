@@ -544,3 +544,6 @@ fn resume(db: &Connection, id: &RunId, p: Projection, max: u32) -> Result<(), Ru
         transition(db, id, RunState::Queued, "resume_requested", None)
     }
 }
+
+mod worker;
+pub use worker::PendingText;

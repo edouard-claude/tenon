@@ -18,6 +18,6 @@ tenon-core.workspace = true
 tenon-protocol.workspace = true
 tenon-store.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt", "time", "net"] }
+tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
 ulid = "1"
 tenon-mcp = { path = "../tenon-mcp" }

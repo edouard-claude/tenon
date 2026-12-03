@@ -128,7 +128,7 @@ impl Journal {
         });
         self.event("message.finalized", message)
     }
-    fn failure(&mut self, store: &mut Store, failed: AttemptFailure) -> Result<Answer> {
+    fn failure<T>(&mut self, store: &mut Store, failed: AttemptFailure) -> Result<T> {
         let to = if failed.unknown {
             "unknown"
         } else if failed.from == "dispatching" {
@@ -136,8 +136,11 @@ impl Journal {
         } else {
             "unsent"
         };
+        let cancelled = store.run_projection(&self.run)?.state == Some(RunState::Cancelling);
         let state = if failed.unknown {
             "blocked_unknown"
+        } else if cancelled {
+            "cancelled"
         } else {
             "failed"
         };
@@ -154,7 +157,11 @@ impl Journal {
                 "provider_failure",
                 Some(&receipt.digest),
             )?,
-            self.transition("running", state, "provider_failure")?,
+            self.transition(
+                if cancelled { "cancelling" } else { "running" },
+                state,
+                "provider_failure",
+            )?,
         ];
         store.append_run_batch(&events, self.generation)?;
         Err(ChatError::Provider {
@@ -165,7 +172,7 @@ impl Journal {
         })
     }
 }
-struct AttemptFailure {
+pub(crate) struct AttemptFailure {
     from: &'static str,
     reason: &'static str,
     unknown: bool,
@@ -196,6 +203,31 @@ pub async fn chat(
     mut on_delta: impl FnMut(&str),
 ) -> Result<Answer> {
     store.recover_now()?;
+    let mut turn = prepare(store, config_path, revision, agent_id, session, input, None)?;
+    let outcome = turn.infer(&mut on_delta).await;
+    turn.settle(store, outcome)
+}
+
+pub(crate) struct Prepared {
+    audit: Journal,
+    client: InferenceClient,
+    request: Request,
+    secret: Option<String>,
+    deadline: Instant,
+    adapter_revision: String,
+    reservation: u32,
+}
+pub(crate) type Outcome = std::result::Result<tenon_inference::Completion, AttemptFailure>;
+
+pub(crate) fn prepare(
+    store: &mut Store,
+    config_path: &Path,
+    revision: &ConfigRevision,
+    agent_id: &str,
+    session: Option<&SessionId>,
+    input: &str,
+    pending: Option<&tenon_store::runs::PendingText>,
+) -> Result<Prepared> {
     let config = revision.config();
     if input.trim().is_empty()
         || input.len() > config.limits.max_input_bytes.unwrap_or(1 << 20) as usize
@@ -231,10 +263,18 @@ pub async fn chat(
         .map(|id| store.session_fork(id))
         .transpose()?
         .flatten();
-    let history = session
+    let mut history = session
         .map(|s| history::transcript_refs(store, s, fork.as_ref()))
         .transpose()?
         .unwrap_or_default();
+    let continued = pending.is_some_and(|p| {
+        history
+            .last()
+            .is_some_and(|t| t.run == p.view.id && t.assistant.is_none())
+    });
+    if continued {
+        history.pop();
+    }
     if history.len() >= MAX_HISTORY_TURNS {
         return Err(ChatError::Input("session turn limit exceeded"));
     }
@@ -299,9 +339,12 @@ pub async fn chat(
     let context = store.put_artifact(JSON, &encoded)?;
     let user = store.put_artifact(JSON, &serde_json::to_vec(input)?)?;
     let turn = store.put_artifact(JSON, &serde_json::to_vec(&meta)?)?;
-    let run: RunId = typed_id("run")?;
+    let (run, seq, generation) = match pending {
+        Some(p) => (p.view.id.clone(), p.view.last_seq, p.view.generation),
+        None => (typed_id("run")?, Counter::default(), Counter::default()),
+    };
     let effect: EffectId = typed_id("fx")?;
-    let active = Counter::default().next().ok_or(ChatError::Runtime)?;
+    let active = generation.next().ok_or(ChatError::Runtime)?;
     let adapter_revision = store.put_artifact(JSON, &serde_jcs::to_vec(model)?)?.digest;
     let agent_revision = store.put_artifact(JSON, &serde_jcs::to_vec(agent)?)?.digest;
     let toolset_revision = store.put_artifact(JSON, NO_TOOLS)?.digest;
@@ -311,13 +354,17 @@ pub async fn chat(
         &Effect {
             version: 1,
             principal: store.owner_id()?,
-            // Text-only turns use a session-scoped logical workspace without filesystem grants.
-            workspace_id: session
-                .as_str()
-                .replacen("ses_", "ws_", 1)
-                .parse()
-                .map_err(|_| ChatError::Runtime)?,
-            workspace_revision: digest(b"tenon-local-text-workspace-v1"),
+            workspace_id: match pending {
+                Some(p) => p.workspace.clone(),
+                None => session
+                    .as_str()
+                    .replacen("ses_", "ws_", 1)
+                    .parse()
+                    .map_err(|_| ChatError::Runtime)?,
+            },
+            workspace_revision: pending
+                .map(|p| p.workspace_revision.clone())
+                .unwrap_or_else(|| digest(b"tenon-local-text-workspace-v1")),
             run_id: run.clone(),
             generation: active,
             effect_id: effect.clone(),
@@ -346,24 +393,30 @@ pub async fn chat(
         session: session.clone(),
         effect,
         seal: seal.digest,
-        seq: Counter::default(),
-        generation: Counter::default(),
+        seq,
+        generation,
     };
-    let mut admission = json!({
-        "from": null, "to": "queued", "reason": "chat_admitted",
-        "pinned_revisions": {
-            "config": revision.revision(), "agent": agent_revision,
-            "adapter": adapter_revision, "chat_turn": turn.digest,
-        }
-    });
+    let mut pins = json!({"config":revision.revision(),"agent":agent_revision,"adapter":adapter_revision,"chat_turn":turn.digest});
     if let Some(summary) = summary {
-        admission["pinned_revisions"]["context_summary"] = json!(summary);
+        pins["context_summary"] = json!(summary);
     }
-    let admit = audit.event("run.transition", admission)?;
-    let user_event = audit.message("user", &user.digest)?;
+    let mut batch = Vec::new();
+    if pending.is_none() {
+        batch.push(audit.event(
+            "run.transition",
+            json!({"from":null,"to":"queued","reason":"chat_admitted","pinned_revisions":pins}),
+        )?);
+    }
+    if !continued {
+        batch.push(audit.message("user", &user.digest)?);
+    }
     audit.generation = active;
-    let claim = audit.transition("queued", "running", "chat_claim")?;
-    store.append_run_batch(&[admit, user_event, claim], Counter::default())?;
+    let mut claim = audit.transition("queued", "running", "chat_claim")?;
+    if pending.is_some() {
+        claim.data.insert("pinned_revisions".into(), pins);
+    }
+    batch.push(claim);
+    store.append_run_batch(&batch, generation)?;
     let intent = [
         audit.effect(None, "prepared", "context_sealed", None)?,
         audit.effect(
@@ -382,6 +435,11 @@ pub async fn chat(
     store.append_run_batch(&intent, active)?;
     let current = ConfigRevision::load(config_path).ok();
     if current.as_ref().map(ConfigRevision::revision) != Some(revision.revision())
+        || pending.is_some_and(|p| {
+            store
+                .open_workspace_root(&p.workspace)
+                .map_or(true, |(ws, _)| ws.revision != p.workspace_revision)
+        })
         || Instant::now() >= deadline
         || SystemTime::now() >= expires
     {
@@ -409,59 +467,86 @@ pub async fn chat(
         tools: Vec::new(),
         max_output_tokens: output,
     };
-    let completion = tokio::time::timeout(
-        deadline.saturating_duration_since(Instant::now()),
-        client.complete(&request, secret.as_deref(), |text| on_delta(text)),
-    )
-    .await;
-    let completion = match completion {
-        Ok(Ok(result)) => result,
-        Ok(Err(e)) => {
-            return audit.failure(
-                store,
-                AttemptFailure {
-                    from: "dispatching",
-                    reason: e.reason,
-                    unknown: e.usage_unknown
-                        || matches!(
-                            e.class,
-                            FailureClass::OutcomeUnknown | FailureClass::Timeout
-                        ),
-                    code: match e.class {
-                        FailureClass::Denied => 3,
-                        FailureClass::InvalidRequest => 2,
-                        _ => 4,
-                    },
-                    reserved: agent.limits.max_tokens,
-                },
-            );
-        }
-        Err(_) => {
-            return audit.failure(
-                store,
-                AttemptFailure {
-                    from: "dispatching",
-                    reason: "deadline exceeded after dispatch",
-                    unknown: true,
-                    code: 5,
-                    reserved: agent.limits.max_tokens,
-                },
-            );
-        }
-    };
-    audit
-        .finish(
-            store,
-            completion,
-            &adapter_revision,
-            agent.limits.max_tokens,
+    Ok(Prepared {
+        audit,
+        client,
+        request,
+        secret,
+        deadline,
+        adapter_revision,
+        reservation: agent.limits.max_tokens,
+    })
+}
+
+impl Prepared {
+    pub(crate) fn fence(&self) -> (&RunId, Counter) {
+        (&self.audit.run, self.audit.generation)
+    }
+
+    pub(crate) async fn infer(&mut self, on_delta: impl FnMut(&str)) -> Outcome {
+        match tokio::time::timeout(
+            self.deadline.saturating_duration_since(Instant::now()),
+            self.client
+                .complete(&self.request, self.secret.as_deref(), on_delta),
         )
-        .map_err(|_| ChatError::Provider {
-            run: audit.run.as_str().into(),
-            session: audit.session.as_str().into(),
-            reason: "provider completed but its receipt could not be committed",
+        .await
+        {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(e)) => Err(AttemptFailure {
+                from: "dispatching",
+                reason: e.reason,
+                unknown: e.usage_unknown
+                    || matches!(
+                        e.class,
+                        FailureClass::OutcomeUnknown | FailureClass::Timeout
+                    ),
+                code: match e.class {
+                    FailureClass::Denied => 3,
+                    FailureClass::InvalidRequest => 2,
+                    _ => 4,
+                },
+                reserved: self.reservation,
+            }),
+            Err(_) => Err(self.uncertain("deadline exceeded after dispatch")),
+        }
+    }
+    pub(crate) fn uncertain(&self, reason: &'static str) -> AttemptFailure {
+        AttemptFailure {
+            from: "dispatching",
+            reason,
+            unknown: true,
             code: 5,
-        })
+            reserved: self.reservation,
+        }
+    }
+    pub(crate) fn settle(mut self, store: &mut Store, outcome: Outcome) -> Result<Answer> {
+        let p = store.run_projection(&self.audit.run)?;
+        if !p.attempt_active
+            || p.generation != self.audit.generation
+            || !matches!(p.state, Some(RunState::Running | RunState::Cancelling))
+        {
+            return Err(tenon_store::Error::Stale.into());
+        }
+        self.audit.seq = p.last_seq;
+        let result = match outcome {
+            Ok(result) => result,
+            Err(failure) => return self.audit.failure(store, failure),
+        };
+        self.audit
+            .finish(
+                store,
+                result,
+                &self.adapter_revision,
+                self.reservation,
+                p.cancel_requested,
+            )
+            .map_err(|_| ChatError::Provider {
+                run: self.audit.run.as_str().into(),
+                session: self.audit.session.as_str().into(),
+                reason: "provider completed but its receipt could not be committed",
+                code: 5,
+            })
+    }
 }
 
 impl Journal {
@@ -471,6 +556,7 @@ impl Journal {
         completion: tenon_inference::Completion,
         adapter_revision: &str,
         reservation: u32,
+        cancelled: bool,
     ) -> Result<Answer> {
         let answer = store.put_artifact(JSON, &serde_json::to_vec(&completion.text)?)?;
         let usage = completion.usage.map(|u| {
@@ -493,16 +579,18 @@ impl Journal {
             "usage": usage, "usage_unknown": usage.is_none(), "reserved_tokens": reservation,
         });
         let receipt = store.put_artifact(JSON, &serde_json::to_vec(&evidence)?)?;
-        let final_events = [
-            self.effect(
-                Some("dispatching"),
-                "succeeded",
-                "provider_completed",
-                Some(&receipt.digest),
-            )?,
-            self.message("assistant", &answer.digest)?,
-            self.transition("running", "succeeded", "chat_completed")?,
-        ];
+        let mut final_events = vec![self.effect(
+            Some("dispatching"),
+            "succeeded",
+            "provider_completed",
+            Some(&receipt.digest),
+        )?];
+        if cancelled {
+            final_events.push(self.transition("cancelling", "cancelled", "quiescent")?);
+        } else {
+            final_events.push(self.message("assistant", &answer.digest)?);
+            final_events.push(self.transition("running", "succeeded", "chat_completed")?);
+        }
         store.append_run_batch(&final_events, self.generation)?;
         Ok(Answer {
             run: self.run.clone(),
