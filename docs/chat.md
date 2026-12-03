@@ -30,3 +30,21 @@ A truncated stream or ambiguous outcome leaves the run quarantined and
 returns exit code 5. Inspect it with `tenon inspect RUN_ID` and
 `tenon replay RUN_ID` using the same home. Local HTTP fixtures verify the
 protocol path and recovery. The live compatibility matrix is tracked by G4.
+
+## Fork and export
+
+```sh
+tenon --config tenon.toml fork SOURCE_SESSION --source-run RUN_ID --source-seq 2
+tenon --config tenon.toml sessions export SESSION_ID
+```
+
+The fork records the source session, run and inclusive durable sequence. Zero
+selects the prefix before the first event of that run. The returned checkpoint
+is the last visible checkpoint digest or JSON null. Continue the returned
+session with `chat --session SESSION_ID`. Its first turn receives only the
+messages visible at the boundary, including an unanswered user message.
+
+The versioned JSON export includes the visible user and assistant text, run IDs,
+origin sessions, states, sequence bounds and the fork's lineage. Text a user
+submitted remains part of their transcript. Provider credentials, host settings,
+local file locations, tool or approval records are outside the export format.

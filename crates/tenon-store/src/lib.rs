@@ -13,6 +13,8 @@ mod artifact;
 mod backup;
 pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
+mod lineage;
+pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 mod migration;
 mod recovery;
 mod sessions;
@@ -58,7 +60,7 @@ pub enum Error {
     Transition(#[from] tenon_kernel::InvalidTransition),
 }
 
-pub const STORE_VERSION: i64 = 5;
+pub const STORE_VERSION: i64 = 6;
 pub mod workspaces;
 
 pub struct Store {

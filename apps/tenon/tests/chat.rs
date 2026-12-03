@@ -207,3 +207,155 @@ fn missing_remote_credential_denies_the_turn_before_admission() {
         json!([])
     );
 }
+
+#[test]
+fn forks_at_exact_cursor_without_replaying_or_following_the_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, worker) = fixture(tmp.path(), false, 3);
+    let home = tmp.path().join("state");
+    let cli = |args: &[&str]| invoke(&home, &config, args);
+    let first = json_output(cli(&[
+        "chat",
+        "--agent",
+        "writer",
+        "--json",
+        "initial question",
+    ]));
+    let run = first["run"].as_str().unwrap();
+    let source = first["session"].as_str().unwrap();
+    let fork_at = |seq: &str| {
+        json_output(cli(&[
+            "fork",
+            source,
+            "--source-run",
+            run,
+            "--source-seq",
+            seq,
+        ]))
+    };
+    let empty = fork_at("0");
+    let empty_id = empty["session_id"].as_str().unwrap();
+    assert_eq!(json_output(cli(&["sessions", "show", empty_id])), json!([]));
+    let sessions = json_output(cli(&["sessions", "list"]));
+    assert!(sessions.as_array().unwrap().contains(&json!(empty_id)));
+    let boundary = fork_at("2");
+    let branch = boundary["session_id"].as_str().unwrap();
+    assert_eq!(boundary["source_seq"], "2");
+    assert!(boundary["checkpoint"].is_null());
+    let before = json_output(cli(&["sessions", "export", branch]));
+    assert_eq!(before["lineage"], boundary);
+    assert_eq!(before["turns"][0]["user"], "initial question");
+    assert!(before["turns"][0]["assistant"].is_null());
+    assert_eq!(before["turns"][0]["through_seq"], "2");
+    assert_eq!(before["turns"][0]["state"], "queued");
+    assert_eq!(
+        cli(&["fork", branch, "--source-run", run, "--source-seq", "3"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        cli(&["fork", source, "--source-run", run, "--source-seq", "999"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    json_output(cli(&[
+        "chat",
+        "--agent",
+        "writer",
+        "--json",
+        "--session",
+        source,
+        "source-only prompt",
+    ]));
+    assert_eq!(json_output(cli(&["sessions", "export", branch])), before);
+    json_output(cli(&[
+        "chat",
+        "--agent",
+        "writer",
+        "--json",
+        "--session",
+        branch,
+        "branch-only prompt",
+    ]));
+    let calls = worker.join().unwrap();
+    assert_eq!(
+        calls[2]["messages"],
+        json!([
+        {"role":"system","content":"Write."},{"role":"user","content":"initial question"},
+        {"role":"user","content":"branch-only prompt"}])
+    );
+    let exported = json_output(cli(&["sessions", "export", branch]));
+    assert_eq!(exported["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(exported["turns"][0]["source_session"], source);
+    assert_eq!(exported["turns"][1]["source_session"], branch);
+    assert!(!exported.to_string().contains("source-only prompt"));
+    assert!(
+        !json_output(cli(&["sessions", "export", source]))
+            .to_string()
+            .contains("branch-only prompt")
+    );
+    let db = Connection::open(home.join("tenon.sqlite")).unwrap();
+    let claims:i64=db.query_row("SELECT count(*) FROM events WHERE json_extract(envelope,'$.kind')='effect.transition' AND json_extract(envelope,'$.data.to')='dispatching'",[],|r|r.get(0)).unwrap();
+    assert_eq!(claims, 3);
+}
+
+#[test]
+fn fork_captures_only_checkpoints_visible_at_the_cursor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let mut store = tenon_store::Store::open(home).unwrap();
+    let session = "ses_00000000000000000000000001";
+    let run = "run_00000000000000000000000001";
+    let turn = store
+        .put_artifact(
+            "application/json",
+            &serde_json::to_vec(
+                &json!({"version":1,"session":session,"agent":"writer","ordinal":0,"parent":null}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let input = store
+        .put_artifact("application/json", br#""prompt""#)
+        .unwrap();
+    let at = "2026-12-03T00:00:00Z";
+    let records = [
+        (
+            "run.transition",
+            json!({"from":null,"to":"queued","reason":"fixture","pinned_revisions":{"chat_turn":turn.digest}}),
+        ),
+        (
+            "message.finalized",
+            json!({"role":"user","message_id":"msg_00000000000000000000000001","session_id":session,"content_ref":input.digest}),
+        ),
+        (
+            "workspace.checkpoint",
+            json!({"workspace_id":"ws_00000000000000000000000000","revision":"0".repeat(64),"checkpoint":"1".repeat(64)}),
+        ),
+        (
+            "workspace.checkpoint",
+            json!({"workspace_id":"ws_00000000000000000000000000","revision":"0".repeat(64),"checkpoint":"2".repeat(64)}),
+        ),
+    ];
+    for (idx, (kind, data)) in records.into_iter().enumerate() {
+        let event=serde_json::from_value(json!({"at":at,"version":1,"run_id":run,"generation":"0","seq":(idx+1).to_string(),"kind":kind,"data":data})).unwrap();
+        store.append(&event, Default::default()).unwrap();
+    }
+    drop(store);
+    let fork = |seq: &str| {
+        json_output(
+            Command::new(env!("CARGO_BIN_EXE_tenon"))
+                .arg("--home")
+                .arg(home)
+                .args(["fork", session, "--source-run", run, "--source-seq", seq])
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(fork("2")["checkpoint"], Value::Null);
+    assert_eq!(fork("3")["checkpoint"], "1".repeat(64));
+    assert_eq!(fork("4")["checkpoint"], "2".repeat(64));
+}

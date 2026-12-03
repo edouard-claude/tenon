@@ -63,14 +63,8 @@ struct TurnInfo {
     parent: Option<RunId>,
     agent: String,
 }
-#[derive(Debug, Serialize)]
-pub struct HistoryTurn {
-    pub run: RunId,
-    pub agent: String,
-    pub user: String,
-    pub assistant: Option<String>,
-    pub state: RunState,
-}
+mod history;
+pub use history::{HistoryTurn, SessionExport, export, fork, history};
 #[derive(Debug, Serialize)]
 pub struct Answer {
     pub run: RunId,
@@ -78,61 +72,6 @@ pub struct Answer {
     pub text: String,
     pub finish: &'static str,
     pub usage: Option<Value>,
-}
-
-pub fn history(store: &Store, session: &SessionId) -> Result<Vec<HistoryTurn>> {
-    let refs = store.chat_turn_refs(session, (MAX_HISTORY_TURNS + 1) as u16)?;
-    if refs.is_empty() {
-        return Err(ChatError::Input("unknown chat session"));
-    }
-    if refs.len() > MAX_HISTORY_TURNS {
-        return Err(ChatError::Input("session history exceeds turn limit"));
-    }
-    let mut rows = Vec::with_capacity(refs.len());
-    for row in refs {
-        let metadata = store.read_artifact(&row.metadata)?;
-        if metadata.len() > 4096 {
-            return Err(tenon_store::Error::Invalid.into());
-        }
-        let meta: TurnInfo = serde_json::from_slice(&metadata)?;
-        if meta.version != 1 || &meta.session != session {
-            return Err(tenon_store::Error::Invalid.into());
-        }
-        rows.push((meta, row));
-    }
-    rows.sort_by_key(|(meta, _)| meta.ordinal);
-    let mut history = Vec::with_capacity(rows.len());
-    let mut parent = None;
-    let mut size = 0usize;
-    for (index, (meta, row)) in rows.into_iter().enumerate() {
-        if meta.ordinal != index || meta.parent != parent {
-            return Err(tenon_store::Error::Invalid.into());
-        }
-        let run: RunId = row.run.parse().map_err(|_| tenon_store::Error::Invalid)?;
-        let state = store
-            .run_projection(&run)?
-            .state
-            .ok_or(tenon_store::Error::Invalid)?;
-        let mut read_text = |digest: &str| -> Result<String> {
-            let bytes = store.read_artifact(digest)?;
-            size += bytes.len();
-            if size > MAX_CONTEXT_BYTES {
-                return Err(ChatError::Input("session history exceeds byte limit"));
-            }
-            Ok(serde_json::from_slice(&bytes)?)
-        };
-        let user = read_text(&row.input)?;
-        let assistant = row.output.as_deref().map(&mut read_text).transpose()?;
-        parent = Some(run.clone());
-        history.push(HistoryTurn {
-            run,
-            agent: meta.agent,
-            user,
-            assistant,
-            state,
-        });
-    }
-    Ok(history)
 }
 
 struct Journal {
@@ -294,12 +233,19 @@ pub async fn chat(
     if history.len() >= MAX_HISTORY_TURNS {
         return Err(ChatError::Input("session turn limit exceeded"));
     }
-    if history.iter().any(|turn| turn.agent != agent_id) {
+    let fork = session
+        .map(|id| store.session_fork(id))
+        .transpose()?
+        .flatten();
+    if fork.as_ref().is_some_and(|fork| fork.agent != agent_id)
+        || history.iter().any(|turn| turn.agent != agent_id)
+    {
         return Err(ChatError::Denied(
             "session belongs to another agent profile",
         ));
     }
     if let Some(last) = history.last()
+        && session == Some(&last.source_session)
         && !matches!(
             last.state,
             RunState::Succeeded | RunState::Cancelled | RunState::Failed
@@ -331,8 +277,10 @@ pub async fn chat(
         content: agent.instructions.clone(),
     }];
     for turn in history {
-        if let Some(answer) = turn.assistant {
+        if turn.assistant.is_some() || turn.source_session != session {
             messages.push(Message::User { content: turn.user });
+        }
+        if let Some(answer) = turn.assistant {
             messages.push(Message::Assistant {
                 content: answer,
                 tool_calls: vec![],
