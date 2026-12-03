@@ -1,3 +1,8 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["mcp==1.27.0"]
+# ///
+
 """Exercise the published Tenon executable with the official Python MCP SDK (tested with 1.27.0)."""
 import argparse
 import asyncio

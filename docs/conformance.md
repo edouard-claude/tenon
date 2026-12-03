@@ -1,0 +1,28 @@
+# Acceptance evidence
+
+The Check workflow attaches `conformance-RUN-ATTEMPT/acceptance.json` to completed push checks for 30 days. The report covers each normative T01–T18 row and lists its setup, required outcome, mapped assertions and remaining gaps. The catalog identifies the exact Rust source files and named CI steps. [Acceptance specification](../specification/tests/acceptance.md) · [Assertion catalog](evidence/acceptance-map.json)
+
+Each check identifies the GitHub job, step number and outcome. Rust cases also carry the line number in the full raw job log. Follow the job URL in `jobs` and inspect the named step, or download its full log with `gh api --allow-escape-sequences repos/OWNER/REPO/actions/jobs/JOB_ID/logs`. The report records log SHA-256, source commit, toolchain where observed, runner labels and job times. The scoped Codex and MCP subprocess steps distinguish the two Cargo executables named `subprocess`.
+
+| Assertion or row state | Meaning |
+| --- | --- |
+| `passed` | Every required check recorded success in the selected attempt on every mapped runner. The reviewed assertion has no open gap. |
+| `failed` | At least one required check recorded a failure. |
+| `partial` | Some evidence exists. A required result, a platform, current live evidence or an assertion remains open. |
+| `not_observed` | No qualifying result was observed. The individual check records skipped, ignored and absent cases where available. |
+| `historical` | A prior live report or a CI run outside the catalog’s reviewed source lineage. Its underlying observations are retained. |
+
+For example, the T04 opaque fixture records zero or one external acceptance, preserves the original identity and reopens the store twice at each of six boundaries. A missing keyed-adapter result leaves the keyed assertion open. The T05 race fixture forces both orderings of claim against revoke and cancel, then verifies `unsent` or `unknown` after recovery. Both rows still require observed test results for the reviewed commit. Live OpenRouter/MLX and isolated Codex profile records carry their own tested revisions. [T10 record](evidence/T10-2026-12-03.json) · [T11 record](evidence/T11-2026-12-03.json)
+
+Run the collector from the same checkout used for the report while GitHub retains the logs. It uses Python’s standard library and authenticated GitHub CLI read access. The example captures both native jobs from a run preceding the catalog baseline. Its test names alone cannot establish later assertions. [Recorded JSON](evidence/acceptance-47090110596.json) · [GitHub execution](https://github.com/edouard-claude/tenon/actions/runs/47090110596)
+
+```sh
+python3 -B scripts/test-conformance.py
+python3 -B scripts/conformance.py --repository edouard-claude/tenon \
+  --run-id 47090110596 --attempt 1 \
+  --expected-commit 0224a0b2d33e7c066d702557e5a5dd24ca94c5d2ca485a8961320b5d02ec6914 \
+  --output acceptance.json
+cmp acceptance.json docs/evidence/acceptance-47090110596.json
+```
+
+For release evaluation, pass `--strict` with the candidate's run ID, attempt and commit. It exits unsuccessfully after writing the report if any T row remains open. Normal CI retains partial reports so failures can be inspected. G1–G8 also require their own release evidence. [Release contract](../specification/RELEASE-CONTRACT.md)

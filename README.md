@@ -8,7 +8,8 @@ a Wasmtime component host and MCP transports.
 The [implementation epics](specification/IMPLEMENTATION.md) define the full
 scope. The [release contract](specification/RELEASE-CONTRACT.md) and
 [acceptance matrix](specification/tests/acceptance.md) track the evidence
-required for 1.0. The 1.0 release gates are open.
+required for 1.0. Each push check publishes a [T01–T18 evidence report](docs/conformance.md).
+The 1.0 release gates are open.
 
 ## Development
 

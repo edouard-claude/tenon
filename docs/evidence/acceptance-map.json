@@ -1,0 +1,477 @@
+{
+  "reviewed_from": "86d3d15af9209b9ed458948e592b9c1d6eef0a3457f9924e079727b526415e91",
+  "cases": {
+    "T01": [
+      {
+        "assertion": "Locked stable release build on both supported targets",
+        "checks": [
+          "step:rust|Run cargo xtask dist",
+          "step:rust|Run cargo clippy --workspace --all-targets --locked -- -D warnings"
+        ]
+      },
+      {
+        "assertion": "Portable crate dependency boundaries and wasm protocol compilation",
+        "checks": [
+          "step:rust|Check kernel and browser protocol dependency boundaries",
+          "step:rust|Run cargo check --locked -p tenon-protocol --target wasm32-unknown-unknown"
+        ]
+      },
+      {
+        "assertion": "Public schemas and supplied examples validate",
+        "checks": [
+          "step:schemas|Run uv run --locked --script scripts/check-schemas.py"
+        ]
+      }
+    ],
+    "T02": [
+      {
+        "assertion": "Second owner cannot acquire an active home",
+        "checks": [
+          "rust:revision/claim_fences_each_runner_before_and_after_replacement"
+        ]
+      },
+      {
+        "assertion": "Stale runner commit and grant sequence rejected",
+        "checks": [
+          "rust:revision/claim_fences_each_runner_before_and_after_replacement",
+          "rust:plugin_tools/operator_approval_binds_effect_sequence_and_key"
+        ]
+      },
+      {
+        "assertion": "Contending cancel, write, generation bump and late delta have one order",
+        "checks": [
+          "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome"
+        ],
+        "gap": "A three-way race with independent late-delta and approval submissions is not established by the cancellation fixture."
+      }
+    ],
+    "T03": [
+      {
+        "assertion": "Actual writer loss at event insert, SQLite commit hook and immediately after durable append",
+        "checks": [
+          "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries"
+        ]
+      },
+      {
+        "assertion": "Two reconstructions preserve sequence and projection",
+        "checks": [
+          "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries",
+          "rust:revision/every_journal_kind_replays_after_restart_and_rejects_malformed_payloads"
+        ]
+      },
+      {
+        "assertion": "Crash before notification and count external dispatches during reconstruction",
+        "checks": [
+          "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries"
+        ],
+        "gap": "The fixture exits after append before its own notification. It has no real subscriber or adapter dispatch counter."
+      }
+    ],
+    "T04": [
+      {
+        "assertion": "Opaque adapter: loss before intent and between intent and claim yields unsent and zero external acceptances",
+        "checks": [
+          "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+        ]
+      },
+      {
+        "assertion": "Opaque adapter: loss between claim and request bytes yields unknown with zero external acceptances",
+        "checks": [
+          "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+        ]
+      },
+      {
+        "assertion": "Opaque adapter: loss after the peer syncs acceptance preserves unknown and one original request identity",
+        "checks": [
+          "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+        ]
+      },
+      {
+        "assertion": "Opaque adapter: loss after receipt blob storage and after journal/projection publication; reopening twice preserves accepted count and disposition",
+        "checks": [
+          "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches"
+        ]
+      },
+      {
+        "assertion": "Idempotent external adapter: kill at every boundary and reconcile by its original key",
+        "checks": [],
+        "gap": "Durable HTTP command idempotency is separate from an external adapter. No complete key-addressable adapter kill matrix is identified."
+      },
+      {
+        "assertion": "Duplicate external receipts remain harmless; mismatched evidence cannot clear quarantine",
+        "checks": [
+          "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn",
+          "rust:chat/explicit_adjudication_preserves_receipt_and_never_reissues_the_effect"
+        ],
+        "gap": "These check identity and adjudication. Replay identical and conflicting external receipts across the adapter kill matrix."
+      }
+    ],
+    "T05": [
+      {
+        "assertion": "Verify mutated arguments, adapter revision, policy revision, workspace revision, principal, expiry and generation against original seal",
+        "checks": [
+          "rust:seals/rejects_invalid_inputs_and_changed_context"
+        ]
+      },
+      {
+        "assertion": "Reject old grants after plugin disable/revoke, root substitution and expiry",
+        "checks": [
+          "rust:plugin_tools/explicit_one_shot_decision_receipt_and_revision_fence",
+          "rust:plugin_tools/unregistered_operation_invalid_input_and_replaced_workspace_fail_closed",
+          "rust:plugin_tools/expired_approval_never_reaches_dispatch"
+        ]
+      },
+      {
+        "assertion": "Bind MCP descriptor snapshot and Codex resumed thread identity",
+        "checks": [
+          "rust:mcp_registry/descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore",
+          "rust:codex/thread_continuation_rechecks_authenticated_identity_and_the_sealed_parent",
+          "step:rust|Exercise both transports against the independent Python MCP SDK"
+        ]
+      },
+      {
+        "assertion": "Race revoke and cancel versus claim; document ordered dispositions",
+        "checks": [
+          "rust:plugin_tools/racing_claim_with_revoke_or_cancel_obeys_the_first_durable_decision"
+        ]
+      }
+    ],
+    "T06": [
+      {
+        "assertion": "Concurrent link swaps, protected paths and one-winner conditional publication",
+        "checks": [
+          "rust:files/directory_link_swaps_never_expose_or_modify_external_files",
+          "rust:files/rejects_symlinks_hard_links_special_files_and_metadata",
+          "rust:files/kernel_no_replace_gives_only_one_creator_the_name"
+        ]
+      },
+      {
+        "assertion": "Controlled network rejection, cancellation, process containment and quarantine",
+        "checks": [
+          "rust:http/enforces_network_profile_credentials_and_resource_limits",
+          "rust:recovery/externally_bound_attempt_requires_reconciliation",
+          "step:isolated-codex|Verify the distribution and exercise its isolated Codex adapter",
+          "step:isolated-codex|Exercise sealed read-only command profiles and descendant cleanup"
+        ],
+        "gap": "The Linux supervision fixture covers SIGINT, timeout and supervisor loss. An unsupported isolation backend must also reject dispatch before launching a process."
+      }
+    ],
+    "T07": [
+      {
+        "assertion": "Invalid DAG, deterministic joins, skips and recovery edges",
+        "checks": [
+          "rust:cli/validates_the_spec_example_and_rejects_cycles",
+          "rust:workflow_execution/gates_recover_bindings_and_only_matched_failure_paths_execute",
+          "rust:tenon_kernel/workflow::engine::tests::all_requires_every_edge_and_skips_never_activate_always",
+          "rust:tenon_kernel/workflow::engine::tests::any_waits_for_all_predecessors_and_recovers_an_actual_failure"
+        ]
+      },
+      {
+        "assertion": "Independent children overlap within shared capacity and parent cancellation fences children",
+        "checks": [
+          "rust:workflow_execution/independent_agents_overlap_within_both_dag_and_worker_capacity",
+          "rust:workflow_execution/cancelling_a_workflow_interrupts_its_inflight_child_and_quarantines_both"
+        ]
+      },
+      {
+        "assertion": "Corrections and retries require fresh grants and cannot accept incomplete workflows",
+        "checks": [
+          "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections",
+          "rust:workflow_execution/tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag"
+        ]
+      }
+    ],
+    "T08": [
+      {
+        "assertion": "Reject missing, failing or stale mandatory evidence",
+        "checks": [
+          "rust:contract/only_current_valid_evidence_satisfies_the_contract",
+          "rust:contract/rejects_duplicate_and_optional_only_contracts"
+        ]
+      },
+      {
+        "assertion": "Separate runner completion from contract acceptance with hard correction limit",
+        "checks": [
+          "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections"
+        ]
+      }
+    ],
+    "T09": [
+      {
+        "assertion": "DST folds/gaps, clock rewind, misfire and overlap policies",
+        "checks": [
+          "rust:tenon_scheduler/tests::repeated_local_minute_has_distinct_utc_identities_and_missing_minute_never_fires",
+          "rust:tenon_scheduler/tests::skip_latest_overlap_pause_and_clock_rewind"
+        ]
+      },
+      {
+        "assertion": "Crash at fire transaction boundary and recover exactly one durable run",
+        "checks": [
+          "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit",
+          "rust:schedules/restart_rollback_overlap_and_historical_pins"
+        ]
+      }
+    ],
+    "T10": [
+      {
+        "assertion": "Fragmented streams, invalid calls, interrupted output and throttle errors",
+        "checks": [
+          "rust:http/streams_text_and_interleaved_tool_fragments",
+          "rust:http/eof_after_visible_output_preserves_interruption_and_unknown_usage",
+          "rust:http/rejects_redirect_http_errors_and_stream_error_frames",
+          "rust:tenon_inference/stream::tests::malformed_or_unregistered_calls_are_never_returned"
+        ]
+      },
+      {
+        "assertion": "Explicit credential routing and pinned real OpenRouter/MLX text and schema-validated calls",
+        "checks": [
+          "rust:chat/missing_remote_credential_denies_the_turn_before_admission",
+          "external:docs/evidence/T10-2026-12-03.json"
+        ],
+        "gap": "The dated live report applies to its recorded source revision and environment. A candidate must carry its own compatible live evidence."
+      }
+    ],
+    "T11": [
+      {
+        "assertion": "Pinned app-server fixture: approval, unknown requests, process loss, stale signal and interrupt",
+        "checks": [
+          "step:rust|Exercise the scoped Codex subprocess harness",
+          "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn"
+        ]
+      },
+      {
+        "assertion": "Execute a live delegated turn with verified sandbox boundaries",
+        "checks": [
+          "step:isolated-codex|Verify the distribution and exercise its isolated Codex adapter"
+        ]
+      },
+      {
+        "assertion": "Dated Linux Codex fixture and local GGUF profile record",
+        "checks": [
+          "external:docs/evidence/T11-2026-12-03.json"
+        ],
+        "context_only": true
+      }
+    ],
+    "T12": [
+      {
+        "assertion": "Server role and client role: handshake, Origin, session expiry, descriptor binding and lost reply",
+        "checks": [
+          "rust:http/negotiates_lists_pages_calls_scoped_service_and_cancels_transport",
+          "rust:http/validates_origin_host_principal_session_version_and_revocation",
+          "rust:http/expired_session_is_not_reused_and_read_discovery_can_reinitialize",
+          "rust:http/supports_independent_sse_peer_and_quarantines_lost_reply",
+          "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog"
+        ]
+      },
+      {
+        "assertion": "Official Python SDK over stdio and Streamable HTTP, calls through Gate in both roles",
+        "checks": [
+          "step:rust|Exercise both transports against the independent Python MCP SDK",
+          "rust:mcp_connections/sealing_checks_arguments_and_restoring_closes_the_exact_owner_grant"
+        ]
+      },
+      {
+        "assertion": "Descriptor changes and timeout after claim have explicit dispositions",
+        "checks": [
+          "rust:http/supports_independent_sse_peer_and_quarantines_lost_reply",
+          "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog",
+          "step:rust|Exercise the scoped MCP subprocess harness"
+        ]
+      }
+    ],
+    "T13": [
+      {
+        "assertion": "Validate staged component and prevent altered quotas or corrupt module",
+        "checks": [
+          "rust:component/bounds_and_corrupt_component_are_rejected",
+          "rust:component/manifest_cannot_replace_host_quotas",
+          "rust:plugins/install_activate_disable_and_restore_the_component"
+        ]
+      },
+      {
+        "assertion": "Revocation, fuel, memory, timeout, forbidden imports and no ambient I/O",
+        "checks": [
+          "rust:component/real_component_activation_revocation_and_output_schema",
+          "rust:component/bounds_and_corrupt_component_are_rejected",
+          "rust:plugin_tools/permissioned_and_verifier_plugins_are_rejected_before_claim_and_guest_failure_has_receipt"
+        ],
+        "gap": "Quota rejection or fuel exhaustion alone does not prove an independent wall-clock interruption and forbidden-import execution test."
+      }
+    ],
+    "T14": [
+      {
+        "assertion": "Duplicate/conflicting requests, Host/Origin, CSRF and role checks",
+        "checks": [
+          "rust:http_workflows/conditional_mutations_replay_original_success_and_keep_layout_independent",
+          "rust:http_workflows/browser_auth_csrf_edits_conflict_and_logout",
+          "rust:http_workflows/loopback_authentication_and_origin_checks_precede_storage",
+          "rust:run_control/scope_limited_stdio_and_cli_operate_on_the_same_pending_run"
+        ]
+      },
+      {
+        "assertion": "Resume retained SSE cursor and bound slow subscribers across retention gaps",
+        "checks": [
+          "rust:sdk/embedded_and_http_admission_and_cursor_replay_match"
+        ],
+        "gap": "A forced commit/subscribe race, stale retention cursor and deliberately stalled reader need explicit measured outcomes."
+      }
+    ],
+    "T15": [
+      {
+        "assertion": "CLI/TUI and SDK share run identity; detach and explicit cancellation are distinct",
+        "checks": [
+          "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once",
+          "rust:sdk/embedded_and_http_admission_and_cursor_replay_match",
+          "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect"
+        ]
+      },
+      {
+        "assertion": "Continue one CLI/TUI run from the web, both SDK transports and documented exit codes",
+        "checks": [
+          "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text",
+          "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports"
+        ],
+        "gap": "Separate fixtures do not prove all surfaces following the same run and all documented CLI exit codes."
+      }
+    ],
+    "T16": [
+      {
+        "assertion": "Packed binary offline in pinned Chromium/Firefox, with/without WASM, keyboard graph edits, stale save, CLI export and execution",
+        "checks": [
+          "step:rust|Exercise the packed binary in pinned offline Chromium",
+          "step:rust|Exercise the packed binary in pinned offline Firefox"
+        ]
+      },
+      {
+        "assertion": "Clean install, local assets and no Node/npm/CDN dependency",
+        "checks": [
+          "step:rust|Verify packaged files and project license",
+          "step:rust|Exercise the packed binary in pinned offline Chromium"
+        ],
+        "gap": "Hosted build runners include developer tooling. A clean install with Node/npm absent needs separate evidence."
+      }
+    ],
+    "T17": [
+      {
+        "assertion": "Consistent online backup under writes, restore inventory and reject corrupt snapshots",
+        "checks": [
+          "rust:tenon_store/capacity_tests::online_backup_while_owner_appends_restores_a_consistent_prefix",
+          "rust:artifacts/snapshot_pins_inventory_and_restores_every_blob_into_a_new_home",
+          "rust:artifacts/corrupt_pack_or_corrupt_disk_blob_stops_publication"
+        ]
+      },
+      {
+        "assertion": "Interrupted upgrade, prior format and disk-full leave authoritative journal consistent",
+        "checks": [
+          "rust:tenon_store/capacity_tests::interrupted_upgrade_preserves_previous_schema_and_can_be_retried",
+          "rust:artifacts/restore_of_format_two_preserves_history_and_migrates_on_open",
+          "rust:tenon_store/capacity_tests::disk_full_rolls_back_event_and_projection_then_allows_retry_after_restart"
+        ]
+      },
+      {
+        "assertion": "Operator restoration, audit and readiness observations agree",
+        "checks": [
+          "rust:cli/backs_up_and_restores_history_without_overwriting_an_existing_home",
+          "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog"
+        ],
+        "gap": "Correlate post-restore doctor/audit evidence in one recorded release drill."
+      }
+    ],
+    "T18": [
+      {
+        "assertion": "Fork historical prefix, retain evidence provenance and compact/export transcript",
+        "checks": [
+          "rust:chat/forks_at_exact_cursor_without_replaying_or_following_the_source",
+          "rust:chat/fork_captures_only_checkpoints_visible_at_the_cursor",
+          "rust:chat/compaction_pins_source_refs_and_preserves_the_exported_transcript"
+        ]
+      },
+      {
+        "assertion": "Bound queue/capacity; restore conditional checkpoints without repeating file writes",
+        "checks": [
+          "rust:run_service/durable_bounded_admission_and_wire_paging",
+          "rust:worker/worker_loop_reserves_global_capacity_and_releases_it_after_settlement",
+          "rust:checkpoints/snapshot_preview_conditional_apply_and_single_use",
+          "step:rust|Measure the release runtime and durable journal"
+        ],
+        "gap": "Per-candidate memory measurements and proof under overload must accompany bounded queue observations."
+      }
+    ]
+  },
+  "test_sources": {
+    "rust:artifacts/corrupt_pack_or_corrupt_disk_blob_stops_publication": "crates/tenon-store/tests/artifacts.rs",
+    "rust:artifacts/restore_of_format_two_preserves_history_and_migrates_on_open": "crates/tenon-store/tests/artifacts.rs",
+    "rust:artifacts/snapshot_pins_inventory_and_restores_every_blob_into_a_new_home": "crates/tenon-store/tests/artifacts.rs",
+    "rust:chat/compaction_pins_source_refs_and_preserves_the_exported_transcript": "apps/tenon/tests/chat.rs",
+    "rust:chat/explicit_adjudication_preserves_receipt_and_never_reissues_the_effect": "apps/tenon/tests/chat.rs",
+    "rust:chat/fork_captures_only_checkpoints_visible_at_the_cursor": "apps/tenon/tests/chat.rs",
+    "rust:chat/forks_at_exact_cursor_without_replaying_or_following_the_source": "apps/tenon/tests/chat.rs",
+    "rust:chat/missing_remote_credential_denies_the_turn_before_admission": "apps/tenon/tests/chat.rs",
+    "rust:checkpoints/snapshot_preview_conditional_apply_and_single_use": "apps/tenon/tests/checkpoints.rs",
+    "rust:cli/backs_up_and_restores_history_without_overwriting_an_existing_home": "apps/tenon/tests/cli.rs",
+    "rust:cli/validates_the_spec_example_and_rejects_cycles": "apps/tenon/tests/cli.rs",
+    "rust:codex/ack_and_receipt_require_the_original_process_and_exact_turn": "crates/tenon-store/tests/codex.rs",
+    "rust:codex/thread_continuation_rechecks_authenticated_identity_and_the_sealed_parent": "crates/tenon-store/tests/codex.rs",
+    "rust:component/bounds_and_corrupt_component_are_rejected": "crates/tenon-plugin/tests/component.rs",
+    "rust:component/manifest_cannot_replace_host_quotas": "crates/tenon-plugin/tests/component.rs",
+    "rust:component/real_component_activation_revocation_and_output_schema": "crates/tenon-plugin/tests/component.rs",
+    "rust:contract/only_current_valid_evidence_satisfies_the_contract": "crates/tenon-kernel/tests/contract.rs",
+    "rust:contract/rejects_duplicate_and_optional_only_contracts": "crates/tenon-kernel/tests/contract.rs",
+    "rust:diagnostics/doctor_is_offline_and_model_probe_uses_only_the_configured_catalog": "apps/tenon/tests/diagnostics.rs",
+    "rust:files/directory_link_swaps_never_expose_or_modify_external_files": "crates/tenon-workspace/tests/files.rs",
+    "rust:files/kernel_no_replace_gives_only_one_creator_the_name": "crates/tenon-workspace/tests/files.rs",
+    "rust:files/rejects_symlinks_hard_links_special_files_and_metadata": "crates/tenon-workspace/tests/files.rs",
+    "rust:http/enforces_network_profile_credentials_and_resource_limits": "crates/tenon-inference/tests/http.rs",
+    "rust:http/eof_after_visible_output_preserves_interruption_and_unknown_usage": "crates/tenon-inference/tests/http.rs",
+    "rust:http/expired_session_is_not_reused_and_read_discovery_can_reinitialize": "crates/tenon-mcp/tests/http.rs",
+    "rust:http/negotiates_lists_pages_calls_scoped_service_and_cancels_transport": "crates/tenon-mcp/tests/http.rs",
+    "rust:http/rejects_redirect_http_errors_and_stream_error_frames": "crates/tenon-inference/tests/http.rs",
+    "rust:http/streams_text_and_interleaved_tool_fragments": "crates/tenon-inference/tests/http.rs",
+    "rust:http/supports_independent_sse_peer_and_quarantines_lost_reply": "crates/tenon-mcp/tests/http.rs",
+    "rust:http/validates_origin_host_principal_session_version_and_revocation": "crates/tenon-mcp/tests/http.rs",
+    "rust:http_workflows/browser_auth_csrf_edits_conflict_and_logout": "apps/tenon/tests/http_workflows.rs",
+    "rust:http_workflows/browser_transcript_and_run_inspection_show_durable_text": "apps/tenon/tests/http_workflows.rs",
+    "rust:http_workflows/conditional_mutations_replay_original_success_and_keep_layout_independent": "apps/tenon/tests/http_workflows.rs",
+    "rust:http_workflows/loopback_authentication_and_origin_checks_precede_storage": "apps/tenon/tests/http_workflows.rs",
+    "rust:http_workflows/sdk_catalog_sessions_contracts_and_workflows_match_across_transports": "apps/tenon/tests/http_workflows.rs",
+    "rust:mcp_connections/sealing_checks_arguments_and_restoring_closes_the_exact_owner_grant": "apps/tenon/tests/mcp_connections.rs",
+    "rust:mcp_connections/stdio_discovery_requires_explicit_registration_and_preserves_the_last_complete_catalog": "apps/tenon/tests/mcp_connections.rs",
+    "rust:mcp_registry/descriptor_snapshot_is_atomic_revocable_and_survives_verified_restore": "crates/tenon-store/tests/mcp_registry.rs",
+    "rust:plugin_tools/expired_approval_never_reaches_dispatch": "apps/tenon/tests/plugin_tools.rs",
+    "rust:plugin_tools/explicit_one_shot_decision_receipt_and_revision_fence": "apps/tenon/tests/plugin_tools.rs",
+    "rust:plugin_tools/operator_approval_binds_effect_sequence_and_key": "apps/tenon/tests/plugin_tools.rs",
+    "rust:plugin_tools/permissioned_and_verifier_plugins_are_rejected_before_claim_and_guest_failure_has_receipt": "apps/tenon/tests/plugin_tools.rs",
+    "rust:plugin_tools/racing_claim_with_revoke_or_cancel_obeys_the_first_durable_decision": "apps/tenon/tests/plugin_tools.rs",
+    "rust:plugin_tools/unregistered_operation_invalid_input_and_replaced_workspace_fail_closed": "apps/tenon/tests/plugin_tools.rs",
+    "rust:plugins/install_activate_disable_and_restore_the_component": "apps/tenon/tests/plugins.rs",
+    "rust:recovery/externally_bound_attempt_requires_reconciliation": "crates/tenon-store/tests/recovery.rs",
+    "rust:recovery/opaque_adapter_loss_matrix_preserves_acceptance_and_never_redispatches": "crates/tenon-store/tests/recovery.rs",
+    "rust:revision/claim_fences_each_runner_before_and_after_replacement": "crates/tenon-store/tests/revision.rs",
+    "rust:revision/every_journal_kind_replays_after_restart_and_rejects_malformed_payloads": "crates/tenon-store/tests/revision.rs",
+    "rust:run_control/scope_limited_stdio_and_cli_operate_on_the_same_pending_run": "apps/tenon/tests/run_control.rs",
+    "rust:run_service/durable_bounded_admission_and_wire_paging": "crates/tenon-store/tests/run_service.rs",
+    "rust:schedules/restart_rollback_overlap_and_historical_pins": "crates/tenon-store/tests/schedules.rs",
+    "rust:sdk/embedded_and_http_admission_and_cursor_replay_match": "apps/tenon/tests/sdk.rs",
+    "rust:seals/rejects_invalid_inputs_and_changed_context": "crates/tenon-effects/tests/seals.rs",
+    "rust:tenon_inference/stream::tests::malformed_or_unregistered_calls_are_never_returned": "crates/tenon-inference/src/stream.rs",
+    "rust:tenon_kernel/workflow::engine::tests::all_requires_every_edge_and_skips_never_activate_always": "crates/tenon-kernel/src/workflow/engine/tests.rs",
+    "rust:tenon_kernel/workflow::engine::tests::any_waits_for_all_predecessors_and_recovers_an_actual_failure": "crates/tenon-kernel/src/workflow/engine/tests.rs",
+    "rust:tenon_scheduler/tests::repeated_local_minute_has_distinct_utc_identities_and_missing_minute_never_fires": "crates/tenon-scheduler/src/tests.rs",
+    "rust:tenon_scheduler/tests::skip_latest_overlap_pause_and_clock_rewind": "crates/tenon-scheduler/src/tests.rs",
+    "rust:tenon_store/capacity_tests::disk_full_rolls_back_event_and_projection_then_allows_retry_after_restart": "crates/tenon-store/src/capacity_tests.rs",
+    "rust:tenon_store/capacity_tests::interrupted_upgrade_preserves_previous_schema_and_can_be_retried": "crates/tenon-store/src/capacity_tests.rs",
+    "rust:tenon_store/capacity_tests::journal_commit_survives_process_loss_at_transaction_boundaries": "crates/tenon-store/src/capacity_tests.rs",
+    "rust:tenon_store/capacity_tests::online_backup_while_owner_appends_restores_a_consistent_prefix": "crates/tenon-store/src/capacity_tests.rs",
+    "rust:tenon_store/schedules::crash_tests::abrupt_loss_at_fire_commit": "crates/tenon-store/src/schedules/crash_tests.rs",
+    "rust:tui/batch_mode_detaches_and_operator_forks_exactly_once": "apps/tenon/tests/tui.rs",
+    "rust:tui/real_pty_restores_termios_on_quit_signal_and_disconnect": "apps/tenon/tests/tui.rs",
+    "rust:worker/cancel_while_streaming_fences_worker_and_preserves_opaque_outcome": "apps/tenon/tests/worker.rs",
+    "rust:worker/worker_loop_reserves_global_capacity_and_releases_it_after_settlement": "apps/tenon/tests/worker.rs",
+    "rust:workflow_execution/cancelling_a_workflow_interrupts_its_inflight_child_and_quarantines_both": "apps/tenon/tests/workflow_execution.rs",
+    "rust:workflow_execution/contract_verifier_binds_evidence_to_candidate_and_requires_new_grants_for_corrections": "apps/tenon/tests/workflow_execution.rs",
+    "rust:workflow_execution/gates_recover_bindings_and_only_matched_failure_paths_execute": "apps/tenon/tests/workflow_execution.rs",
+    "rust:workflow_execution/independent_agents_overlap_within_both_dag_and_worker_capacity": "apps/tenon/tests/workflow_execution.rs",
+    "rust:workflow_execution/tool_retry_requires_a_new_seal_and_a_lost_receipt_blocks_the_dag": "apps/tenon/tests/workflow_execution.rs"
+  }
+}

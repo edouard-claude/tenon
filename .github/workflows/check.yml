@@ -32,7 +32,12 @@ jobs:
         run: python3 scripts/check-portable-dependencies.py
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Run cargo test --workspace --locked
+        run: cargo test --workspace --locked 2>&1
+      - name: Exercise the scoped Codex subprocess harness
+        run: cargo test --locked -p tenon-codex --test subprocess
+      - name: Exercise the scoped MCP subprocess harness
+        run: cargo test --locked -p tenon-mcp --test subprocess
       - run: cargo check --locked -p tenon-protocol --target wasm32-unknown-unknown
       - run: cargo fetch --locked
       - name: Prepare pinned wasm-bindgen CLI
@@ -81,6 +86,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/$archive.zip" -d "$RUNNER_TEMP"
           bash scripts/test-browser-ci.sh "$RUNNER_TEMP/$archive/chrome-headless-shell" target/dist/tenon
       - uses: astral-sh/setup-uv@v6
+      - name: Exercise both transports against the independent Python MCP SDK
+        run: uv run --locked --script scripts/test-mcp-sdk.py target/dist/tenon
       - name: Exercise the packed binary in pinned offline Firefox
         run: |
           uvx --from playwright==1.65.3 playwright install --with-deps firefox
@@ -176,3 +183,31 @@ jobs:
           tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1
       - uses: astral-sh/setup-uv@v6
       - run: uv run --locked --script scripts/check-schemas.py
+
+  conformance:
+    if: ${{ always() && !cancelled() && github.event_name == 'push' }}
+    needs: [rust, schemas, isolated-codex, verify-distribution]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Read the evidence collector for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" > "$RUNNER_TEMP/source.tar.gz"
+          tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1
+      - name: Generate the T01 to T18 report from completed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B scripts/test-conformance.py
+          python3 -B scripts/conformance.py --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/acceptance.json"
+      - name: Retain acceptance results and open assertions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: conformance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: error
+          retention-days: 30
