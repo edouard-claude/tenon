@@ -1796,6 +1796,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenon-mcp"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tenon-core",
+ "tenon-protocol",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "tenon-protocol"
 version = "0.1.0"
 dependencies = [
