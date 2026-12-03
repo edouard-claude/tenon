@@ -22,5 +22,4 @@
 <details class="card narrow"><summary>Modifier les profils et les modèles</summary>
 <ul class="entries">{% for p in profiles %}<li><a href="/profiles/agents/{{ p.name }}/edit">Modifier le profil {{ p.name }}</a> · <a href="/profiles/models/{{ p.model }}/edit">Modifier le modèle {{ p.model }}</a></li>{% endfor %}</ul>
 </details>{% endif %}
-{% if !bootstrap.is_empty() %}<script type="module" src="{{ bootstrap }}"></script>{% endif %}
 {% endblock %}

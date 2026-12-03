@@ -217,7 +217,6 @@ struct NewSession<'a> {
     profiles: Vec<Profile>,
     models: Vec<(String, String)>,
     key: String,
-    bootstrap: &'static str,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -268,7 +267,6 @@ pub(super) async fn new_session(
         models,
         next,
         key: random()?,
-        bootstrap: super::BOOTSTRAP,
     })
 }
 #[derive(Template)]
