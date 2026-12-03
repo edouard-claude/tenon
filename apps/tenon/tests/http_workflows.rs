@@ -1096,7 +1096,21 @@ fn settings_editor_checks_session_revision_and_secret_references() {
     assert_eq!(server.browse("GET", "/settings", &cookie, &[]).status, 200);
 }
 
+#[path = "http_workflows/session_review.rs"]
+mod session_review;
+
 fn provider_request(listener: std::net::TcpListener) -> std::thread::JoinHandle<Value> {
+    provider_reply(
+        listener,
+        json!({"role":"assistant","content":"<b>assistant text</b>"}),
+        "stop",
+    )
+}
+fn provider_reply(
+    listener: std::net::TcpListener,
+    delta: Value,
+    finish: &'static str,
+) -> std::thread::JoinHandle<Value> {
     std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().unwrap();
         let mut stream = BufReader::new(&mut sock);
@@ -1113,7 +1127,11 @@ fn provider_request(listener: std::net::TcpListener) -> std::thread::JoinHandle<
         }
         let mut request = vec![0; size];
         stream.read_exact(&mut request).unwrap();
-        let content = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"<b>assistant text</b>\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}\n\ndata: [DONE]\n\n";
+        let content = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]}),
+            json!({"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":1,"total_tokens":8}})
+        );
         write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",content.len(),content).unwrap();
         serde_json::from_slice(&request).unwrap()
     })
