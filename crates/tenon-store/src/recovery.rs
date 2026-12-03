@@ -119,7 +119,7 @@ pub(crate) fn recover_run(
         }
         return Ok(());
     }
-    let mcp:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.mcp_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|row|row.get(0)).optional()?.flatten();
+    let mcp:Option<String>=db.query_row("SELECT coalesce(json_extract(value,'$.pinned_revisions.mcp_seal'),json_extract(value,'$.pinned_revisions.keyed_seal')) FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|row|row.get(0)).optional()?.flatten();
     let delegated:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.codex_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|r|r.get(0)).optional()?.flatten();
     let command:Option<String>=db.query_row("SELECT json_extract(value,'$.pinned_revisions.command_seal') FROM views WHERE run_id=?1 AND collection='run' AND key='admission'",[run.as_str()],|r|r.get(0)).optional()?.flatten();
     let mut ambiguous =

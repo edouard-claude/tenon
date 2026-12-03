@@ -199,7 +199,8 @@ fn timestamp(time: SystemTime) -> String {
 pub(crate) fn read_seal(db: &Store, digest: &str) -> Result<SealedEffect, Error> {
     let seal = SealedEffect::verify_json(&db.read_artifact(digest)?, digest, MAX_SEAL_BYTES)
         .map_err(|_| Error::Invalid)?;
-    if seal.effect().principal != db.owner_id()?
+    if seal.effect().idempotency != Idempotency::Opaque
+        || seal.effect().principal != db.owner_id()?
         || !matches!(seal.effect().operation, Operation::Mcp { .. })
     {
         return Err(Error::Denied);

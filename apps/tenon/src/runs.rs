@@ -33,6 +33,11 @@ pub(super) struct ControlArgs {
 }
 #[derive(Subcommand)]
 pub(super) enum McpCommand {
+    /// Admit a run using the local Tenon adapter with a durable 24-hour keyed receipt.
+    LocalAdmission {
+        #[command(subcommand)]
+        command: crate::keyed::Command,
+    },
     /// Propose and dispatch one explicitly approved upstream tool call.
     Tool {
         #[command(subcommand)]
@@ -207,6 +212,7 @@ pub(super) fn mcp(
     cmd: McpCommand,
 ) -> CliResult {
     let (tools, workspace) = match cmd {
+        McpCommand::LocalAdmission { command } => return crate::keyed::execute(home, cfg, command),
         McpCommand::Serve {
             tools,
             workspace,

@@ -52,7 +52,7 @@ pub struct Adjudication {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
 }
-fn event(
+pub(crate) fn event(
     id: &RunId,
     seq: Counter,
     generation: Counter,

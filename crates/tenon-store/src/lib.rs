@@ -20,6 +20,7 @@ mod lineage;
 pub use lineage::{FrozenSession, RunPrefix, SessionLineage};
 pub mod codex;
 pub mod commands;
+pub mod keyed;
 mod migration;
 pub mod plugin_effects;
 pub mod plugins;
@@ -73,7 +74,7 @@ pub mod mcp;
 pub mod resources;
 pub mod runs;
 pub mod uploads;
-pub const STORE_VERSION: i64 = 12;
+pub const STORE_VERSION: i64 = 13;
 pub mod workspaces;
 
 pub struct Store {

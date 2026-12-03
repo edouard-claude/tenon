@@ -212,6 +212,9 @@ impl Store {
     pub fn pending_command_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
         self.pending_tool_seal(run, "$.pinned_revisions.command_seal")
     }
+    pub fn pending_keyed_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
+        self.pending_tool_seal(run, "$.pinned_revisions.keyed_seal")
+    }
     pub fn pending_mcp_seal(&self, run: &tenon_core::RunId) -> Result<Option<String>, Error> {
         self.pending_tool_seal(run, "$.pinned_revisions.mcp_seal")
     }
@@ -310,11 +313,13 @@ pub(crate) fn apply_step(
     step: Step<'_>,
 ) -> Result<(), Error> {
     let e = seal.effect();
+    let keyed = crate::keyed::is_local(seal);
     let mcp = matches!(e.operation, Operation::Mcp { .. });
     let delegated = matches!(e.operation, Operation::DelegatedTurn { .. });
     let command = matches!(e.operation, Operation::Process { .. });
     let (pin, adapter_pin) = match e.operation {
         Operation::Process { .. } => ("command_seal", "command_profile"),
+        Operation::Mcp { .. } if keyed => ("keyed_seal", "keyed_adapter"),
         Operation::Mcp { .. } => ("mcp_seal", "mcp_connection"),
         Operation::DelegatedTurn { .. } => ("codex_seal", "codex_backend"),
         _ => ("plugin_seal", "plugin"),
@@ -347,7 +352,7 @@ pub(crate) fn apply_step(
         }
         _ => return Err(Error::Invalid),
     }
-    if e.idempotency != Idempotency::Opaque {
+    if !keyed && e.idempotency != Idempotency::Opaque {
         return Err(Error::Invalid);
     }
     let state = journal::projection(tx, e.run_id.as_str())?;
@@ -442,6 +447,12 @@ pub(crate) fn apply_step(
                 let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM codex_turns d,local_owner o,workspaces w WHERE d.seal=?1 AND d.run_id=?2 AND d.effect_id=?3 AND d.owner=o.principal AND o.principal=?4 AND d.workspace=w.id AND w.id=?5 AND d.workspace_revision=w.revision AND w.revision=?6 AND d.backend_revision=?7 AND d.policy_revision=?8 AND julianday(?9)>julianday('now'))",
                     params![seal.digest(),e.run_id.as_str(),e.effect_id.as_str(),e.principal.as_str(),e.workspace_id.as_str(),e.workspace_revision,e.adapter_revision,e.policy_revision,e.expires_at],|r|r.get(0))?;
                 if !valid {
+                    return Err(Error::Stale);
+                }
+            }
+            Operation::Mcp { .. } if keyed => {
+                crate::keyed::authority(tx, seal)?;
+                if e.expires_at <= ctx.at {
                     return Err(Error::Stale);
                 }
             }
@@ -697,7 +708,7 @@ pub(crate) fn recover_restored_tools(
             .query_row(
                 "SELECT a.run_id FROM views a JOIN views r ON a.run_id=r.run_id
              WHERE a.collection='run' AND a.key='admission' AND a.run_id>?1
-             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal'),json_extract(a.value,'$.pinned_revisions.codex_seal'),json_extract(a.value,'$.pinned_revisions.command_seal')) IS NOT NULL
+             AND coalesce(json_extract(a.value,'$.pinned_revisions.plugin_seal'),json_extract(a.value,'$.pinned_revisions.mcp_seal'),json_extract(a.value,'$.pinned_revisions.codex_seal'),json_extract(a.value,'$.pinned_revisions.command_seal'),json_extract(a.value,'$.pinned_revisions.keyed_seal')) IS NOT NULL
              AND r.collection='run' AND r.key=r.run_id
              AND json_extract(r.value,'$.attempt_active')=1 ORDER BY a.run_id LIMIT 1",
                 [&cursor],

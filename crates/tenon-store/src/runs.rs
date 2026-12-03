@@ -473,6 +473,17 @@ impl Store {
         }
         let reply = view(&tx, &run, auth)?;
         remember(&tx, auth, op, key, &hash, &reply)?;
+        if parent.is_none() && uploads.is_empty() {
+            crate::keyed::record_acceptance(
+                &tx,
+                &self.blobs,
+                auth,
+                key,
+                &hash,
+                profile.config_revision,
+                &reply,
+            )?;
+        }
         tx.commit()?;
         Ok(reply)
     }
@@ -565,7 +576,7 @@ impl Store {
 fn settled(db: &Connection, id: &RunId) -> Result<bool, RunError> {
     Ok(!db.query_row("SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='effect' AND json_extract(value,'$.to') NOT IN ('succeeded','failed','unsent','denied'))",[id.as_str()],|r|r.get::<_,bool>(0))?)
 }
-fn cancel(db: &Connection, id: &RunId, p: Projection) -> Result<(), RunError> {
+pub(crate) fn cancel(db: &Connection, id: &RunId, p: Projection) -> Result<(), RunError> {
     for child in children::unsettled(db, id)? {
         let child_projection = journal::projection(db, child.as_str())?;
         cancel(db, &child, child_projection)?;

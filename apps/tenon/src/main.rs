@@ -13,6 +13,7 @@ mod workflows;
 use workflows::WorkflowCommand;
 
 mod delegation;
+mod keyed;
 mod mcp_connections;
 mod process;
 mod runs;

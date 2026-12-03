@@ -84,6 +84,9 @@ pub fn initialize(db: &mut Connection, home: &Path, version: i64) -> Result<(), 
     if version < 12 {
         tx.execute_batch(include_str!("commands.sql"))?;
     }
+    if version < 13 {
+        tx.execute_batch(include_str!("keyed.sql"))?;
+    }
     tx.pragma_update(None, "user_version", crate::STORE_VERSION)?;
     tx.commit()?;
     Ok(())

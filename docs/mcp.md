@@ -89,3 +89,7 @@ and `GET /v1/mcp/{name}`. The plugin list supports `limit` and an opaque
 plugin operation schema contents, MCP command arguments, endpoint paths
 and secret references. A stdio command is shown as `[redacted]`.
 The JSON-RPC transport remains at `/v1/mcp`.
+
+The first-party `mcp local-admission` adapter admits a run into a managed session in the same home. It calls the same idempotent admission service as `tenon.run.start`. Its seal pins the account, workspace, configuration, canonical request and key. Use `prepare --workspace ID --session ID --agent NAME INPUT`, inspect its output, then `grant SEAL` and `dispatch SEAL`. A successful receipt identifies the queued target run.
+
+After interruption, `mcp local-admission probe SEAL` compares the acceptance journal, immutable receipt and original 24-hour idempotency response. Pass `--receipt DIGEST` to check a received receipt against the adapter’s copy. The probe requires current owner authority and the pinned configuration. A duplicate returns the original receipt. An absent acceptance, expired retention window or conflicting receipt leaves the source quarantined for manual adjudication. The probe performs zero new admissions. Registered upstream MCP tools retain their opaque disposition.

@@ -336,6 +336,14 @@ pub fn pending_approval(
             serde_json::from_slice(&store.read_artifact(&seal.effect().policy_revision)?)
                 .map_err(|_| RunError::Unavailable)?;
         (seal, Value::String(prompt), policy)
+    } else if let Some(digest) = store.pending_keyed_seal(id)? {
+        let seal = crate::keyed_admission::read(store, &digest)?;
+        let (key, body) = tenon_store::keyed::request(&seal)?;
+        (
+            seal,
+            serde_json::to_value(body)?,
+            json!({"destination":"local /v1/runs","retention_seconds":86400,"idempotency_key":key}),
+        )
     } else if let Some(digest) = store.pending_mcp_seal(id)? {
         let seal = crate::mcp_tools::read_seal(store, &digest).map_err(|_| RunError::Denied)?;
         let Operation::Mcp { input, .. } = &seal.effect().operation else {
@@ -382,6 +390,7 @@ pub fn decide_run(
         return store.decide_native_write(id, &seal, request, key);
     }
     let seal = read_seal(store, &request.seal)
+        .or_else(|_| crate::keyed_admission::read(store, &request.seal).map_err(|_| Error::Denied))
         .or_else(|_| crate::mcp_tools::read_seal(store, &request.seal).map_err(|_| Error::Denied))
         .or_else(|_| crate::process::read(store, &request.seal).map_err(|_| Error::Denied))
         .or_else(|_| crate::delegation::read(store, &request.seal).map_err(|_| Error::Denied))

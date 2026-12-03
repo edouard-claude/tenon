@@ -111,6 +111,9 @@ fn publish_snapshot(
                         )?;
                         crate::runs::close_restored_children(&mut copy, &blobs)?;
                     }
+                    if version >= 13 {
+                        crate::keyed::close_restored_targets(&mut copy, &blobs)?;
+                    }
                     if version >= 7 {
                         crate::plugin_effects::recover_restored_tools(&mut copy, &blobs)?;
                     }
