@@ -25,6 +25,22 @@ enum Command {
         #[command(subcommand)]
         command: WorkspaceCommand,
     },
+    /// Run one text-only turn with an explicitly configured agent.
+    Chat {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        session: Option<tenon_core::SessionId>,
+        /// Emit the finalized answer and identifiers as JSON.
+        #[arg(long)]
+        json: bool,
+        message: String,
+    },
+    /// Inspect durable local chat sessions.
+    Sessions {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
     /// Inspect configured model profiles.
     Models {
         #[command(subcommand)]
@@ -78,6 +94,19 @@ enum WorkspaceCommand {
     },
     Show {
         id: WorkspaceId,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    List {
+        #[arg(long)]
+        after: Option<tenon_core::SessionId>,
+        #[arg(long, default_value_t = 50, value_parser=clap::value_parser!(u8).range(1..=100))]
+        limit: u8,
+    },
+    Show {
+        id: tenon_core::SessionId,
     },
 }
 
@@ -140,6 +169,76 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
                 WorkspaceCommand::Show { id } => {
                     print_json(&store.open_workspace_root(&id).map_err(error)?.0)?
                 }
+            }
+        }
+        Command::Chat {
+            agent,
+            session,
+            json,
+            message,
+        } => {
+            use std::io::Write;
+            let config = revision
+                .as_ref()
+                .ok_or_else(|| (2, "select a profile with --config".to_owned()))?;
+            let config_path = cli
+                .config
+                .as_deref()
+                .ok_or_else(|| (2, "missing config path".to_owned()))?;
+            let mut store = open()?;
+            let mut output = std::io::stdout().lock();
+            let mut connected = true;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| (1, error.to_string()))?;
+            let answer = runtime
+                .block_on(tenon_runtime::chat::chat(
+                    &mut store,
+                    config_path,
+                    config,
+                    &agent,
+                    session.as_ref(),
+                    &message,
+                    |text| {
+                        if !json && connected {
+                            connected = output
+                                .write_all(text.as_bytes())
+                                .and_then(|_| output.flush())
+                                .is_ok();
+                        }
+                    },
+                ))
+                .map_err(|err| (err.exit_code(), err.to_string()))?;
+            if json {
+                print_json(&answer)?;
+            } else {
+                if !connected {
+                    return Err((
+                        4,
+                        format!("output disconnected; completed run {}", answer.run.as_str()),
+                    ));
+                }
+                writeln!(output).map_err(|err| (4, err.to_string()))?;
+                eprintln!(
+                    "session {}  run {}",
+                    answer.session.as_str(),
+                    answer.run.as_str()
+                );
+            }
+        }
+        Command::Sessions { command } => {
+            let store = open()?;
+            match command {
+                SessionCommand::List { after, limit } => print_json(
+                    &store
+                        .list_chat_sessions(after.as_ref(), limit)
+                        .map_err(|err| (4, err.to_string()))?,
+                )?,
+                SessionCommand::Show { id } => print_json(
+                    &tenon_runtime::chat::history(&store, &id)
+                        .map_err(|err| (err.exit_code(), err.to_string()))?,
+                )?,
             }
         }
         Command::Models { command } => {

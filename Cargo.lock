@@ -1630,6 +1630,7 @@ name = "tenon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -1638,6 +1639,7 @@ dependencies = [
  "tenon-protocol",
  "tenon-runtime",
  "tenon-store",
+ "tokio",
 ]
 
 [[package]]
@@ -1698,13 +1700,21 @@ dependencies = [
 name = "tenon-runtime"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "jsonschema",
  "serde",
  "serde_jcs",
  "serde_json",
  "sha2",
+ "tenon-core",
+ "tenon-effects",
+ "tenon-inference",
+ "tenon-protocol",
+ "tenon-store",
  "thiserror",
+ "tokio",
  "toml",
+ "ulid",
 ]
 
 [[package]]

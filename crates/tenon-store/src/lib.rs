@@ -15,7 +15,9 @@ pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
 mod migration;
 mod recovery;
+mod sessions;
 pub use recovery::RecoveryReport;
+pub use sessions::ChatTurnRefs;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -81,6 +83,7 @@ impl Store {
         )?;
         migration::initialize(&mut connection, home, version)?;
         journal::verify(&connection)?;
+        connection.execute_batch("CREATE INDEX IF NOT EXISTS message_sessions ON views(json_extract(value,'$.session_id'),run_id) WHERE collection='message'")?;
         let blobs = artifact::Blobs::open(home)?;
         artifact::inventory(&connection, |item| blobs.read(&item).map(drop))?;
         Ok(Self {
@@ -123,50 +126,7 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = journal::projection(&tx, event.run_id.as_str())?;
-        if current.generation != generation {
-            return Err(Error::Stale);
-        }
-        let transition = event.kind == "run.transition";
-        let resolution = current.state == Some(RunState::BlockedUnknown)
-            && transition
-            && event.data.get("to").and_then(|v| v.as_str()) == Some("interrupted");
-        match writer {
-            Writer::Runner
-                if !current.attempt_active
-                    || current.cancel_requested
-                    || event.generation != generation =>
-            {
-                return Err(Error::Stale);
-            }
-            Writer::Reconciliation(evidence) if resolution => {
-                let unresolved: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='effect'
-                     AND json_extract(value,'$.to') IN ('dispatching','unknown'))",
-                    [event.run_id.as_str()],
-                    |row| row.get(0),
-                )?;
-                if unresolved {
-                    return Err(Error::Invalid);
-                }
-                tx.execute(
-                    "INSERT INTO resolutions VALUES (?1,?2,?3)",
-                    params![event.run_id.as_str(), String::from(event.seq), evidence],
-                )?;
-            }
-            Writer::Reconciliation(_) => return Err(Error::Invalid),
-            _ if resolution => return Err(Error::Invalid),
-            _ => {}
-        }
-        if current.cancel_requested
-            && current.state == Some(RunState::BlockedUnknown)
-            && transition
-            && event.data.get("to").and_then(|v| v.as_str()) == Some("blocked_unknown")
-            && event.data.get("reason").and_then(|v| v.as_str()) == Some("cancel_requested")
-        {
-            return Ok(());
-        }
-        journal::append(&tx, current, event)?;
+        write_event(&tx, event, generation, writer)?;
         tx.commit()?;
         Ok(())
     }
@@ -198,6 +158,59 @@ impl Store {
         )?;
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
     }
+}
+
+fn write_event(
+    tx: &rusqlite::Transaction<'_>,
+    event: &Event,
+    generation: Counter,
+    writer: Writer<'_>,
+) -> Result<(), Error> {
+    let current = journal::projection(tx, event.run_id.as_str())?;
+    if current.generation != generation {
+        return Err(Error::Stale);
+    }
+    let transition = event.kind == "run.transition";
+    let resolution = current.state == Some(RunState::BlockedUnknown)
+        && transition
+        && event.data.get("to").and_then(|v| v.as_str()) == Some("interrupted");
+    match writer {
+        Writer::Runner
+            if !current.attempt_active
+                || current.cancel_requested
+                || event.generation != generation =>
+        {
+            return Err(Error::Stale);
+        }
+        Writer::Reconciliation(evidence) if resolution => {
+            let unresolved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='effect'
+                     AND json_extract(value,'$.to') IN ('dispatching','unknown'))",
+                [event.run_id.as_str()],
+                |row| row.get(0),
+            )?;
+            if unresolved {
+                return Err(Error::Invalid);
+            }
+            tx.execute(
+                "INSERT INTO resolutions VALUES (?1,?2,?3)",
+                params![event.run_id.as_str(), String::from(event.seq), evidence],
+            )?;
+        }
+        Writer::Reconciliation(_) => return Err(Error::Invalid),
+        _ if resolution => return Err(Error::Invalid),
+        _ => {}
+    }
+    if current.cancel_requested
+        && current.state == Some(RunState::BlockedUnknown)
+        && transition
+        && event.data.get("to").and_then(|v| v.as_str()) == Some("blocked_unknown")
+        && event.data.get("reason").and_then(|v| v.as_str()) == Some("cancel_requested")
+    {
+        return Ok(());
+    }
+    journal::append(tx, current, event)?;
+    Ok(())
 }
 
 enum Writer<'a> {
