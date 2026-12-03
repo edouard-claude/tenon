@@ -78,6 +78,7 @@ pub struct Answer {
 }
 
 struct Journal {
+    assistant_message: String,
     run: RunId,
     session: SessionId,
     effect: EffectId,
@@ -126,7 +127,7 @@ impl Journal {
     fn message(&mut self, role: &str, digest: &str) -> Result<Event> {
         let message = json!({
             "role": role, "session_id": self.session,
-            "message_id": format!("msg_{}", Ulid::new()), "content_ref": digest,
+            "message_id": if role=="assistant" { self.assistant_message.clone() } else { format!("msg_{}", Ulid::new()) }, "content_ref": digest,
         });
         self.event("message.finalized", message)
     }
@@ -390,6 +391,7 @@ pub(crate) fn prepare(
     )?;
     let seal = store.put_artifact(JSON, sealed.canonical())?;
     let mut audit = Journal {
+        assistant_message: format!("msg_{}", Ulid::new()),
         run,
         session: session.clone(),
         effect,
@@ -481,6 +483,9 @@ pub(crate) fn prepare(
 }
 
 impl Prepared {
+    pub(crate) fn assistant_message(&self) -> &str {
+        &self.audit.assistant_message
+    }
     pub(crate) fn fence(&self) -> (&RunId, Counter) {
         (&self.audit.run, self.audit.generation)
     }

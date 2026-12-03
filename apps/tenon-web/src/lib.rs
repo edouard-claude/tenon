@@ -6,6 +6,8 @@ use tenon_protocol::workflow::{Condition, Edge, Node, NodeKind, Workflow};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(target_arch = "wasm32")]
+mod live;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {

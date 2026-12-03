@@ -74,6 +74,15 @@ Scope is checked again on retries and while streaming. The private credential
 database stores token hashes and revocation times independently of journal
 backups.
 
+In the packaged browser console, choose **New session**, select a registered
+workspace, then send a message to a configured text agent. The session and
+run inspector open a same-origin journal stream. `message.preview` is a lossy
+snapshot of provisional text, tagged with its generation and reserved message
+ID. It has no SSE id. The finalized transcript replaces the preview. Switching
+views drops the subscription and leaves the run active. **Cancel run** submits
+an explicit, sequence-fenced request. The inspector shows a pending plugin
+effect's sealed input, digest and limits before an operator grants or denies it.
+
 ## Adjudicating an unknown effect
 
 After obtaining independent evidence of the external outcome and quiescence,

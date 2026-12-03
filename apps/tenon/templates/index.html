@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% block content %}
+{% if page.area == "sessions" %}<a class="button" href="/sessions/-/new">New session</a>{% endif %}
 {% if page.area == "workflows" %}<a class="button" href="/workflows/-/import">Import definition</a>{% endif %}
 {% if items.is_empty() %}<p class="card">{{ empty }}</p>{% else %}<ul class="entries">
 {% for row in items %}<li><a href="{{ row.url }}">{{ row.name }}</a>{% if !row.detail.is_empty() %}<code>{{ row.detail }}</code>{% endif %}</li>{% endfor %}

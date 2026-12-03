@@ -37,3 +37,6 @@ tenon-protocol.workspace = true
 
 tenon-sdk = { path = "../../crates/tenon-sdk" }
 serde_jcs = "0.1"
+
+[dev-dependencies]
+tower = { version="0.5",features=["util"] }
