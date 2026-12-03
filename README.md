@@ -39,7 +39,9 @@ revision map reference the original envelope hash. Opening a home and
 running `doctor` both verify journal deltas and the persisted read views.
 
 Use `tenon --home HOME backup FILE` to snapshot the database, its
-journal deltas and inventoried content-addressed blobs. Restore with `tenon --home NEW_HOME restore FILE`. Both commands
+journal deltas and inventoried content-addressed blobs. When the server owns the
+home, backup reads a pinned SQLite snapshot while the owner continues writing.
+Restore with `tenon --home NEW_HOME restore FILE`. Both commands
 verify the staged database before publishing it and refuse to overwrite existing data.
 
 `tenon workflow import FILE` publishes a definition. Replacements require

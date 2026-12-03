@@ -68,8 +68,12 @@ impl Blobs {
             Err(Errno::EXIST) => {}
             Err(err) => return Err(std::io::Error::from(err).into()),
         }
+        Self::existing_directory(&root)
+    }
+
+    pub(crate) fn existing_directory(root: &File) -> Result<Self, Error> {
         let directory = fs::openat(
-            &root,
+            root,
             "artifacts",
             OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),

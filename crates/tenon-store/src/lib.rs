@@ -12,6 +12,8 @@ use tenon_protocol::{Event, RunState};
 pub mod adjudication;
 mod artifact;
 mod backup;
+#[cfg(test)]
+mod capacity_tests;
 pub use artifact::{Artifact, MAX_ARTIFACT_BYTES};
 mod journal;
 mod lineage;

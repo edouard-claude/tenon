@@ -14,6 +14,37 @@ impl Store {
         publish_snapshot(&self.connection, destination, Snapshot::Pack(&self.blobs))
     }
 
+    /// A second process may take an online backup without becoming a runtime owner.
+    /// The pinned SQLite read transaction fixes the journal and CAS inventory at one boundary.
+    pub fn backup_home(home: &Path, destination: &Path) -> Result<(), Error> {
+        if !home.join("tenon.sqlite").is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no database in the selected home",
+            )
+            .into());
+        }
+        match Store::open(home) {
+            Ok(store) => store.backup(destination),
+            Err(Error::Busy) => {
+                let home = home.canonicalize()?;
+                let mut connection = Connection::open_with_flags(
+                    home.join("tenon.sqlite"),
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                )?;
+                connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+                let read = connection.transaction()?;
+                let version: i64 = read.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                if version != crate::STORE_VERSION {
+                    return Err(Error::Version(version));
+                }
+                let blobs = Blobs::existing_directory(&File::open(home)?)?;
+                publish_snapshot(&read, destination, Snapshot::Pack(&blobs))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Imports a verified backup into a home without an existing database.
     pub fn restore(backup: &Path, home: &Path) -> Result<(), Error> {
         let source = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY)?;

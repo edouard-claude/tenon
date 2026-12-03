@@ -540,12 +540,7 @@ fn execute(cli: Cli) -> Result<(), (u8, String)> {
             auth::owner(&home)?;
         }
         Command::Backup { destination } => {
-            if !home.join("tenon.sqlite").is_file() {
-                return Err((4, "no Tenon database in the selected home".into()));
-            }
-            open()?
-                .backup(&destination)
-                .map_err(|error| (4, error.to_string()))?;
+            Store::backup_home(&home, &destination).map_err(|error| (4, error.to_string()))?;
         }
         Command::Restore { snapshot } => {
             Store::restore(&snapshot, &home).map_err(|error| (4, error.to_string()))?
