@@ -1,13 +1,17 @@
-use crate::{Error, Store, journal, lock_home};
-use rusqlite::{Connection, OpenFlags, backup::Backup};
+use crate::{
+    Error, Store,
+    artifact::{self, Blobs},
+    journal, lock_home,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use std::{fs::File, io, path::Path, time::Duration};
 use tempfile::NamedTempFile;
 
 impl Store {
-    /// Captures a consistent SQLite snapshot, including content-addressed journal deltas.
+    /// Captures a consistent SQLite snapshot, journal deltas and all registered artifact bytes.
     /// Publishes the verified file atomically without replacing a previous backup.
     pub fn backup(&self, destination: &Path) -> Result<(), Error> {
-        publish_snapshot(&self.connection, destination)
+        publish_snapshot(&self.connection, destination, Snapshot::Pack(&self.blobs))
     }
 
     /// Imports a verified backup into a home without an existing database.
@@ -28,11 +32,20 @@ impl Store {
                 .into());
             }
         }
-        publish_snapshot(&source, &home.join("tenon.sqlite"))
+        publish_snapshot(&source, &home.join("tenon.sqlite"), Snapshot::Unpack(home))
     }
 }
 
-fn publish_snapshot(source: &Connection, destination: &Path) -> Result<(), Error> {
+enum Snapshot<'a> {
+    Pack(&'a Blobs),
+    Unpack(&'a Path),
+}
+
+fn publish_snapshot(
+    source: &Connection,
+    destination: &Path,
+    operation: Snapshot<'_>,
+) -> Result<(), Error> {
     let directory = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -45,7 +58,7 @@ fn publish_snapshot(source: &Connection, destination: &Path) -> Result<(), Error
         drop(backup);
         copy.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE;")?;
         let version: i64 = copy.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version != 2 {
+        if !matches!(version, 2 | 3) {
             return Err(Error::Version(version));
         }
         let integrity: String = copy.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -53,6 +66,16 @@ fn publish_snapshot(source: &Connection, destination: &Path) -> Result<(), Error
             return Err(Error::Invalid);
         }
         journal::verify(&copy)?;
+        if version == 3 {
+            match operation {
+                Snapshot::Pack(blobs) => pack(&mut copy, blobs)?,
+                Snapshot::Unpack(home) => {
+                    let blobs = Blobs::open(home)?;
+                    packed_inventory(&copy, |item, bytes| blobs.install(item, bytes))?;
+                    copy.execute_batch("DROP TABLE backup_artifacts; VACUUM;")?;
+                }
+            }
+        }
         copy.close().map_err(|(_, error)| error)?;
     }
     staged.as_file().sync_all()?;
@@ -61,4 +84,40 @@ fn publish_snapshot(source: &Connection, destination: &Path) -> Result<(), Error
         .map_err(|error| error.error)?;
     File::open(directory)?.sync_all()?;
     Ok(())
+}
+
+fn pack(copy: &mut Connection, blobs: &Blobs) -> Result<(), Error> {
+    let tx = copy.transaction()?;
+    tx.execute_batch("CREATE TABLE backup_artifacts(digest TEXT PRIMARY KEY REFERENCES artifacts(digest), bytes BLOB NOT NULL) STRICT;")?;
+    artifact::inventory(&tx, |item| {
+        let bytes = blobs.read(&item)?;
+        tx.execute(
+            "INSERT INTO backup_artifacts VALUES (?1,?2)",
+            params![item.digest, bytes],
+        )?;
+        Ok(())
+    })?;
+    packed_inventory(&tx, |_, _| Ok(()))?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn packed_inventory(
+    db: &Connection,
+    mut visit: impl FnMut(&artifact::Artifact, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let extra:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM backup_artifacts b LEFT JOIN artifacts a USING(digest) WHERE a.digest IS NULL)",[],|row|row.get(0))?;
+    if extra {
+        return Err(Error::InvalidArtifact);
+    }
+    let mut fetch=db.prepare("SELECT bytes FROM backup_artifacts WHERE digest=?1 AND typeof(bytes)='blob' AND length(bytes)=?2")?;
+    artifact::inventory(db, |item| {
+        let bytes: Vec<u8> = fetch
+            .query_row(params![item.digest, item.size], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| Error::ArtifactIntegrity(item.digest.clone()))?;
+        item.verify(&bytes)?;
+        visit(&item, &bytes)
+    })
 }
