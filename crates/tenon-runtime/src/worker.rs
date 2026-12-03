@@ -151,9 +151,9 @@ async fn dispatch(
                 result=&mut provider => break result,
                 _=tokio::time::sleep(Duration::from_millis(80))=>{
                     let checked=id.clone();
-                    let state=access(store.clone(),move|db|Ok(db.run_projection(&checked)?)).await?;
+                    let (state,parent_ok)=access(store.clone(),move|db|Ok((db.run_projection(&checked)?,db.child_authorized(&checked)?))).await?;
                     if state.generation!=generation||!state.attempt_active{return Err(tenon_store::Error::Stale.into());}
-                    if state.cancel_requested{break Err(cancelled);}
+                    if state.cancel_requested || !parent_ok {break Err(cancelled);}
                 }
             }
         }

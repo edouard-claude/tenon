@@ -74,7 +74,6 @@ Scope is checked again on retries and while streaming. The private credential
 database stores token hashes and revocation times independently of journal
 backups.
 
-
 In the packaged browser console, choose **New session**, select a registered
 workspace, then send a message to a configured text agent. The session and
 run inspector open a same-origin journal stream. `message.preview` is a lossy
@@ -83,3 +82,21 @@ ID. It has no SSE id. The finalized transcript replaces the preview. Switching
 views drops the subscription and leaves the run active. **Cancel run** submits
 an explicit, sequence-fenced request. The inspector shows a pending plugin
 effect's sealed input, digest and limits before an operator grants or denies it.
+
+## Adjudicating an unknown effect
+
+After obtaining independent evidence of the external outcome and quiescence,
+the local owner can run `tenon reconcile RUN --expected-seq SEQ --effect EFFECT
+--seal DIGEST --disposition failed --evidence FILE --idempotency-key KEY`.
+The evidence file is a JSON object with nonempty strings `observation`,
+`quiescence` and `risk_attribution`. Valid dispositions are `succeeded`,
+`failed` and `unsent`. Use `unsent` only with positive evidence that dispatch
+did not execute. A lost reply alone leaves the effect unknown.
+
+The owner-only HTTPS/HTTP route `POST /v1/runs/{id}/reconcile` accepts the same
+fields in JSON (`effect_id`, `expected_seq`, `seal`, `disposition`,
+`evidence_ref`). Supply the evidence object inline on first use, or reference
+previously stored evidence. The reference is SHA-256 over RFC 8785 canonical
+JSON. An adjudication commits its evidence, receipt and actor attribution in one
+transaction. The last resolved effect moves a quiescent run to interrupted.
+Resuming execution remains a separate command.
