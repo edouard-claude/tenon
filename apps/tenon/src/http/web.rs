@@ -350,6 +350,7 @@ struct Inspector<'a> {
     generation: u64,
     sequence: u64,
     gates: Vec<tenon_runtime::workflow::PendingGate>,
+    workflow_revision: String,
     events: Vec<EventRow>,
     next: String,
 }
@@ -376,6 +377,7 @@ async fn lookup(
         generation: 0,
         sequence: 0,
         gates: vec![],
+        workflow_revision: String::new(),
         events: vec![],
         next: String::new(),
     })
@@ -389,7 +391,7 @@ async fn inspect(
     let run: RunId = id.parse().map_err(|_| invalid())?;
     let cursor =
         Counter::try_from(query.after.unwrap_or_else(|| "0".into())).map_err(|_| invalid())?;
-    let (projection, state, events, next, stream, gates) = api
+    let (projection, state, events, next, stream, gates, workflow_revision) = api
         .query(move |store| {
             let projection = store.run_projection(&run).map_err(|_| unavailable())?;
             let state = projection.state.ok_or_else(not_found)?;
@@ -443,7 +445,24 @@ async fn inspect(
             } else {
                 Vec::new()
             };
-            Ok((projection, state, rows, next, stream, gates))
+            let admission = store
+                .events_after(&run, Counter::default(), 1)
+                .map_err(|_| unavailable())?
+                .pop()
+                .ok_or_else(unavailable)?;
+            let workflow_revision = admission.data["pinned_revisions"]["workflow"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            Ok((
+                projection,
+                state,
+                rows,
+                next,
+                stream,
+                gates,
+                workflow_revision,
+            ))
         })
         .await?;
     html(&Inspector {
@@ -455,6 +474,7 @@ async fn inspect(
         generation: projection.generation.get(),
         sequence: projection.last_seq.get(),
         gates,
+        workflow_revision,
         events,
         next,
     })

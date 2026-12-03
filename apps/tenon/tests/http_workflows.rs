@@ -1689,6 +1689,36 @@ fn workflow_launch_binds_session_and_admits_once_before_background_execution() {
         server.get(&format!("/v1/runs/{id}/inspect")).body["pinned_revisions"]["workflow"],
         definition.body["revision"]
     );
+    let mut replacement = graph.clone();
+    replacement["nodes"][0]["target"] = json!("Replacement gate");
+    assert_eq!(
+        server
+            .put(
+                WF,
+                ("If-Match", &definition.headers["etag"]),
+                KEY_D,
+                &replacement
+            )
+            .status,
+        200
+    );
+    let original_revision = definition.body["revision"].as_str().unwrap();
+    let pinned = server.get(&format!(
+        "/v1/runs/{id}/inspect?workflow_revision={original_revision}"
+    ));
+    assert_eq!(
+        pinned.body["workflow_definition"]["nodes"][0]["target"],
+        "Approve?"
+    );
+    assert_eq!(
+        server
+            .get(&format!(
+                "/v1/runs/{id}/inspect?workflow_revision={}",
+                "0".repeat(64)
+            ))
+            .status,
+        404
+    );
     let cookie = server.browser_session();
     let path = format!("/runs/{id}");
     let approvals = || {

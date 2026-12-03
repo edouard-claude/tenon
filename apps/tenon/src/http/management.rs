@@ -186,12 +186,21 @@ async fn launch(
     Ok(super::runs::accepted(view))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    workflow_revision: Option<String>,
+}
+
 async fn inspect(
     State(api): State<Api>,
     Path(id): Path<tenon_core::RunId>,
     caller: super::runs::Caller,
+    Query(q): Query<Revision>,
 ) -> Result<Json<tenon_runtime::runs::Inspection>> {
-    api.run_service(caller, move |service| service.inspect(&id))
-        .await
-        .map(Json)
+    api.run_service(caller, move |service| {
+        service.inspect_revision(&id, q.workflow_revision.as_deref())
+    })
+    .await
+    .map(Json)
 }

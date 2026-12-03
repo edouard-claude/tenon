@@ -391,6 +391,19 @@ fn history(store: &Store, run: &RunId, revision: &str) -> Result<Nodes, Error> {
     }
 }
 
+pub(crate) fn admitted_definition(
+    store: &Store,
+    run: &RunId,
+    admission: &Event,
+) -> Result<Value, Error> {
+    let launch = scope(store, run, admission)?;
+    if launch.principal != store.owner_id()? {
+        return Err(Error::Denied);
+    }
+    let view = store.workflow(&launch.workflow, Some(&launch.revision))?;
+    Ok(view.definition)
+}
+
 /// A human decision on a pinned gate node, separate from effect approvals.
 #[derive(Serialize)]
 pub struct PendingGate {

@@ -16,6 +16,8 @@ pub struct Inspection {
     pub run: RunView,
     pub pinned_revisions: Option<serde_json::Value>,
     pub admitted_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_definition: Option<Value>,
 }
 
 /// A transport authenticates its principal before binding this service. Every operation rechecks its scope.
@@ -83,12 +85,36 @@ impl<'a> RunService<'a> {
         self.store.run_view(self.authority, id)
     }
     pub fn inspect(&self, id: &RunId) -> Result<Inspection, RunError> {
+        self.inspect_revision(id, None)
+    }
+    pub fn inspect_revision(
+        &self,
+        id: &RunId,
+        revision: Option<&str>,
+    ) -> Result<Inspection, RunError> {
         let run = self.status(id)?;
         let admission = self
             .store
             .events_after(id, Counter::default(), 1)?
             .pop()
             .ok_or(RunError::Unavailable)?;
+        let workflow_definition = if let Some(rev) = revision {
+            if self.authority.workspace.is_some() {
+                return Err(RunError::Denied);
+            }
+            if rev.len() != 64 || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(RunError::Invalid("invalid revision"));
+            }
+            if admission.data["pinned_revisions"]["workflow"].as_str() != Some(rev) {
+                return Err(RunError::NotFound);
+            }
+            Some(
+                crate::workflow::admitted_definition(self.store, id, &admission)
+                    .map_err(|_| RunError::Unavailable)?,
+            )
+        } else {
+            None
+        };
         let mut pins = admission.data.get("pinned_revisions").cloned();
         if self.authority.workspace.is_some()
             && let Some(Value::Object(fields)) = &mut pins
@@ -105,6 +131,7 @@ impl<'a> RunService<'a> {
         Ok(Inspection {
             run,
             pinned_revisions: pins,
+            workflow_definition,
             admitted_at: admission.at,
         })
     }
