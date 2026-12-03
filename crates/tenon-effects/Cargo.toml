@@ -11,4 +11,5 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"
 tenon-core.workspace = true
+tenon-protocol.workspace = true
 thiserror.workspace = true
