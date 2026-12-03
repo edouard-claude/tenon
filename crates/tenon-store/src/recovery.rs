@@ -39,6 +39,23 @@ impl Store {
         Ok(report)
     }
 
+    /// The caller owns the home and has not started a verifier in this process.
+    pub fn recover_abandoned_verifier(&mut self, run: &RunId) -> Result<(), Error> {
+        let lost:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM views WHERE run_id=?1 AND collection='effect'
+            AND json_extract(value,'$.reason')='deterministic_verifier' AND json_extract(value,'$.to')='dispatching')",[run.as_str()],|r|r.get(0))?;
+        if !lost {
+            return Ok(());
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let at: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
+            r.get(0)
+        })?;
+        recover_run(&tx, run, &at, &mut Default::default())?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn recover_now(&mut self) -> Result<RecoveryReport, Error> {
         let at: String = self.connection.query_row(
             "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",

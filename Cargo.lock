@@ -2391,6 +2391,7 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2",
+ "tempfile",
  "tenon-core",
  "tenon-effects",
  "tenon-inference",

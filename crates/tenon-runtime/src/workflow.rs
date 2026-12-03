@@ -1,6 +1,7 @@
 //! Durable execution of immutable local workflow revisions.
 mod agents;
 mod tools;
+pub mod verify;
 use crate::config::ConfigRevision;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,10 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Run(#[from] tenon_store::runs::RunError),
+    #[error(transparent)]
+    Seal(#[from] tenon_effects::SealError),
+    #[error(transparent)]
+    Contract(#[from] crate::contracts::Error),
     #[error(transparent)]
     Kernel(#[from] tenon_kernel::workflow::FeedbackError),
 }
@@ -82,9 +87,7 @@ fn validate(
     {
         return Err(Error::Denied);
     }
-    if def.contract_revision.is_some() {
-        return Err(Error::Unsupported);
-    }
+    verify::shape(store, def)?;
     let mut children = 0u32;
     let mut reservation = 0u32;
     for n in &def.nodes {
@@ -100,9 +103,8 @@ fn validate(
                     return Err(Error::Limit);
                 }
             }
-            NodeKind::Gate => {}
+            NodeKind::Gate | NodeKind::Verify => {}
             NodeKind::Tool => tools::validate_target(store, &n.target)?,
-            _ => return Err(Error::Unsupported),
         }
     }
     if def.nodes.iter().any(|node| node.inputs.len() > 16) {
@@ -264,6 +266,7 @@ struct Progress {
     ordinal: u8,
     output_ref: Option<String>,
     tool_seal: Option<String>,
+    verification_ref: Option<String>,
     started_at: Option<DateTime<Utc>>,
 }
 type Nodes = BTreeMap<String, Progress>;
@@ -306,7 +309,20 @@ fn history(store: &Store, run: &RunId, revision: &str) -> Result<Nodes, Error> {
                     } else {
                         None
                     },
-                    output_ref: if n.reason == "tool_approval_required" {
+                    verification_ref: if matches!(
+                        n.reason.as_str(),
+                        "verification_requested" | "correction_requested"
+                    ) {
+                        n.output_ref.clone()
+                    } else {
+                        None
+                    },
+                    output_ref: if matches!(
+                        n.reason.as_str(),
+                        "tool_approval_required"
+                            | "verification_requested"
+                            | "correction_requested"
+                    ) {
                         None
                     } else {
                         n.output_ref
@@ -365,6 +381,7 @@ impl Coordinator<'_> {
                 ordinal,
                 output_ref,
                 tool_seal: None,
+                verification_ref: None,
                 started_at,
             },
         );
@@ -438,7 +455,8 @@ impl Coordinator<'_> {
                 || !matches!(state, RunState::Running | RunState::AwaitingApproval)
                 || self.engine.node_phase(d.node) != Some(NodePhase::WaitingGate)
                 || self.nodes[d.node].ordinal != d.ordinal
-                || self.nodes[d.node].tool_seal.is_some())
+                || self.nodes[d.node].tool_seal.is_some()
+                || self.nodes[d.node].verification_ref.is_some())
         {
             return Err(Error::Stale);
         }
@@ -452,6 +470,7 @@ impl Coordinator<'_> {
             }
             RunState::Running | RunState::AwaitingApproval => {}
             RunState::BlockedUnknown => {
+                self.poll_verifier(true)?;
                 self.poll_tools(true)?;
                 return Ok(());
             }
@@ -462,6 +481,7 @@ impl Coordinator<'_> {
                     }
                     return Ok(());
                 }
+                self.poll_verifier(true)?;
                 self.poll_tools(true)?;
                 if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
                     return Ok(());
@@ -511,6 +531,7 @@ impl Coordinator<'_> {
                 )?
             }
         }
+        self.poll_verifier(false)?;
         self.poll_tools(false)?;
         if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
             return Ok(());
@@ -519,7 +540,10 @@ impl Coordinator<'_> {
             .nodes
             .iter()
             .filter(|(id, p)| {
-                p.phase == NodePhase::WaitingGate && p.tool_seal.is_none() && self.expired(id)
+                p.phase == NodePhase::WaitingGate
+                    && p.tool_seal.is_none()
+                    && p.verification_ref.is_none()
+                    && self.expired(id)
             })
             .map(|(id, p)| (id.clone(), p.ordinal))
             .collect();
@@ -532,6 +556,7 @@ impl Coordinator<'_> {
                     transition(self.store, self.run, pending, "child_deadline")?;
                     return Ok(());
                 }
+                self.poll_verifier(true)?;
                 self.poll_tools(true)?;
                 if self.store.run_projection(self.run)?.state == Some(RunState::BlockedUnknown) {
                     return Ok(());
@@ -597,6 +622,15 @@ impl Coordinator<'_> {
                     .graph
                     .nodes
                     .iter()
+                    .any(|n| n.id == execution.node && matches!(n.kind, NodeKind::Verify))
+                {
+                    self.prepare_verifier(&execution, &inputs)?;
+                    continue;
+                }
+                if self
+                    .graph
+                    .nodes
+                    .iter()
                     .any(|n| n.id == execution.node && matches!(n.kind, NodeKind::Agent))
                 {
                     transition(self.store, self.run, RunState::Running, "agent_node")?;
@@ -649,6 +683,15 @@ impl Coordinator<'_> {
         }
         let state = match self.engine.state() {
             ExecutionState::AwaitingApproval => RunState::AwaitingApproval,
+            ExecutionState::RunnerSucceeded
+                if self.graph.contract_revision.is_some()
+                    && !self.graph.nodes.iter().any(|n| {
+                        matches!(n.kind, NodeKind::Verify)
+                            && self.engine.node_phase(&n.id) == Some(NodePhase::Succeeded)
+                    }) =>
+            {
+                RunState::Failed
+            }
             ExecutionState::RunnerSucceeded => RunState::Succeeded,
             ExecutionState::Failed => RunState::Failed,
             ExecutionState::BlockedUnknown => RunState::BlockedUnknown,
@@ -763,12 +806,16 @@ pub fn inspect(store: &Store, run: &RunId, id: &str) -> Result<Value, Error> {
         .map(|(key, b)| Ok((key, b.resolve(&scope.inputs, &ancestors)?)))
         .collect::<Result<_, tenon_protocol::workflow::BindingMissing>>();
     let progress = nodes.get(id);
+    let verification = progress
+        .and_then(|p| p.verification_ref.as_deref())
+        .map(|r| get(store, r))
+        .transpose()?;
     let result = progress
         .and_then(|p| p.output_ref.as_deref())
         .map(|reference| get(store, reference))
         .transpose()?;
     Ok(
         json!({"run_id":run,"workflow_revision":scope.revision,"generation":store.run_projection(run)?.generation,
-        "node":id,"kind":node.kind,"target":node.target,"progress":progress,"bindings":inputs.ok(),"output":result}),
+        "node":id,"kind":node.kind,"target":node.target,"progress":progress,"bindings":inputs.ok(),"verification":verification,"output":result}),
     )
 }
