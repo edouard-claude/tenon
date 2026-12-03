@@ -190,11 +190,11 @@ async fn inspect(
     State(api): State<Api>,
     Path(id): Path<tenon_core::RunId>,
     lease: Option<Extension<Session>>,
-) -> Result<Json<Value>> {
-    api.operator(lease,move|db|{
-        let scope=tenon_runtime::runs::Authority::local(db).map_err(super::runs::failure)?;
-        let view=db.run_view(&scope,&id).map_err(super::runs::failure)?;
-        let admission=db.events_after(&id,tenon_core::Counter::default(),1).map_err(|_|unavailable())?.pop().ok_or_else(unavailable)?;
-        Ok(Json(json!({"run":view,"pinned_revisions":admission.data.get("pinned_revisions"),"admitted_at":admission.at})))
-    }).await
+) -> Result<Json<tenon_runtime::runs::Inspection>> {
+    api.operator(lease, move |db| {
+        let scope = tenon_runtime::runs::Authority::local(db).map_err(super::runs::failure)?;
+        let service = tenon_runtime::runs::RunService::new(db, &scope, None);
+        service.inspect(&id).map(Json).map_err(super::runs::failure)
+    })
+    .await
 }

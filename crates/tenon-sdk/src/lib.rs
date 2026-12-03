@@ -13,7 +13,9 @@ use std::{
 };
 pub use tenon_core::{Counter, RunId, SessionId, WorkspaceId};
 pub use tenon_protocol::{Event, RunState};
-pub use tenon_runtime::runs::{RunView, SessionView, StartRun, StartSession, request_key};
+pub use tenon_runtime::runs::{
+    Inspection, RunView, SessionView, StartRun, StartSession, request_key,
+};
 use tenon_runtime::{
     config::ConfigRevision,
     runs::{Authority, RunError, RunService},
@@ -209,6 +211,14 @@ impl RunHandle {
         match &self.client.0 {
             Backend::Embedded(db) => db.query(move |s| s.status(&id)).await,
             Backend::Remote(http) => http.get(&format!("runs/{}", id.as_str())).await,
+        }
+    }
+    /// Read the admitted revisions, timestamp and current durable run view as a home operator.
+    pub async fn inspect(&self) -> Result<Inspection> {
+        let id = self.id.clone();
+        match &self.client.0 {
+            Backend::Remote(h) => h.get(&format!("runs/{}/inspect", id.as_str())).await,
+            Backend::Embedded(e) => e.query(move |s| s.inspect(&id)).await,
         }
     }
     pub async fn cancel(&self, expected: Counter, key: &str) -> Result<RunView> {

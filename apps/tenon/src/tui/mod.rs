@@ -17,13 +17,16 @@ use tenon_sdk::{
 };
 type Failure = (u8, String);
 type Result<T> = std::result::Result<T, Failure>;
-const HELP: &str = "/sessions  /models  /agents  /next  /session ID  /new WORKSPACE  /model NAME  /agent NAME\n/inspect RUN  /history  /fork [SEQ]  /approval  /grant SEAL  /deny SEAL  /cancel  /wait  /quit\nType a message and press Enter to start a turn.";
+const HELP: &str = "/sessions  /models  /agents  /next  /session ID  /new WORKSPACE  /model NAME  /agent NAME\n/inspect [RUN]  /history  /fork [SEQ]  /approval  /grant SEAL  /deny SEAL  /cancel  /wait  /quit\nType a message and press Enter to start a turn.";
 #[derive(Args)]
 pub(super) struct Options {
     #[arg(long, default_value = "http://127.0.0.1:7337", env = "TENON_ORIGIN")]
     origin: String,
     #[arg(long)]
     session: Option<SessionId>,
+    /// Attach to a durable run and show its admitted revisions.
+    #[arg(long, conflicts_with = "session")]
+    run: Option<RunId>,
     #[arg(long)]
     agent: Option<String>,
     /// Read commands one per line and write results to stdout.
@@ -56,6 +59,23 @@ fn parse<T: std::str::FromStr>(s: &str) -> Result<T> {
 fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .ok_or_else(|| (4, "Invalid server response".into()))
+}
+// An authorization review must survive terminal sanitization, including bidi and invisible
+// controls. JSON Unicode escapes retain the exact input bytes represented by each string.
+fn approval_text(proposal: &Value) -> Result<String> {
+    use std::fmt::Write;
+    let json = serde_json::to_string_pretty(proposal).map_err(fail)?;
+    let mut result = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() && c != '\u{7f}' {
+            result.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(result, r"\u{unit:04x}").map_err(fail)?;
+            }
+        }
+    }
+    Ok(result)
 }
 struct Console {
     api: Operator,
@@ -118,6 +138,7 @@ impl Console {
         Ok(())
     }
     async fn model(&mut self, name: &str) -> Result<()> {
+        self.agent = None;
         let mut next = None;
         let mut matches = Vec::new();
         loop {
@@ -167,6 +188,27 @@ impl Console {
         ));
         self.run = Some(v);
     }
+    async fn inspect(&mut self, id: RunId) -> Result<()> {
+        let handle = self.api.runs.run(id);
+        let info = match handle.inspect().await {
+            Ok(v) => v,
+            Err(tenon_sdk::Error::Service { status: 403, .. }) => {
+                self.set_run(handle.status().await.map_err(net)?);
+                self.log("Detailed inspection requires the home owner credential.");
+                return Ok(());
+            }
+            Err(e) => return Err(net(e)),
+        };
+        self.set_run(info.run);
+        self.log(format!("Admitted {}", info.admitted_at));
+        if let Some(pins) = info.pinned_revisions {
+            self.log(format!(
+                "Pinned revisions: {}",
+                serde_json::to_string_pretty(&pins).map_err(fail)?
+            ));
+        }
+        Ok(())
+    }
     async fn history(&mut self) -> Result<()> {
         let data = self.api.session(&self.sid()?).await.map_err(net)?;
         let turns = data["turns"]
@@ -178,6 +220,12 @@ impl Console {
             turns.len()
         ));
         for turn in turns.iter().rev().take(20).rev() {
+            self.log(format!(
+                "{}  {}  seq {}",
+                text(turn, "run")?,
+                text(turn, "state")?,
+                text(turn, "through_seq")?
+            ));
             self.log(format!("You: {}", text(turn, "user")?));
             if let Some(answer) = turn["assistant"].as_str() {
                 self.log(format!("Assistant: {answer}"));
@@ -319,8 +367,12 @@ impl Console {
             }
             "/history" => self.history().await?,
             "/inspect" => {
-                let v = self.api.runs.run(parse(arg)?).status().await.map_err(net)?;
-                self.set_run(v);
+                let id = if arg.is_empty() {
+                    self.run_id()?
+                } else {
+                    parse(arg)?
+                };
+                self.inspect(id).await?;
             }
             "/cancel" => {
                 let h = self.api.runs.run(self.run_id()?);
@@ -353,7 +405,12 @@ impl Console {
             "/approval" => {
                 self.pending = self.api.approval(&self.run_id()?).await.map_err(net)?;
                 if let Some(v) = &self.pending {
-                    self.log(serde_json::to_string_pretty(v).map_err(fail)?);
+                    let rendered = approval_text(v)?;
+                    let too_large = rendered.len() > 65536;
+                    self.log(rendered);
+                    if too_large {
+                        self.log("Review exceeds 65536 bytes. Open the web inspector to grant this proposal.");
+                    }
                 } else {
                     self.log("No pending approval.");
                 }
@@ -366,9 +423,7 @@ impl Console {
                 if text(proposal, "seal")? != arg {
                     return Err(fail("Supply the exact seal shown by /approval"));
                 }
-                if cmd == "/grant"
-                    && serde_json::to_vec_pretty(proposal).map_err(fail)?.len() > 65536
-                {
+                if cmd == "/grant" && approval_text(proposal)?.len() > 65536 {
                     return Err(fail("Proposal exceeds the terminal review limit"));
                 }
                 let req = ApproveRequest {
@@ -550,7 +605,13 @@ pub(super) fn launch(opt: Options) -> Result<()> {
         if c.session.is_some() {
             c.history().await?;
         }
+        if let Some(run) = opt.run {
+            c.inspect(run).await?;
+        }
         if opt.batch {
+            for msg in c.lines.drain(..) {
+                writeln!(io::stdout().lock(), "{msg}").map_err(fail)?;
+            }
             let mut input = io::stdin().lock();
             loop {
                 let mut raw = Vec::new();

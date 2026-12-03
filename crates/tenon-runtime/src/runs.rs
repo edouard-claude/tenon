@@ -11,6 +11,13 @@ use tenon_store::{
     runs::{Admission, Control, ControlRequest},
 };
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct Inspection {
+    pub run: RunView,
+    pub pinned_revisions: Option<serde_json::Value>,
+    pub admitted_at: String,
+}
+
 /// A transport authenticates its principal before binding this service. Every operation rechecks its scope.
 pub struct RunService<'a> {
     store: &'a mut Store,
@@ -74,6 +81,19 @@ impl<'a> RunService<'a> {
     }
     pub fn status(&self, id: &RunId) -> Result<RunView, RunError> {
         self.store.run_view(self.authority, id)
+    }
+    pub fn inspect(&self, id: &RunId) -> Result<Inspection, RunError> {
+        let run = self.status(id)?;
+        let admission = self
+            .store
+            .events_after(id, Counter::default(), 1)?
+            .pop()
+            .ok_or(RunError::Unavailable)?;
+        Ok(Inspection {
+            run,
+            pinned_revisions: admission.data.get("pinned_revisions").cloned(),
+            admitted_at: admission.at,
+        })
     }
     pub fn cancel(
         &mut self,

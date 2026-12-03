@@ -84,6 +84,9 @@ async fn exercise(client: Client, workspace: WorkspaceId) {
             final_message = Some(event.seq);
         }
     }
+    let inspect = run.inspect().await.unwrap();
+    assert_eq!(inspect.run.id, run.id);
+    assert!(inspect.pinned_revisions.unwrap()["config"].is_string());
     let seq = final_message.unwrap();
     let key = request_key();
     let fork = client

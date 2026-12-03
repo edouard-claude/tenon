@@ -171,4 +171,127 @@ async fn batch_mode_detaches_and_operator_forks_exactly_once() {
         .await
         .unwrap();
     assert_eq!(child["managed"], true);
+    let attached = terminal_commands(origin, id.as_str(), "/inspect\n/history\n/fork\n/quit\n");
+    assert!(
+        attached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attached.stderr)
+    );
+    let output = String::from_utf8(attached.stdout).unwrap();
+    assert!(
+        output.contains("Pinned revisions")
+            && output.contains(id.as_str())
+            && output.contains("hello there")
+    );
+    let forked = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Fork "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        api.session(&forked).await.unwrap()["lineage"]["source_run"],
+        id.as_str()
+    );
+}
+
+fn terminal_commands(origin: &str, run: &str, input: &str) -> std::process::Output {
+    let mut terminal = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .args(["tui", "--batch", "--origin", origin, "--run", run])
+        .env("TENON_API_TOKEN", TOKEN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    terminal
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    terminal.wait_with_output().unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn terminal_decisions_require_the_displayed_seal_and_input() {
+    use tenon_runtime::plugin_tools::{self, Proposal};
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let plugin =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/echo");
+    let install = Command::new(env!("CARGO_BIN_EXE_tenon"))
+        .arg("--home")
+        .arg(home.path())
+        .args(["plugin", "install"])
+        .arg(plugin)
+        .output()
+        .unwrap();
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let mut db = Store::open(home.path()).unwrap();
+    let revision = db.plugin_revision("echo", None).unwrap().revision;
+    db.set_plugin_active("echo", &revision, true).unwrap();
+    let ws = db.register_workspace(root.path(), "terminal").unwrap().id;
+    let mut proposals = Vec::new();
+    for _ in 0..2 {
+        proposals.push(
+            plugin_tools::prepare(
+                &mut db,
+                Proposal {
+                    workspace: &ws,
+                    plugin: "echo",
+                    revision: &revision,
+                    operation: "echo",
+                    input: br#"{"message":"operator-reviewed\u202e"}"#,
+                    ttl_seconds: 120,
+                },
+            )
+            .unwrap(),
+        );
+    }
+    drop(db);
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--home")
+            .arg(home.path())
+            .args(["serve", "--bind", "127.0.0.1:0"])
+            .env_remove("TENON_CONFIG")
+            .env("TENON_API_TOKEN", TOKEN)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let origin = line.trim().strip_prefix("Listening on ").expect(&line);
+    let api = Operator::connect(origin, TOKEN).await.unwrap();
+    for (proposal, decision) in proposals.iter().zip(["grant", "deny"]) {
+        let run = proposal["effect"]["run_id"].as_str().unwrap();
+        let id = run.parse().unwrap();
+        let seal = proposal["seal"].as_str().unwrap();
+        let unseen = terminal_commands(origin, run, &format!("/{decision} {seal}\n"));
+        assert_eq!(unseen.status.code(), Some(2));
+        let wrong = terminal_commands(origin, run, &format!("/approval\n/{decision} wrong\n"));
+        assert_eq!(wrong.status.code(), Some(2));
+        assert_eq!(api.approval(&id).await.unwrap().unwrap()["seal"], seal);
+        let exact = terminal_commands(
+            origin,
+            run,
+            &format!("/approval\n/{decision} {seal}\n/quit\n"),
+        );
+        assert!(
+            exact.status.success(),
+            "{}",
+            String::from_utf8_lossy(&exact.stderr)
+        );
+        let text = String::from_utf8(exact.stdout).unwrap();
+        assert!(text.contains("operator-reviewed\\u202e") && text.contains(seal));
+        assert!(api.approval(&id).await.unwrap().is_none());
+    }
 }

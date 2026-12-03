@@ -152,3 +152,7 @@ It records a receipt, returns the resulting digest to the model and continues
 within the original limits. Restart preserves a pending review or grant. A
 durable result can resume inference without another write. Losing the
 runtime after dispatch and before its receipt requires reconciliation.
+
+Attach to an existing run with `tenon tui --run RUN_ID` or use `/inspect RUN_ID` inside the terminal. `/inspect` refreshes the selected run and displays its admission timestamp and pinned revisions. `/history` shows each visible chat turn’s run ID and the last journal sequence included in its transcript. Use `/fork SEQ` to branch the selected run at that sequence.
+
+Before granting or denying an effect, run `/approval` to display its input, limits and exact seal. Supply that seal to `/grant` or `/deny`. The service checks the displayed approval and sequence again before accepting the decision.
