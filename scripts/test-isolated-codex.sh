@@ -19,7 +19,7 @@ tar -xOzf "$tmp/codex.tgz" codex-x86_64-unknown-linux-musl > "$tmp/codex"
 echo "d4ecbfd77bf580de8e10c5c6f1044939e85f239338cb47b865bfae282d664dcc  $tmp/codex" | sha256sum -c -
 chmod 0555 "$tmp/codex"
 mkdir "$tmp/schema" "$tmp/build" "$tmp/workspace"
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --env HOME=/tmp --env CODEX_HOME=/tmp --mount type=bind,src="$tmp/codex",dst=/codex,readonly --mount type=bind,src="$tmp/schema",dst=/schema "$bb" /codex app-server generate-json-schema --out /schema
+docker run --rm --user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --env HOME=/tmp --env CODEX_HOME=/tmp --mount type=bind,src="$tmp/codex",dst=/codex,readonly --mount type=bind,src="$tmp/schema",dst=/schema "$bb" /codex app-server generate-json-schema --out /schema
 echo "b10b8bc4435e24ea060b2b3f5e6126f651f6412f5c94929d3eea742b5b9d1387  $tmp/schema/codex_app_server_protocol.schemas.json" | sha256sum -c -
 CGO_ENABLED=0 go build -o "$tmp/build/model" "$fixture"
 cat > "$tmp/build/Dockerfile" <<'DOCKER'
