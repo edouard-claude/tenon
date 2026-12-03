@@ -13,7 +13,7 @@
   {% if managed %}
     {% if agents.is_empty() %}<p class="hint">Configurez un agent compatible pour écrire dans cette session. <a href="/agents">Profils agents</a></p>
     {% else %}
-    <form action="/sessions/{{ id }}/messages" method="post" enctype="multipart/form-data" class="draft" id="composer" data-atelier-session="{{ id }}">
+    <form action="/sessions/{{ id }}/messages" method="post" enctype="multipart/form-data" class="draft" id="composer" data-atelier-session="{{ id }}"{% if let Some(key) = sent %} data-atelier-sent="{{ key }}"{% endif %}>
       <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="key" value="{{ key }}">
       <div class="draft-fields">
         <label class="sr" for="input">Écrire à Tenon</label><textarea id="input" name="input" rows="1" placeholder="Écrire un message…" required></textarea>

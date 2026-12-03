@@ -459,6 +459,7 @@ pub(super) async fn send(
             &back,
         );
     }
+    let submitted_key = data.key.clone();
     let req = StartRun {
         session_id: id,
         agent: data.agent,
@@ -471,7 +472,13 @@ pub(super) async fn send(
         })
         .await
     {
-        Ok(run) => Ok(Redirect::to(&format!("{back}?run={}", run.id.as_str())).into_response()),
+        Ok(run) => {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("run", run.id.as_str())
+                .append_pair("sent", &submitted_key)
+                .finish();
+            Ok(Redirect::to(&format!("{back}?{query}")).into_response())
+        }
         Err(e) => present(e, &session, &back),
     }
 }

@@ -572,6 +572,27 @@ impl Store {
         Ok(reply)
     }
 
+    /// Confirm a browser draft only for its committed, still-retained admission receipt.
+    pub fn confirms_message(
+        &self,
+        auth: &Authority,
+        session: &SessionId,
+        run: &RunId,
+        key: &str,
+    ) -> Result<bool, RunError> {
+        auth.check(self, false)?;
+        if !key_valid(key) {
+            return Ok(false);
+        }
+        let result=self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM idempotency i JOIN run_requests r ON r.run_id=?4 AND r.session_id=?3
+                JOIN managed_sessions s ON s.id=r.session_id
+                WHERE i.actor=?1 AND i.operation='/v1/runs' AND i.key=?2 AND i.expires_at>unixepoch()
+                  AND json_extract(i.reply,'$.id')=r.run_id AND json_extract(i.reply,'$.session_id')=r.session_id
+                  AND (?5 IS NULL OR s.workspace=?5))",params![auth.principal.as_str(),key,session.as_str(),run.as_str(),auth.workspace.as_ref().map(WorkspaceId::as_str)],|r|r.get(0))?;
+        Ok(result)
+    }
+
     pub fn run_view(&self, auth: &Authority, id: &RunId) -> Result<RunView, RunError> {
         auth.check(self, false)?;
         view(&self.connection, id, auth)

@@ -2519,7 +2519,28 @@ fn browser_text_attachments_bind_to_owner_session_and_reach_the_model_as_data() 
     assert_eq!(file["name"], "review.txt");
     assert_eq!(file["text"], std::str::from_utf8(data).unwrap());
     assert_eq!(file["provenance"], "operator_text_upload");
-    let run = location.split_once("?run=").unwrap().1;
+    let (run, sent) = location
+        .split_once("?run=")
+        .unwrap()
+        .1
+        .split_once("&sent=")
+        .unwrap();
+    assert_eq!(sent, KEY_C);
+    let confirmation = server.browse("GET", location, &cookie, &[]);
+    assert!(
+        confirmation
+            .body
+            .as_str()
+            .unwrap()
+            .contains(&format!("data-atelier-sent=\"{KEY_C}\""))
+    );
+    let other = server.browse(
+        "GET",
+        &format!("/sessions/{session}?run={run}&sent={KEY_D}"),
+        &cookie,
+        &[],
+    );
+    assert!(!other.body.as_str().unwrap().contains("data-atelier-sent="));
     let end = std::time::Instant::now() + Duration::from_secs(6);
     while server.get(&format!("/v1/runs/{run}")).body["state"] != "succeeded" {
         assert!(std::time::Instant::now() < end);

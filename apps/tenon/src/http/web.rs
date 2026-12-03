@@ -308,6 +308,7 @@ struct History<'a> {
     workspace: String,
     model: String,
     after: Vec<Turn>,
+    sent: Option<String>,
     managed: bool,
     agents: Vec<String>,
     key: String,
@@ -333,6 +334,7 @@ fn not_found() -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryQuery {
+    sent: Option<String>,
     run: Option<RunId>,
 }
 async fn history(
@@ -342,7 +344,7 @@ async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response> {
     let sid = id.clone();
-    let (mut turns, managed, mut stream, title, workspace, preferred) = api
+    let (mut turns, managed, mut stream, title, workspace, preferred, sent) = api
         .operator(Some(Extension(session.clone())), move |store| {
             let exported = chat::export(store, &sid).map_err(|e| match e {
                 ChatError::Input("unknown chat session") => not_found(),
@@ -357,6 +359,16 @@ async fn history(
             let managed = store
                 .managed_session_exists(&sid)
                 .map_err(|_| unavailable())?;
+            let sent = match (query.run.as_ref(), query.sent) {
+                (Some(run), Some(key))
+                    if store
+                        .confirms_message(&auth, &sid, run, &key)
+                        .map_err(super::runs::failure)? =>
+                {
+                    Some(key)
+                }
+                _ => None,
+            };
             let latest = store.latest_session_run(&sid).map_err(|_| unavailable())?;
             let run = query.run.or(latest).or_else(|| {
                 exported
@@ -409,7 +421,7 @@ async fn history(
                 .map(|s| (s.title, s.workspace))
                 .unwrap_or_else(|| ("Conversation".into(), String::new()));
             let preferred = store.session_profile(&sid).map_err(super::runs::failure)?;
-            Ok((turns, managed, stream, title, workspace, preferred))
+            Ok((turns, managed, stream, title, workspace, preferred, sent))
         })
         .await?;
     let mut after = Vec::new();
@@ -452,6 +464,7 @@ async fn history(
         })
         .unwrap_or_default();
     html(&History {
+        sent,
         page: page(&title, "conversation", &session),
         id: id.as_str().into(),
         workspace,
