@@ -1,0 +1,77 @@
+# Distribution and independent verification
+
+Run `cargo fetch --locked` once to populate the Cargo registry. Install the
+WASM target and CLI versions specified in `rust-toolchain.toml` and
+`docs/workflow-api.md`. Then run `cargo xtask dist`. The build works offline.
+The native executable stays in `target/dist/tenon`. Distribution files appear
+under `target/dist/packages/release/<target>`. A shared `CARGO_TARGET_DIR`
+relocates both paths. The `--dev` option records a debug profile.
+
+| Baseline native target | Model providers | Isolation and delegation |
+| --- | --- | --- |
+| macOS arm64 | Local chat requires a separate Apple Silicon MLX service. OpenRouter requires HTTPS and an explicitly configured credential. | The adapter pins the inspected macOS Codex executable. Delegation also requires a verified isolation backend. The packaged CLI does not currently configure one. |
+| Linux x86_64 GNU | OpenRouter requires HTTPS and an explicitly configured credential. The built-in MLX client uses a separately available service. | The adapter has no Linux Codex executable pin or verified Linux isolation backend. Delegation is unavailable on this target. |
+
+The archive includes the executable, the project’s MIT LICENSE, operator documentation, example profiles,
+Cargo.lock, an internal SHA-256 manifest, the CycloneDX 1.6 SBOM, build
+provenance and third-party notices. The SBOM inventories Cargo packages that
+actually emitted compiler artifacts in the native and embedded WASM builds,
+including build scripts and proc macros. Package hashes refer to registry
+source archives. The application component hash refers to the executable.
+The standard library is supplied by the toolchain recorded in provenance. Its upstream notice ships under `licenses/rust/`.
+External providers, installed tools, operating-system libraries and optional
+plugin components depend on the deployment.
+
+Build provenance records the actual package version, target, tool versions,
+profile, lockfile and binary hashes. A Git checkout records its commit and
+dirty state. A CI source archive records its externally supplied commit and
+archive digest. Such a checkout lacks Git's working-tree status, so its dirty
+state is recorded as unknown. The notices file preserves packaged upstream
+notices plus manifest license declarations. Review packages listed without
+notice files and nested native libraries before
+signing a candidate.
+
+Verify a build's contents on an independent host using an independently
+obtained copy of `scripts/verify-release.py` and Python 3.9 or newer.
+
+```sh
+python3 scripts/verify-release.py "$package_dir" --target "$target" --commit "$expected_commit"
+```
+
+For a signed candidate, provision the trusted release public keyring through
+an independent channel. Obtain the detached OpenPGP signature over
+`SHA256SUMS`, then supply both paths. The verifier invokes `gpgv`, prints
+the signing fingerprint, checks every sidecar, streams the archive without
+extracting it and compares every member with its manifest.
+
+```sh
+python3 scripts/verify-release.py "$package_dir" --target "$target" --commit "$expected_commit" \
+  --keyring "$trusted_keyring" --signature "$package_dir/SHA256SUMS.sig"
+```
+
+G6 requires a separately recorded signed verification on another machine
+and vulnerability triage for the exact candidate. Record the advisory
+database revision, scanner version, affected package versions,
+reachability, decisions and owners alongside the signed candidate hash.
+The build emits unsigned evidence. Live provider, isolation, performance
+and recovery gates have separate acceptance requirements in the release
+contract.
+
+
+For an offline RustSec scan, obtain a clean advisory database checkout and
+the `cargo-audit` executable in advance. Scan the lockfile shipped inside the
+verified archive and retain the resulting report with the candidate.
+
+```sh
+python3 scripts/audit-release.py "$package_dir" --db "$rustsec_checkout" \
+  --scanner "$cargo_audit" --output "$evidence_dir/rustsec.json"
+```
+
+The report identifies the advisory commit and scanner, separates compiled
+packages from other lockfile entries, and records warnings alongside
+vulnerabilities. A compiled vulnerability exits with status 1. Scanner or
+input failures exit with status 2. The offline scan skips yanked-package
+checks. It does not cover native system libraries or replace an operator’s
+reachability assessment. CI keeps unsigned candidate artifacts for seven days
+and verifies them on a separate runner. The executable, notices and SBOM can
+be inspected without publishing a release.

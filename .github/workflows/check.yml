@@ -61,6 +61,44 @@ jobs:
         run: |
           uvx --from playwright==1.65.3 playwright install --with-deps firefox
           uv run --locked --script scripts/test-packed-web.py target/dist/tenon --firefox
+      - name: Verify packaged files and project license
+        run: |
+          target=$(rustc -vV | awk '/^host:/ {print $2}')
+          python3 scripts/verify-release.py "target/dist/packages/release/$target" --target "$target" --commit "$GITHUB_SHA"
+          python3 scripts/test-release-verifier.py "target/dist/packages/release/$target"
+      - name: Retain unsigned package evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-distribution-${{ matrix.os }}
+          path: target/dist/packages/release/*/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  verify-distribution:
+    needs: rust
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            artifact: macos-15
+          - runner: macos-15
+            artifact: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Retrieve the verifier for the triggering commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json'             "repos/$GITHUB_REPOSITORY/contents/scripts/verify-release.py?ref=$GITHUB_SHA" > "$RUNNER_TEMP/verify-release.py"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-distribution-${{ matrix.artifact }}
+          path: evidence
+      - name: Verify unsigned package on an independent runner
+        run: |
+          manifest=$(find evidence -name SHA256SUMS)
+          python3 "$RUNNER_TEMP/verify-release.py" "$(dirname "$manifest")" --commit "$GITHUB_SHA"
   schemas:
     runs-on: ubuntu-24.04
     steps:
