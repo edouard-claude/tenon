@@ -335,6 +335,11 @@ def translated_graph(browser, editor):
         browser.evaluate("document.activeElement.value = 'unmatched-command-304398'; document.activeElement.dispatchEvent(new Event('input',{bubbles:true}))")
         assert browser.evaluate("document.querySelector('#atelier-commands [role=status]').textContent") == empty
         browser.activate("#atelier-dialog [data-atelier-close]")
+        browser.wait_for("!document.querySelector('#atelier-dialog').open")
+        # The dialog restores focus from its queued close event. Let that task run
+        # before another control takes the focus.
+        browser.evaluate("window.tenonSettled = false; setTimeout(() => { window.tenonSettled = true; }, 0)")
+        browser.wait_for("window.tenonSettled === true")
         browser.value("#graph-id", "translated_gate")
         browser.value("#graph-kind", "gate")
         browser.value("#graph-target", "Keep original user content")
