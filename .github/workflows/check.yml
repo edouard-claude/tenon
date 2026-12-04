@@ -68,7 +68,7 @@ jobs:
           python3 scripts/measure-runtime.py target/dist/tenon --output "$RUNNER_TEMP/tenon-measurements/runtime.json"
       - name: Retain runtime measurements
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-measurements-${{ matrix.os }}
           path: ${{ runner.temp }}/tenon-measurements
@@ -88,7 +88,7 @@ jobs:
           echo "$digest  $RUNNER_TEMP/$archive.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/$archive.zip" -d "$RUNNER_TEMP"
           bash scripts/test-browser-ci.sh "$RUNNER_TEMP/$archive/chrome-headless-shell" target/dist/tenon
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.9.16'
       - name: Exercise both transports against the independent Python MCP SDK
@@ -108,7 +108,7 @@ jobs:
           python3 scripts/verify-release.py "target/dist/packages/release/$target" --release --version 1.0.0 --target "$target" --commit "$GITHUB_SHA"
           python3 scripts/test-release-verifier.py "target/dist/packages/release/$target"
       - name: Retain unsigned package evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-distribution-${{ matrix.os }}
           path: target/dist/packages/release/*/*
@@ -128,7 +128,7 @@ jobs:
           for name in verify-release.py test-clean-linux.py; do
             gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$GITHUB_SHA" > "$RUNNER_TEMP/$name"
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-distribution-ubuntu-24.04
           path: evidence
@@ -139,7 +139,7 @@ jobs:
           python3 "$RUNNER_TEMP/test-clean-linux.py" "$(dirname "$manifest")" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/clean-install-restore.json"
       - name: Retain Linux clean-install and restore evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clean-install-restore-linux
           path: ${{ runner.temp }}/clean-install-restore.json
@@ -156,7 +156,7 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" > "$RUNNER_TEMP/source.tar.gz"
           tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-distribution-ubuntu-24.04
           path: evidence
@@ -175,7 +175,7 @@ jobs:
         run: python3 scripts/test-process.py "$RUNNER_TEMP/codex-package/tenon"
 
       - name: Retain live isolated Codex evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: codex-live-linux
           path: ${{ runner.temp }}/codex-live-linux.json
@@ -203,7 +203,7 @@ jobs:
           for name in verify-release.py audit-release.py ci-audit-package.sh; do
             gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$GITHUB_SHA" > "$RUNNER_TEMP/$name"
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-distribution-${{ matrix.artifact }}
           path: evidence
@@ -221,7 +221,7 @@ jobs:
           bash "$RUNNER_TEMP/ci-audit-package.sh" "$(dirname "$manifest")" "$RUNNER_TEMP/rustsec.json"
       - name: Retain advisory findings
         if: ${{ !cancelled() && hashFiles('evidence/**/SHA256SUMS') != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rustsec-${{ matrix.artifact }}
           path: ${{ runner.temp }}/rustsec.json
@@ -236,7 +236,7 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" > "$RUNNER_TEMP/source.tar.gz"
           tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.9.16'
       - run: uv run --locked --script scripts/check-schemas.py
@@ -263,7 +263,7 @@ jobs:
           python3 -B scripts/test-conformance.py
           python3 -B scripts/conformance.py --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/acceptance.json"
       - name: Retain acceptance results and open assertions
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: conformance-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance.json
