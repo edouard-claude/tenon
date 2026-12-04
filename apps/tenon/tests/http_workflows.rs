@@ -2795,7 +2795,11 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
     let owner = CREDENTIAL.strip_prefix("Bearer ").unwrap();
     let ok = |args: &[&str], env: bool| {
         let r = run_cli(args, owner, env);
-        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        assert!(
+            r.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
         serde_json::from_slice::<Value>(&r.stdout).unwrap()
     };
     let create = [
@@ -2888,6 +2892,24 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
     );
     let prior = server.get(&format!("/v1/runs/{}", lost.id.as_str())).body;
     assert_eq!(prior["state"], "interrupted");
+    // The worker cannot claim a run queued behind the interrupted turn, so the default
+    // sequence and key are exercised here. It races for the older run once that is resumed.
+    let waiting = ok(
+        &[
+            "run",
+            "--session",
+            session.id.as_str(),
+            "--agent",
+            "reviewer",
+            "second fixture request",
+        ],
+        true,
+    );
+    assert_eq!(waiting["state"], "queued");
+    assert_eq!(
+        ok(&["cancel", waiting["id"].as_str().unwrap()], true)["state"],
+        "cancelled"
+    );
     let resume = [
         "resume",
         lost.id.as_str(),
@@ -2899,10 +2921,6 @@ fn remote_run_controls_replay_receipts_under_the_server_home_lock() {
     let resumed = ok(&resume, false);
     assert_eq!(resumed["state"], "queued");
     assert_eq!(ok(&resume, true), resumed);
-    assert_eq!(
-        ok(&["cancel", lost.id.as_str()], true)["state"],
-        "cancelled"
-    );
     assert!(!missing.exists());
     let inspected = rt
         .block_on(client.run(id.parse().unwrap()).inspect())
