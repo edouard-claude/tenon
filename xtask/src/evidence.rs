@@ -326,6 +326,10 @@ fn repository_notice(
             "https://github.com/Nugine/simd/blob/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE",
             include_str!("../notices/simd.LICENSE"),
         )),
+        (Some("608a28be9c1caece320005387e659b1a9e55c096"), Some("MIT")) => Some((
+            "https://github.com/Stranger6667/jsonschema/blob/608a28be9c1caece320005387e659b1a9e55c096/LICENSE",
+            include_str!("../notices/jsonschema.LICENSE"),
+        )),
         _ => None,
     })
 }
