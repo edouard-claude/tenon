@@ -15,6 +15,7 @@ RUST = ("rust (macos-15)", "rust (ubuntu-24.04)")
 CARGO = "Run cargo test --workspace --locked"
 IDS = [f"T{i:02}" for i in range(1, 19)]
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+CARGO_GROUP = re.compile(re.escape("##[group]" + CARGO) + r"(?: --no-fail-fast)?(?: 2>&1)?")
 BINARY = re.compile(r"\s*Running (?:unittests|tests/)\s*.* \([^)]*/([^/()]+)-[0-9a-f]+\)")
 CASE = re.compile(r"test (\S+) \.\.\. (ok|FAILED|ignored)(?:,.*)?")
 RESULTS = {"ok": "passed", "FAILED": "failed", "ignored": "ignored"}
@@ -30,7 +31,7 @@ def read_tests(raw):
     for number, raw_line in enumerate(raw.decode("utf-8-sig", "replace").splitlines(), 1):
         line = ANSI.sub("", raw_line).partition("Z ")[2]
         if line.startswith("##[group]Run "):
-            active = line in ("##[group]" + CARGO, "##[group]" + CARGO + " 2>&1")
+            active = CARGO_GROUP.fullmatch(line) is not None
             target = None
         if not active:
             continue

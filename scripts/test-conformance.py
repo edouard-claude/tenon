@@ -25,6 +25,14 @@ class EvidenceTests(unittest.TestCase):
             "rust:recovery/duplicate": {"status": "failed", "log_line": 8},
         })
 
+    def test_workspace_log_command_variants(self):
+        for flags in ("", " 2>&1", " --no-fail-fast", " --no-fail-fast 2>&1", " --no-run"):
+            with self.subTest(flags=flags):
+                raw = (f"timestampZ ##[group]{c.CARGO}{flags}\n"
+                       "timestampZ      Running tests/recovery.rs (target/debug/deps/recovery-ace1)\n"
+                       "timestampZ test loss ... ok").encode()
+                self.assertEqual("rust:recovery/loss" in c.read_tests(raw), flags != " --no-run")
+
     def test_coverage_requires_both_jobs_and_observed_execution(self):
         key = "rust:recovery/loss"
         step = {"number": 7, "name": c.CARGO, "conclusion": "success"}
