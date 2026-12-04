@@ -51,6 +51,7 @@ class Chromium(BrowserControls):
         self.stderr_path = pathlib.Path(profile).parent / "chromium.stderr"
         self.messages = b""
         self.serial = 0
+        self.ready_documents = set()
         self.session = None
         # remap only temporary descriptors; leave the parent's 3 and 4 untouched
         inbound = fcntl.fcntl(to_browser, fcntl.F_DUPFD_CLOEXEC, 10)
@@ -72,23 +73,33 @@ class Chromium(BrowserControls):
             os.kill(self.pid, signal.SIGTERM)
         os.waitpid(self.pid, 0)
 
+    def receive(self, operation, deadline):
+        while b"\0" not in self.messages:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.reader], [], [], remaining)[0]:
+                raise TimeoutError(operation)
+            chunk = os.read(self.reader, 65536)
+            if not chunk:
+                diagnostic = self.stderr_path.read_bytes()[-8192:].decode(errors="replace")
+                raise RuntimeError(f"Chromium disconnected during {operation}: {diagnostic}")
+            self.messages += chunk
+        raw, self.messages = self.messages.split(b"\0", 1)
+        message = json.loads(raw)
+        if message.get("sessionId") == self.session and message.get("method") == "Page.lifecycleEvent":
+            event = message["params"]
+            if event["name"] == "DOMContentLoaded":
+                self.ready_documents.add((event["frameId"], event["loaderId"]))
+        return message
+
     def call(self, method, **params):
         self.serial += 1
         data = {"id": self.serial, "method": method, "params": params}
         if self.session:
             data["sessionId"] = self.session
         os.write(self.writer, json.dumps(data).encode() + b"\0")
+        deadline = time.monotonic() + 10
         while True:
-            while b"\0" not in self.messages:
-                if not select.select([self.reader], [], [], 10)[0]:
-                    raise TimeoutError(method)
-                chunk = os.read(self.reader, 65536)
-                if not chunk:
-                    diagnostic = self.stderr_path.read_bytes()[-8192:].decode(errors="replace")
-                    raise RuntimeError(f"Chromium disconnected during {method}: {diagnostic}")
-                self.messages += chunk
-            raw, self.messages = self.messages.split(b"\0", 1)
-            message = json.loads(raw)
+            message = self.receive(method, deadline)
             if message.get("id") == self.serial:
                 if "error" in message:
                     raise RuntimeError(message["error"])
@@ -106,11 +117,21 @@ class Chromium(BrowserControls):
                       text="\r" if phase == "keyDown" else "", windowsVirtualKeyCode=code)
 
     def navigate(self, url):
-        self.call("Page.navigate", url=url)
+        self.ready_documents.clear()
+        navigation = self.call("Page.navigate", url=url)
+        if navigation.get("errorText"):
+            raise RuntimeError(f"Navigation to {url} failed: {navigation['errorText']}")
+        if "loaderId" in navigation:  # Fragment-only navigation keeps the current document.
+            document = (navigation["frameId"], navigation["loaderId"])
+            deadline = time.monotonic() + 10
+            while document not in self.ready_documents:
+                self.receive(f"DOMContentLoaded for {url}", deadline)
 
     def start(self):
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
         self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        self.call("Page.enable")
+        self.call("Page.setLifecycleEventsEnabled", enabled=True)
 
     def language(self, preference):
         self.call("Network.enable")
