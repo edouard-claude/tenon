@@ -29,10 +29,13 @@ class BrowserControls:
     def wait_for(self, condition):
         end = time.monotonic() + 10
         while time.monotonic() < end:
-            if self.evaluate(condition):
+            if self.observe(condition):
                 return
             time.sleep(.05)
         raise AssertionError((condition, self.evaluate("document.body.innerText.slice(0, 800)")))
+
+    def observe(self, condition):
+        return self.evaluate(condition)
 
     def activate(self, selector):
         self.evaluate(f"document.querySelector({json.dumps(selector)}).focus()")
@@ -178,6 +181,17 @@ class Firefox(BrowserControls):
 
     def evaluate(self, expression):
         return self.page.evaluate(expression)
+
+    def observe(self, condition):
+        from playwright.sync_api import Error
+
+        try:
+            return self.evaluate(condition)
+        except Error as error:
+            # A navigation replaced the document during this poll. Ask the next one.
+            if "Execution context was destroyed" not in str(error):
+                raise
+            return False
 
     def navigate(self, url):
         self.page.goto(url, wait_until="domcontentloaded")
