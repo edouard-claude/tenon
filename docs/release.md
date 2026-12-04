@@ -91,11 +91,13 @@ On 2026-12-03 the macOS arm64 debug package was scanned with cargo-audit
 The scan found zero compiled vulnerability advisories after updating
 libsqlite3-sys to 0.39.1 (RUSTSEC-2026-0459) and url to 2.5.9
 (RUSTSEC-2026-0592). Removing Askama's unused configuration feature also
-removed basic-toml from the build. Two unmaintained dependencies remain:
-chrono 0.4.45 (RUSTSEC-2026-0543) and chrono-tz 0.10.4 (RUSTSEC-2026-0555).
-Both are used by the scheduler; neither advisory lists a patched version.
-The release operator must review these findings and record a disposition
-for the exact release candidate. CI retains the per-target JSON reports.
+removed basic-toml from the build. The scan also flagged
+chrono 0.4.45 (RUSTSEC-2026-0543) and chrono-tz 0.10.4 (RUSTSEC-2026-0555)
+as unmaintained. The scheduler and runtime now use Jiff with bundled IANA
+time zone data. CI retains a new RustSec report for each release target.
+[The dependency maintenance audit](dependency-audit.md) records the status
+of every locked package on 2026-12-04 and the findings left to the release
+operator.
 
 ### GitHub Actions signing
 
