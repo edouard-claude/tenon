@@ -94,10 +94,13 @@ impl Coordinator<'_> {
             return Ok(());
         }
         let profile = validate_profile(self.config, &n.target)?;
-        let deadline = self.now()
-            + self.remaining(id).min(chrono::Duration::seconds(i64::from(
-                profile.limits.wall_seconds,
-            )));
+        let agent_deadline = self
+            .now()
+            .checked_add(SignedDuration::from_secs(
+                profile.limits.wall_seconds.into(),
+            ))
+            .map_err(|_| Error::Limit)?;
+        let deadline = self.deadline_for(id).min(agent_deadline);
         if deadline <= self.now() {
             self.engine.complete(
                 execution,
@@ -127,7 +130,7 @@ impl Coordinator<'_> {
         } else {
             input.to_string()
         };
-        let deadline = deadline.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let deadline = format!("{deadline:.3}");
         let parent = ParentNode {
             run: self.run,
             generation,

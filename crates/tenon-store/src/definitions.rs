@@ -64,7 +64,7 @@ impl WorkflowDefinition {
         let raw = json::parse_strict(bytes)?;
         SCHEMA
             .validate(&raw)
-            .map_err(|e| DefinitionError::Schema(e.instance_path.to_string()))?;
+            .map_err(|e| DefinitionError::Schema(e.instance_path().to_string()))?;
         let workflow: Workflow = serde_json::from_value(raw)?;
         order(&workflow)?;
         // Encoding the validated type materializes join and retry defaults; ordered arrays

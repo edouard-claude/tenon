@@ -1,5 +1,5 @@
 //! Explicit local-owner approval for installed, capability-free WIT tools.
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -127,7 +127,7 @@ pub(crate) fn prepare_for(
         adapter_revision: p.revision.into(),
         policy_revision: store.plugin_policy_revision(p.plugin, p.revision)?,
         capabilities: vec![],
-        expires_at: DateTime::<Utc>::from(expires).to_rfc3339_opts(SecondsFormat::Millis, true),
+        expires_at: utc_millis(expires),
         idempotency: Idempotency::Opaque,
     };
     let seal = SealedEffect::prepare(&effect, MAX_SEAL)?;
@@ -253,10 +253,8 @@ fn dispatch_inner(
         return Err(Error::Denied);
     }
     if native {
-        let expires = DateTime::parse_from_rfc3339(&e.expires_at).map_err(|_| Error::Denied)?;
-        let left = (expires.with_timezone(&Utc) - DateTime::<Utc>::from(SystemTime::now()))
-            .to_std()
-            .unwrap_or_default();
+        let left =
+            crate::time::remaining(&e.expires_at, jiff::Timestamp::now()).ok_or(Error::Denied)?;
         if !crate::chat::write::installed_authorized(store, &seal)
             || left < Duration::from_millis(limits.timeout_ms)
         {
@@ -316,7 +314,7 @@ fn persist_result(
         "disposition": disposition,
         "output_ref": output_ref,
         "reason": reason,
-        "observed_at": DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis, true)
+        "observed_at": utc_millis(SystemTime::now())
     });
     store.link_native_tool_receipt(seal, &mut receipt)?;
     let artifact = store.put_artifact("application/json", &json::canonical(&receipt)?)?;

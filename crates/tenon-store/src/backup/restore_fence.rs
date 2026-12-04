@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 use tenon_core::RunId;
 use tenon_protocol::RunState;
-use tenon_scheduler::{DateTime, Utc};
+use tenon_scheduler::parse_rfc3339;
 
 const CURSOR_RECEIPT: &str = "application/vnd.tenon.restored-schedule-cursor+json";
 
@@ -73,7 +73,7 @@ fn fence_run(
     )
 }
 fn fence_cursors(tx: &Transaction<'_>, blobs: &artifact::Blobs, at: &str) -> Result<(), Error> {
-    let now = at.parse::<DateTime<Utc>>().map_err(|_| Error::Invalid)?;
+    let now = parse_rfc3339(at).map_err(|_| Error::Invalid)?;
     let mut key = String::new();
     loop {
         let next:Option<(String,String,String,String)>=tx.query_row("SELECT id,revision,principal,cursor_utc FROM schedules WHERE id>?1 ORDER BY id LIMIT 1",[&key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
@@ -81,7 +81,7 @@ fn fence_cursors(tx: &Transaction<'_>, blobs: &artifact::Blobs, at: &str) -> Res
             break;
         };
         key = id;
-        if from.parse::<DateTime<Utc>>().map_err(|_| Error::Invalid)? >= now {
+        if parse_rfc3339(&from).map_err(|_| Error::Invalid)? >= now {
             continue;
         }
         // A second copy cannot establish which intervening slots the original owner dispatched.

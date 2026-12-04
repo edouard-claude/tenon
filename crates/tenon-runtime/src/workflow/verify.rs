@@ -76,11 +76,7 @@ pub(super) fn pending(
         || !store
             .open_workspace_root(&scope.workspace)
             .is_ok_and(|(w, _)| w.revision == scope.workspace_revision)
-        || effect
-            .expires_at
-            .parse::<DateTime<Utc>>()
-            .map_err(|_| Error::Stale)?
-            <= timestamp()
+        || stored_time(&effect.expires_at)? <= Timestamp::now()
     {
         return Ok(None);
     }
@@ -183,7 +179,7 @@ struct Position<'a> {
     workflow: &'a str,
     contract: &'a str,
     workspace: &'a WorkspaceId,
-    deadline: DateTime<Utc>,
+    deadline: Timestamp,
 }
 impl Position<'_> {
     fn node(&self, from: &str, to: &str, reason: &str, output: &str) -> Value {
@@ -195,7 +191,7 @@ impl Position<'_> {
         candidate: &Value,
         prior: Option<&Request>,
     ) -> Result<String, Error> {
-        if self.deadline <= timestamp() {
+        if self.deadline <= Timestamp::now() {
             return Err(Error::Denied);
         }
         limit(candidate)?;
@@ -231,7 +227,7 @@ impl Position<'_> {
                 Sha256::digest(b"tenon.local-readonly-verification.v1")
             ),
             capabilities: vec![],
-            expires_at: self.deadline.to_rfc3339_opts(SecondsFormat::Millis, true),
+            expires_at: format!("{:.3}", self.deadline),
             idempotency: Idempotency::ReadOnly,
         };
         let sealed = SealedEffect::prepare(&effect, MAX_SEAL)?;
@@ -284,7 +280,7 @@ impl Coordinator<'_> {
                 .as_deref()
                 .ok_or(Error::Unsupported)?,
             workspace: self.workspace,
-            deadline: self.now() + self.remaining(&id.node),
+            deadline: self.deadline_for(&id.node),
         };
         let reference = position.propose(
             self.store,
@@ -393,18 +389,9 @@ pub fn decide(
         return Err(Error::Stale);
     }
     let contract = graph.contract_revision.as_deref().ok_or(Error::Stale)?;
-    let outer = admission
-        .at
-        .parse::<DateTime<Utc>>()
-        .map_err(|_| Error::Stale)?
-        + chrono::Duration::hours(1);
-    let deadline = node
-        .timeout_seconds
-        .zip(progress.started_at)
-        .map_or(outer, |(s, at)| {
-            outer.min(at + chrono::Duration::seconds(s.into()))
-        });
-    if timestamp() >= deadline {
+    let outer = workflow_deadline(&admission.at)?;
+    let deadline = node_deadline(outer, progress.started_at, node.timeout_seconds);
+    if Timestamp::now() >= deadline {
         return Err(Error::Denied);
     }
     let position = Position {
@@ -459,10 +446,7 @@ fn execute(
         || e.workspace_id != *pos.workspace
         || e.principal != store.owner_id()?
         || e.workspace_revision != store.open_workspace_root(pos.workspace)?.0.revision
-        || e.expires_at
-            .parse::<DateTime<Utc>>()
-            .map_err(|_| Error::Stale)?
-            <= timestamp()
+        || stored_time(&e.expires_at)? <= Timestamp::now()
     {
         return Err(Error::Denied);
     }
@@ -525,7 +509,7 @@ fn execute(
         store,
         &json!({"version":1,"seal":seal.digest(),"run_id":e.run_id,"effect_id":e.effect_id,"generation":e.generation,
         "result_ref":report_ref,"adapter_id":e.adapter_id,"adapter_revision":e.adapter_revision,
-        "observed_at":timestamp().to_rfc3339_opts(SecondsFormat::Millis,true),"candidate_ref":req.candidate_ref,"contract_revision":pos.contract,"disposition":"succeeded","evaluation":reason}),
+        "observed_at":format!("{:.3}",Timestamp::now()),"candidate_ref":req.candidate_ref,"contract_revision":pos.contract,"disposition":"succeeded","evaluation":reason}),
     )?;
     let mut journal = Journal::new(store, pos.run)?;
     journal.effect(&seal, Some("dispatching"), "succeeded", Some(&receipt))?;

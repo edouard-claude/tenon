@@ -188,8 +188,7 @@ async fn execute_installed(
         let state = db.sealed_effect_state(&seal)?;
         match state["to"].as_str() {
             Some("intent_recorded") => {
-                let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let now = crate::time::utc_millis(std::time::SystemTime::now());
                 let mut receipt = tenon_store::mcp::receipt(&seal, "unsent", None, &now);
                 db.link_native_tool_receipt(&seal, &mut receipt)?;
                 let reference = db

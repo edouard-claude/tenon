@@ -235,11 +235,8 @@ pub(crate) fn resume(
     };
     let durable = store.sealed_effect_state(&seal)?;
     let pending = durable["to"] == "authorized";
-    let expire =
-        DateTime::parse_from_rfc3339(&effect.expires_at).map_err(|_| ChatError::Runtime)?;
-    let left = (expire.with_timezone(&Utc) - DateTime::<Utc>::from(SystemTime::now()))
-        .to_std()
-        .unwrap_or_default();
+    let left = crate::time::remaining(&effect.expires_at, jiff::Timestamp::now())
+        .ok_or(ChatError::Runtime)?;
     let deadline = Instant::now() + left;
     let config = ConfigRevision::load(path).ok();
     if left.is_zero()
@@ -382,7 +379,7 @@ pub(crate) fn resume(
             .data
             .insert("tool_call_id".into(), json!(saved.call_id));
         message.effect_id = Some(effect.effect_id.clone());
-        let receipt = json!({"effect_id":effect.effect_id,"seal":seal.digest(),"run_id":run,"generation":effect.generation,"adapter_revision":effect.adapter_revision,"provider_receipt_ref":saved.provider_receipt,"tool_call_id":saved.call_id,"result":result,"result_ref":result_ref,"disposition":status,"observed_at":timestamp(SystemTime::now())});
+        let receipt = json!({"effect_id":effect.effect_id,"seal":seal.digest(),"run_id":run,"generation":effect.generation,"adapter_revision":effect.adapter_revision,"provider_receipt_ref":saved.provider_receipt,"tool_call_id":saved.call_id,"result":result,"result_ref":result_ref,"disposition":status,"observed_at":utc_millis(SystemTime::now())});
         let blob = store.put_artifact(JSON, &serde_json::to_vec(&receipt)?)?;
         let observed = audit.effect(
             Some("dispatching"),

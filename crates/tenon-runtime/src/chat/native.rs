@@ -112,7 +112,7 @@ impl Native {
     }
     fn authorized(&self, store: &Store, deadline: Instant) -> bool {
         Instant::now() < deadline
-            && timestamp(SystemTime::now()) < self.base.expires_at
+            && utc_millis(SystemTime::now()) < self.base.expires_at
             && ConfigRevision::load(&self.path).is_ok_and(|cfg| cfg.revision() == self.config_pin)
             && store
                 .owner_id()
@@ -225,7 +225,7 @@ impl Journal {
         let receipt=store.put_artifact(JSON,&serde_json::to_vec(&json!({"effect_id":self.effect,"seal":self.seal,
             "run_id":self.run,"generation":self.generation,"adapter_revision":effect.adapter_revision,
             "provider_receipt_ref":provider_receipt,"tool_call_id":call.id,"result_ref":result_ref,
-            "disposition":status,"observed_at":timestamp(SystemTime::now())}))?)?;
+            "disposition":status,"observed_at":utc_millis(SystemTime::now())}))?)?;
         let completed = self.effect(
             Some("dispatching"),
             status,
@@ -290,7 +290,7 @@ impl Prepared {
         let receipt=store.put_artifact(JSON,&serde_json::to_vec(&json!({"effect_id":audit.effect,"seal":audit.seal,
             "run_id":audit.run,"generation":audit.generation,"adapter_revision":self.adapter_revision,"result_ref":result_ref,
             "provider_monotonic":audit.round_timing.take(),"disposition":"succeeded","finish":"tool_calls","usage":usage,"usage_unknown":usage.is_none(),
-            "reserved_tokens":self.reservation,"observed_at":timestamp(SystemTime::now())}))?)?;
+            "reserved_tokens":self.reservation,"observed_at":utc_millis(SystemTime::now())}))?)?;
         let settled = audit.effect(
             Some("dispatching"),
             "succeeded",

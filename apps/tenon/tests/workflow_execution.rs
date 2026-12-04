@@ -193,18 +193,16 @@ fn schedule_launch_uses_the_original_inputs_and_revision() {
     let tmp = tempfile::tempdir().unwrap();
     let def = json!({"version":1,"id":"review","max_parallel":1,"nodes":[gate("gate",json!({"input":{"input_pointer":"/key"}}))],"edges":[]});
     let (home, ws, revision) = setup(tmp.path(), &def);
-    use std::time::{Duration, SystemTime};
-    let now = SystemTime::now();
-    let due = tenon_store::schedules::DateTime::<tenon_store::schedules::Utc>::from(
-        now + Duration::from_secs(10),
-    );
-    let schedule = json!({"workflow_revision":revision,"workspace_id":ws,"inputs":{"key":21},"trigger":{"at":due.to_rfc3339()},"enabled":true,"misfire":"latest","lookback_seconds":120});
+    use std::time::Duration;
+    let now = tenon_store::schedules::Timestamp::now();
+    let due = now + Duration::from_secs(10);
+    let schedule = json!({"workflow_revision":revision,"workspace_id":ws,"inputs":{"key":21},"trigger":{"at":due.to_string()},"enabled":true,"misfire":"latest","lookback_seconds":120});
     let mut store = tenon_store::Store::open(&home).unwrap();
     let spec =
         tenon_store::schedules::ScheduleDefinition::parse(&serde_json::to_vec(&schedule).unwrap())
             .unwrap();
     let owner = store.owner_id().unwrap();
-    let saved = store.create_schedule(&spec, &owner, now.into()).unwrap();
+    let saved = store.create_schedule(&spec, &owner, now).unwrap();
     let fired = store.tick_local_schedule(&saved.id, due).unwrap();
     let id = fired.fires[0].run_id.as_ref().unwrap().as_str().to_owned();
     drop(store);

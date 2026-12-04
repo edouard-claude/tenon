@@ -6,7 +6,7 @@ use std::{fs, path::Path, process::Command};
 /// connections are abandoned with both the run and the fire still uncommitted.
 #[test]
 fn abrupt_loss_at_fire_commit() {
-    let now: DateTime<Utc> = "2026-01-01T12:01:00Z".parse().unwrap();
+    let now: Timestamp = "2026-01-01T12:01:00Z".parse().unwrap();
     if let Ok(home) = std::env::var("TENON_TEST_FIRE_CRASH_HOME") {
         let id = std::env::var("TENON_TEST_FIRE_CRASH_ID")
             .unwrap()

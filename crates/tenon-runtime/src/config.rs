@@ -157,8 +157,8 @@ impl ConfigRevision {
     pub(crate) fn from_document(path: &Path, raw: Value) -> Result<Self, Error> {
         if let Err(e) = SCHEMA.validate(&raw) {
             return Err(Error::Schema(
-                e.instance_path.to_string(),
-                e.schema_path.to_string(),
+                e.instance_path().to_string(),
+                e.schema_path().to_string(),
             ));
         }
         let revision = format!("{:x}", Sha256::digest(serde_jcs::to_vec(&raw)?));

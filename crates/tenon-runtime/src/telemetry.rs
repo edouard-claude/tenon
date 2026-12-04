@@ -1,5 +1,4 @@
 //! Bounded owner-visible run metrics derived from the original journal and immutable receipts.
-use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tenon_core::{Counter, RunId};
@@ -16,13 +15,27 @@ pub struct Cursor {
 struct Stamp(Counter, Option<i64>);
 impl Stamp {
     fn from_event(e: &MetricEvent) -> Self {
-        Self(
-            e.seq,
-            DateTime::parse_from_rfc3339(&e.at)
-                .ok()
-                .map(|v| v.timestamp_millis()),
-        )
+        Self(e.seq, journal_millis(&e.at))
     }
+}
+
+fn journal_millis(stamp: &str) -> Option<i64> {
+    // Historical journals could encode leap seconds. Their persisted cursor convention
+    // counts :60.x as :59.x plus one second, just for the wall-clock estimate.
+    let mut previous_second;
+    let (stamp, adjustment) = if stamp.get(17..19) == Some("60") {
+        previous_second = stamp.to_owned();
+        previous_second.replace_range(17..19, "59");
+        (previous_second.as_str(), 1000)
+    } else {
+        (stamp, 0)
+    };
+    let timestamp = tenon_store::schedules::parse_rfc3339(stamp)
+        .ok()?
+        .timestamp();
+    // Floor submillisecond instants, including before the Unix epoch.
+    let millis = i64::try_from(timestamp.as_nanosecond().div_euclid(1_000_000)).ok()?;
+    millis.checked_add(adjustment)
 }
 fn span(label: &str, start: Stamp, end: Stamp, generation: Counter) -> Value {
     let elapsed = start
@@ -138,6 +151,24 @@ mod tests {
             effect: None,
             provider_receipt: None,
         }
+    }
+    #[test]
+    fn legacy_cursor_milliseconds_floor_timestamps_before_the_epoch() {
+        let mut row = event(1, 0, RunState::Running, false);
+        row.at = "1970-01-01T00:59:59.999999999+01:00".into();
+        assert_eq!(Stamp::from_event(&row).1, Some(-1));
+    }
+    #[test]
+    fn historical_leap_second_estimates_match_persisted_cursors() {
+        assert_eq!(
+            journal_millis("2016-12-31T23:59:60.123999Z"),
+            Some(1_483_228_800_123)
+        );
+        assert_eq!(
+            journal_millis("2017-01-01T00:59:60.123999+01:00"),
+            Some(1_483_228_800_123)
+        );
+        assert_eq!(journal_millis("2016-12-31T23:59:60.123999"), None);
     }
     #[test]
     fn wall_estimates_keep_open_phases_through_resume_and_clock_reversal() {

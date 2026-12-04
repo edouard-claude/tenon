@@ -1,6 +1,6 @@
 //! Sealed read-only delegation with explicit selection of workspace content and a local model.
 use crate::config::{ConfigRevision, Model, Provider};
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -131,8 +131,7 @@ pub fn prepare(db: &mut Store, cfg: &ConfigRevision, p: Proposal<'_>) -> Result<
         adapter_revision,
         policy_revision,
         capabilities: vec!["delegated_turn".into()],
-        expires_at: DateTime::<Utc>::from(SystemTime::now() + Duration::from_secs(600))
-            .to_rfc3339_opts(SecondsFormat::Millis, true),
+        expires_at: utc_millis(SystemTime::now() + Duration::from_secs(600)),
         idempotency: Idempotency::Opaque,
     };
     let seal = SealedEffect::prepare(&e, 8192).map_err(|_| Error::Invalid)?;

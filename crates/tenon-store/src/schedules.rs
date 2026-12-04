@@ -11,11 +11,16 @@ use tenon_protocol::{
     Event, RunState,
     json::{canonical, parse_strict},
 };
-pub use tenon_scheduler::{DateTime, Utc};
 use tenon_scheduler::{Disposition, Misfire, Plan, Schedule, TriggerDefinition};
+pub use tenon_scheduler::{FireInstant, Timestamp, parse_rfc3339};
 use thiserror::Error;
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+// SQLite uses these strings as ordered keys.
+fn schedule_key(at: impl Into<FireInstant>) -> String {
+    at.into().key()
+}
+
 static SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
     let schema = serde_json::from_str(include_str!(
         "../../../specification/schemas/schedule.schema.json"
@@ -70,7 +75,7 @@ impl ScheduleDefinition {
         let value = parse_strict(bytes)?;
         SCHEMA
             .validate(&value)
-            .map_err(|e| ScheduleStoreError::Invalid(e.instance_path.to_string()))?;
+            .map_err(|e| ScheduleStoreError::Invalid(e.instance_path().to_string()))?;
         let definition: Self = serde_json::from_value(value)?;
         definition.scheduler()?;
         Ok(definition)
@@ -134,21 +139,21 @@ impl FireStatus {
 }
 #[derive(Debug, Serialize)]
 pub struct FireRecord {
-    pub scheduled_utc: DateTime<Utc>,
+    pub scheduled_utc: FireInstant,
     pub status: FireStatus,
     pub run_id: Option<RunId>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Tick {
-    pub through: DateTime<Utc>,
+    pub through: FireInstant,
     pub fires: Vec<FireRecord>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ScheduledLaunch {
     pub schedule_id: ScheduleId,
-    pub scheduled_utc: DateTime<Utc>,
+    pub scheduled_utc: FireInstant,
     pub schedule_revision: String,
     pub principal: PrincipalId,
     pub workflow_id: String,
@@ -160,7 +165,7 @@ pub struct ScheduledLaunch {
 struct Head {
     view: ScheduleView,
     principal: PrincipalId,
-    cursor: DateTime<Utc>,
+    cursor: FireInstant,
     last_run: Option<String>,
 }
 
@@ -196,9 +201,7 @@ fn head(db: &Connection, id: &ScheduleId) -> Result<Head, ScheduleStoreError> {
         principal: principal
             .parse()
             .map_err(|_| ScheduleStoreError::Inconsistent)?,
-        cursor: cursor
-            .parse()
-            .map_err(|_| ScheduleStoreError::Inconsistent)?,
+        cursor: parse_rfc3339(&cursor).map_err(|_| ScheduleStoreError::Inconsistent)?,
         last_run,
     })
 }
@@ -242,7 +245,7 @@ fn publish(
     Ok(revision)
 }
 
-fn plan(db: &Connection, head: &Head, now: DateTime<Utc>) -> Result<Plan, ScheduleStoreError> {
+fn plan(db: &Connection, head: &Head, now: FireInstant) -> Result<Plan, ScheduleStoreError> {
     let active = match &head.last_run {
         None => false,
         Some(id) => match journal::projection(db, id)?.state {
@@ -264,13 +267,13 @@ fn create_record(
     id: &ScheduleId,
     definition: &ScheduleDefinition,
     principal: &PrincipalId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<ScheduleView, ScheduleStoreError> {
     let revision = publish(db, id, definition)?;
     db.execute(
         "INSERT INTO schedules(id,revision,principal,cursor_utc) VALUES(?1,?2,?3,?4)
              ON CONFLICT(id) DO NOTHING",
-        params![id.as_str(), revision, principal.as_str(), now.to_rfc3339()],
+        params![id.as_str(), revision, principal.as_str(), schedule_key(now)],
     )?;
     let current = head(db, id)?;
     if current.principal != *principal || current.view.revision != revision {
@@ -284,7 +287,7 @@ fn replace_record(
     id: &ScheduleId,
     expected: &str,
     definition: &ScheduleDefinition,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<ScheduleView, ScheduleStoreError> {
     let current = head(db, id)?;
     if current.view.revision != expected {
@@ -294,7 +297,11 @@ fn replace_record(
     if revision != expected {
         db.execute(
             "UPDATE schedules SET revision=?2,cursor_utc=?3 WHERE id=?1",
-            params![id.as_str(), revision, current.cursor.max(now).to_rfc3339()],
+            params![
+                id.as_str(),
+                revision,
+                schedule_key(current.cursor.max(now.into()))
+            ],
         )?;
     }
     Ok(head(db, id)?.view)
@@ -305,7 +312,7 @@ impl Store {
         &mut self,
         definition: &ScheduleDefinition,
         principal: &PrincipalId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<ScheduleView, ScheduleStoreError> {
         let id: ScheduleId = format!("sch_{}", ulid::Ulid::new())
             .parse()
@@ -319,7 +326,7 @@ impl Store {
         id: &ScheduleId,
         definition: &ScheduleDefinition,
         principal: &PrincipalId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<ScheduleView, ScheduleStoreError> {
         let tx = self
             .connection
@@ -335,7 +342,7 @@ impl Store {
         replace: Option<(&ScheduleId, &str)>,
         key: &str,
         definition: &ScheduleDefinition,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Value, ScheduleStoreError> {
         let authority = crate::runs::Authority::local(self)?;
         let (method, path) = match replace {
@@ -399,7 +406,7 @@ impl Store {
         id: &ScheduleId,
         expected: &str,
         definition: &ScheduleDefinition,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<ScheduleView, ScheduleStoreError> {
         let tx = self
             .connection
@@ -412,10 +419,10 @@ impl Store {
     pub fn preview_schedule(
         &self,
         id: &ScheduleId,
-        now: DateTime<Utc>,
+        now: impl Into<FireInstant>,
     ) -> Result<Plan, ScheduleStoreError> {
         let current = head(&self.connection, id)?;
-        plan(&self.connection, &current, now)
+        plan(&self.connection, &current, now.into())
     }
 
     /// Read the original immutable inputs and authority scope of an admitted scheduled run.
@@ -439,9 +446,7 @@ impl Store {
                 .get::<_, String>(0)?
                 .parse()
                 .map_err(|_| ScheduleStoreError::Inconsistent)?,
-            scheduled_utc: row
-                .get::<_, String>(1)?
-                .parse()
+            scheduled_utc: parse_rfc3339(&row.get::<_, String>(1)?)
                 .map_err(|_| ScheduleStoreError::Inconsistent)?,
             schedule_revision: row.get(2)?,
             principal: row
@@ -496,7 +501,7 @@ impl Store {
     pub fn tick_local_schedule(
         &mut self,
         id: &ScheduleId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Tick, ScheduleStoreError> {
         self.tick_local_schedule_pinned(id, now, None)
     }
@@ -504,7 +509,7 @@ impl Store {
     pub fn tick_local_schedule_pinned(
         &mut self,
         id: &ScheduleId,
-        now: DateTime<Utc>,
+        now: Timestamp,
         config_revision: Option<&str>,
     ) -> Result<Tick, ScheduleStoreError> {
         let owner = self.owner_id()?;
@@ -532,7 +537,7 @@ impl Store {
     pub fn schedule_fires(
         &self,
         id: &ScheduleId,
-        after: Option<DateTime<Utc>>,
+        after: Option<FireInstant>,
         limit: u8,
     ) -> Result<Vec<FireRecord>, ScheduleStoreError> {
         if !(1..=100).contains(&limit) {
@@ -542,7 +547,7 @@ impl Store {
         let mut stmt=self.connection.prepare("SELECT scheduled_utc,status,run_id FROM fires WHERE schedule_id=?1 AND scheduled_utc>?2 ORDER BY scheduled_utc LIMIT ?3")?;
         let mut rows = stmt.query(params![
             id.as_str(),
-            after.map(|at| at.to_rfc3339()).unwrap_or_default(),
+            after.map(schedule_key).unwrap_or_default(),
             limit
         ])?;
         let mut records = Vec::new();
@@ -557,7 +562,7 @@ impl Store {
             };
             let run: Option<String> = row.get(2)?;
             records.push(FireRecord {
-                scheduled_utc: raw.parse().map_err(|_| ScheduleStoreError::Inconsistent)?,
+                scheduled_utc: parse_rfc3339(&raw).map_err(|_| ScheduleStoreError::Inconsistent)?,
                 status,
                 run_id: run
                     .map(|id| id.parse())
@@ -574,7 +579,7 @@ impl Store {
     pub fn tick_schedule(
         &mut self,
         id: &ScheduleId,
-        now: DateTime<Utc>,
+        now: Timestamp,
         authorize: impl FnMut(&LaunchScope<'_>) -> Authorization,
     ) -> Result<Tick, ScheduleStoreError> {
         self.tick_pinned(id, now, None, authorize)
@@ -583,7 +588,7 @@ impl Store {
     fn tick_pinned(
         &mut self,
         id: &ScheduleId,
-        now: DateTime<Utc>,
+        now: Timestamp,
         config_revision: Option<&str>,
         mut authorize: impl FnMut(&LaunchScope<'_>) -> Authorization,
     ) -> Result<Tick, ScheduleStoreError> {
@@ -591,7 +596,7 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = head(&tx, id)?;
-        let plan = plan(&tx, &current, now)?;
+        let plan = plan(&tx, &current, now.into())?;
         let mut fires = Vec::with_capacity(plan.fires.len());
         let mut last_run = current.last_run.clone();
         for candidate in plan.fires {
@@ -641,7 +646,7 @@ impl Store {
                                     .ok_or(ScheduleStoreError::Inconsistent)?,
                                 generation: Counter::default(),
                                 kind: "run.transition".into(),
-                                at: now.to_rfc3339(),
+                                at: schedule_key(now),
                                 projection_delta_ref: None,
                                 caused_by: Some(id.as_str().to_owned()),
                                 effect_id: None,
@@ -658,7 +663,7 @@ impl Store {
                 }
             };
             tx.execute("INSERT INTO fires(schedule_id,scheduled_utc,schedule_revision,status,run_id,workspace_revision,policy_revision)
-                VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id.as_str(),candidate.scheduled_utc.to_rfc3339(),current.view.revision,status.as_str(),run_id.as_ref().map(RunId::as_str),workspace,policy])?;
+                VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id.as_str(),schedule_key(candidate.scheduled_utc),current.view.revision,status.as_str(),run_id.as_ref().map(RunId::as_str),workspace,policy])?;
             fires.push(FireRecord {
                 scheduled_utc: candidate.scheduled_utc,
                 status,
@@ -667,7 +672,7 @@ impl Store {
         }
         tx.execute(
             "UPDATE schedules SET cursor_utc=?2,last_run_id=?3 WHERE id=?1",
-            params![id.as_str(), plan.through.to_rfc3339(), last_run],
+            params![id.as_str(), schedule_key(plan.through), last_run],
         )?;
         tx.commit()?;
         Ok(Tick {

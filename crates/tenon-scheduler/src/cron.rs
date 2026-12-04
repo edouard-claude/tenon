@@ -1,5 +1,5 @@
 use crate::ScheduleError;
-use chrono::{Datelike, Timelike};
+use jiff::civil::DateTime;
 
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -54,7 +54,7 @@ impl Field {
         })
     }
 
-    fn has(self, n: u32) -> bool {
+    fn has(self, n: i8) -> bool {
         self.bits & (1u64 << n) != 0
     }
 }
@@ -104,8 +104,8 @@ impl std::str::FromStr for Cron {
 }
 
 impl Cron {
-    pub(crate) fn matches(&self, local: chrono::DateTime<chrono_tz::Tz>) -> bool {
-        let day = local.weekday().num_days_from_sunday();
+    pub(crate) fn matches(&self, local: DateTime) -> bool {
+        let day = local.weekday().to_sunday_zero_offset();
         let dow = self.dow.has(day) || (day == 0 && self.dow.has(7));
         let dom = self.dom.has(local.day());
         // Traditional cron treats two explicitly restricted day fields as alternatives.

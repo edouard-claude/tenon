@@ -1,6 +1,6 @@
 //! Explicit local checkpoint and restore of selected regular files in a registered workspace.
 //! The caller owns the home and workspace for the duration of a filesystem operation.
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -44,9 +44,6 @@ pub enum Error {
 type Result<T> = std::result::Result<T, Error>;
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-fn time(value: SystemTime) -> String {
-    DateTime::<Utc>::from(value).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 fn new_run() -> RunId {
     format!("run_{}", Ulid::new())
@@ -94,7 +91,7 @@ impl Journal {
             seq: self.seq,
             generation: self.generation,
             kind: kind.into(),
-            at: time(SystemTime::now()),
+            at: utc_millis(SystemTime::now()),
             effect_id: data
                 .get("effect_id")
                 .map(|v| serde_json::from_value(v.clone()))
@@ -461,7 +458,7 @@ fn preview_at(store: &mut Store, id: &WorkspaceId, source: &RunId, run: RunId) -
     let (manifest, checkpoint) = manifest(store, id, source, &revision)?;
     let changes = changes(&ws, &manifest)?;
     let principal = store.owner_id()?;
-    let expires = time(SystemTime::now() + Duration::from_secs(300));
+    let expires = utc_millis(SystemTime::now() + Duration::from_secs(300));
     let mut seals = Vec::new();
     for change in &changes {
         let effect = Effect {
@@ -545,7 +542,7 @@ fn apply_with_grant(
         || plan.workspace != *id
         || plan.revision != revision
         || plan.principal != store.owner_id()?
-        || plan.expires <= time(SystemTime::now())
+        || plan.expires <= utc_millis(SystemTime::now())
         || plan.seals.len() != plan.changes.len()
     {
         return Err(Error::Conflict);
@@ -580,7 +577,7 @@ fn apply_with_grant(
     for (seal, change) in sealed.iter().zip(&plan.changes) {
         let e = seal.effect();
         let bytes = store.read_artifact(&change.target)?;
-        if time(SystemTime::now()) >= plan.expires {
+        if utc_millis(SystemTime::now()) >= plan.expires {
             let event = journal.transition("running", "failed", "restore_grant_expired")?;
             store.append(&event, state.generation)?;
             return Err(Error::Partial(run.as_str().into()));
@@ -600,7 +597,7 @@ fn apply_with_grant(
             Err(WorkspaceError::PublicationUnknown(_)) => "unknown",
             Err(_) => "failed",
         };
-        let receipt=store.put_artifact(JSON,&serde_json::to_vec(&json!({"seal":seal.digest(),"disposition":disposition,"path":change.path,"generation":state.generation,"content_ref":change.target,"observed_at":time(SystemTime::now())}))?)?;
+        let receipt=store.put_artifact(JSON,&serde_json::to_vec(&json!({"seal":seal.digest(),"disposition":disposition,"path":change.path,"generation":state.generation,"content_ref":change.target,"observed_at":utc_millis(SystemTime::now())}))?)?;
         let mut events = vec![journal.effect(
             seal,
             Some("dispatching"),

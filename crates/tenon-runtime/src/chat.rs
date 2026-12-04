@@ -1,5 +1,5 @@
 use crate::config::{ConfigRevision, Provider};
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -117,7 +117,7 @@ impl Journal {
             seq: self.seq,
             generation: self.generation,
             kind: kind.into(),
-            at: timestamp(SystemTime::now()),
+            at: utc_millis(SystemTime::now()),
             data: serde_json::from_value(data)?,
             caused_by: None,
             effect_id: None,
@@ -171,7 +171,7 @@ impl Journal {
         };
         let evidence = json!({
             "effect_id": self.effect, "generation": self.generation,
-            "seal": self.seal, "disposition": to, "observed_at": timestamp(SystemTime::now()),
+            "seal": self.seal, "disposition": to, "observed_at": utc_millis(SystemTime::now()),
             "provider_monotonic":self.round_timing.take(),
             "reason": failed.reason, "reserved_tokens": failed.reserved, "usage_unknown": failed.unknown,
         });
@@ -206,9 +206,6 @@ pub(crate) struct AttemptFailure {
     reserved: u32,
 }
 
-fn timestamp(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
-}
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -529,7 +526,7 @@ pub(crate) fn prepare(
             adapter_revision: adapter_revision.clone(),
             policy_revision: policy,
             capabilities: vec!["inference_request".into()],
-            expires_at: timestamp(expires),
+            expires_at: utc_millis(expires),
             idempotency: Idempotency::Opaque,
         },
         1 << 20,
@@ -778,7 +775,7 @@ impl Journal {
         };
         let evidence = json!({
             "effect_id": self.effect, "generation": self.generation, "seal": self.seal,
-            "adapter_revision": adapter_revision, "observed_at": timestamp(SystemTime::now()),
+            "adapter_revision": adapter_revision, "observed_at": utc_millis(SystemTime::now()),
             "disposition": "succeeded", "result_ref": answer.digest, "finish": finish,
             "provider_monotonic":self.round_timing.take(),
             "usage": usage, "usage_unknown": usage.is_none(), "reserved_tokens": reservation,

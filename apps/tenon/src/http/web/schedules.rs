@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use tenon_core::ScheduleId;
-use tenon_store::schedules::{DateTime, ScheduleDefinition, ScheduleStoreError, Utc};
+use tenon_store::schedules::{ScheduleDefinition, ScheduleStoreError, Timestamp};
 
 pub(super) fn routes() -> Router<Api> {
     Router::new()
@@ -140,7 +140,7 @@ async fn detail(
     let id: ScheduleId = id.parse().map_err(|_| invalid())?;
     let after = params
         .after
-        .map(|v| v.parse::<DateTime<Utc>>().map_err(|_| invalid()))
+        .map(|v| tenon_store::schedules::parse_rfc3339(&v).map_err(|_| invalid()))
         .transpose()?;
     let (view, mut records) = api
         .query(move |db| {
@@ -155,10 +155,7 @@ async fn detail(
         format!(
             "/schedules/{}?after={}",
             view.id.as_str(),
-            records[31]
-                .scheduled_utc
-                .to_rfc3339()
-                .replace("+00:00", "Z")
+            records[31].scheduled_utc
         )
     } else {
         String::new()
@@ -166,7 +163,7 @@ async fn detail(
     let fires = records
         .into_iter()
         .map(|r| Fire {
-            time: r.scheduled_utc.to_rfc3339(),
+            time: r.scheduled_utc.key(),
             disposition: r.status.as_str().to_owned(),
             run: r
                 .run_id
@@ -217,7 +214,7 @@ async fn save(
     let url = format!("/schedules/{}", id.as_str());
     api.query(move |db| {
         auth.require_current(&session, &changes.csrf)?;
-        let now = std::time::SystemTime::now().into();
+        let now = Timestamp::now();
         let definition = match parsed {
             Some(value) => value,
             None => {

@@ -26,6 +26,7 @@ pub mod workflow_driver;
 pub mod process;
 mod selected_files;
 pub mod telemetry;
+mod time;
 
 pub mod workspace_service;
 

@@ -6,10 +6,10 @@ use tenon_core::Counter;
 use tenon_store::{
     Store,
     definitions::WorkflowDefinition,
-    schedules::{Authorization, DateTime, FireStatus, ScheduleDefinition, ScheduleStoreError, Utc},
+    schedules::{Authorization, FireStatus, ScheduleDefinition, ScheduleStoreError, Timestamp},
 };
 
-fn at(text: &str) -> DateTime<Utc> {
+fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
 struct Fixture {
@@ -41,6 +41,134 @@ fn fixture() -> Fixture {
         store,
         definition,
     }
+}
+
+#[test]
+fn pages_existing_fire_keys_without_repeating_fractional_instants() {
+    let mut f = fixture();
+    let owner = f.store.owner_id().unwrap();
+    let schedule = f
+        .store
+        .create_schedule(&f.definition, &owner, at("2026-01-01T00:00:00Z"))
+        .unwrap();
+    let db = Connection::open(f.home.join("tenon.sqlite")).unwrap();
+    let keys = [
+        "2026-01-01T01:00:00+00:00",
+        "2026-01-01T01:00:00.100+00:00",
+        "2026-01-01T01:00:00.100010+00:00",
+        "2026-01-01T01:00:00.100010001+00:00",
+    ];
+    for key in keys {
+        db.execute(
+            "INSERT INTO fires(schedule_id, scheduled_utc, schedule_revision, status) VALUES(?1, ?2, ?3, 'misfire')",
+            rusqlite::params![schedule.id.as_str(), key, schedule.revision],
+        ).unwrap();
+    }
+    let mut cursor = None;
+    for key in keys {
+        let page = f.store.schedule_fires(&schedule.id, cursor, 1).unwrap();
+        assert_eq!(page[0].scheduled_utc, at(key));
+        assert_eq!(page[0].scheduled_utc.key(), key);
+        cursor = Some(page[0].scheduled_utc);
+    }
+    assert!(
+        f.store
+            .schedule_fires(&schedule.id, cursor, 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn leap_second_fire_identities_survive_planning_storage_and_paging() {
+    use tenon_store::schedules::parse_rfc3339;
+    let mut f = fixture();
+    let owner = f.store.owner_id().unwrap();
+    let mut doc = serde_json::to_value(&f.definition).unwrap();
+    doc["trigger"] = json!({"at":"2017-01-01T05:29:60.250+05:30"});
+    doc["misfire"] = json!("skip");
+    let once = ScheduleDefinition::parse(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    let schedule = f
+        .store
+        .create_schedule(&once, &owner, at("2016-12-31T23:59:00Z"))
+        .unwrap();
+    let leap = parse_rfc3339("2016-12-31T23:59:60.250Z").unwrap();
+    // A POSIX clock cannot observe the slot before the next minute starts.
+    let early = f
+        .store
+        .tick_local_schedule(&schedule.id, at("2016-12-31T23:59:59.999999999Z"))
+        .unwrap();
+    assert!(early.fires.is_empty());
+    let minute = at("2017-01-01T00:00:00Z");
+    let due = f.store.tick_local_schedule(&schedule.id, minute).unwrap();
+    assert_eq!(due.fires.len(), 1);
+    assert_eq!(due.fires[0].scheduled_utc, leap);
+    assert_eq!(due.fires[0].status, FireStatus::Admitted);
+    assert!(
+        f.store
+            .tick_local_schedule(&schedule.id, minute)
+            .unwrap()
+            .fires
+            .is_empty()
+    );
+    let run = due.fires[0].run_id.clone().unwrap();
+    assert_eq!(
+        f.store
+            .scheduled_launch(&run)
+            .unwrap()
+            .unwrap()
+            .scheduled_utc,
+        leap
+    );
+    let db = Connection::open(f.home.join("tenon.sqlite")).unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT scheduled_utc FROM fires WHERE schedule_id=?1",
+            [schedule.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "2016-12-31T23:59:60.250+00:00");
+    // Keys written by earlier releases sort around it as text and as instants.
+    let keys = [
+        "2016-12-31T23:59:59.999+00:00",
+        "2016-12-31T23:59:60+00:00",
+        "2016-12-31T23:59:60.250+00:00",
+        "2016-12-31T23:59:60.250001+00:00",
+        "2017-01-01T00:00:00+00:00",
+    ];
+    for key in keys.iter().filter(|key| **key != stored) {
+        db.execute(
+            "INSERT INTO fires(schedule_id, scheduled_utc, schedule_revision, status) VALUES(?1, ?2, ?3, 'misfire')",
+            rusqlite::params![schedule.id.as_str(), key, schedule.revision],
+        ).unwrap();
+    }
+    let mut cursor = None;
+    for key in keys {
+        let page = f.store.schedule_fires(&schedule.id, cursor, 1).unwrap();
+        assert_eq!(page[0].scheduled_utc, parse_rfc3339(key).unwrap());
+        assert_eq!(page[0].scheduled_utc.key(), key);
+        cursor = Some(page[0].scheduled_utc);
+    }
+    assert!(
+        f.store
+            .schedule_fires(&schedule.id, cursor, 1)
+            .unwrap()
+            .is_empty()
+    );
+    // A cursor persisted on a leap second stays readable and exclusive.
+    db.execute(
+        "UPDATE schedules SET cursor_utc='2016-12-31T23:59:60.250+00:00' WHERE id=?1",
+        [schedule.id.as_str()],
+    )
+    .unwrap();
+    assert!(
+        f.store
+            .preview_schedule(&schedule.id, minute)
+            .unwrap()
+            .fires
+            .is_empty()
+    );
 }
 
 #[test]
@@ -223,18 +351,18 @@ fn no_retroactive_fires_after_pause_and_edit_and_unknown_revision_rejected() {
 
 #[test]
 fn snapshot_import_fences_old_admissions_and_elapsed_slots_but_future_triggers_still_fire() {
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
     use tenon_protocol::RunState;
     let mut f = fixture();
     let owner = f.store.owner_id().unwrap();
-    let now = DateTime::<Utc>::from(SystemTime::now());
+    let now = Timestamp::now();
     let cursor = now - Duration::from_secs(180);
     let old = now - Duration::from_secs(120);
     let elapsed = now - Duration::from_secs(60);
     let ahead = now + Duration::from_secs(3600);
-    let once = |at: DateTime<Utc>| {
+    let once = |at: Timestamp| {
         let mut doc = serde_json::to_value(&f.definition).unwrap();
-        doc["trigger"] = json!({"at":at.to_rfc3339()});
+        doc["trigger"] = json!({"at":at.to_string()});
         ScheduleDefinition::parse(&serde_json::to_vec(&doc).unwrap()).unwrap()
     };
     let historical = f.store.create_schedule(&once(old), &owner, cursor).unwrap();
@@ -352,10 +480,10 @@ fn snapshot_import_fences_old_admissions_and_elapsed_slots_but_future_triggers_s
 
 #[test]
 fn import_quarantines_claimed_workflow_effect_and_preserves_overlap() {
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
     use tenon_protocol::{Event, RunState};
     let mut f = fixture();
-    let now = DateTime::<Utc>::from(SystemTime::now());
+    let now = Timestamp::now();
     let schedule = f
         .store
         .create_schedule(
@@ -398,7 +526,7 @@ fn import_quarantines_claimed_workflow_effect_and_preserves_overlap() {
             seq: p.last_seq.next().unwrap(),
             generation,
             kind: kind.into(),
-            at: now.to_rfc3339(),
+            at: now.to_string(),
             effect_id: (kind == "effect.transition").then(|| effect.clone()),
             caused_by: None,
             data: serde_json::from_value(data).unwrap(),

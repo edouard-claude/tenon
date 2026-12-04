@@ -382,8 +382,13 @@ impl Client {
                 e.owner(move |db, _| {
                     let prior = expected.as_ref().map(|(id, rev)| (id, rev.as_str()));
                     snapshot(
-                        db.mutate_schedule(prior, &key, &def, std::time::SystemTime::now().into())
-                            .map_err(schedule_error)?,
+                        db.mutate_schedule(
+                            prior,
+                            &key,
+                            &def,
+                            tenon_store::schedules::Timestamp::now(),
+                        )
+                        .map_err(schedule_error)?,
                     )
                 })
                 .await

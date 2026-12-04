@@ -1,7 +1,7 @@
 use std::time::Duration;
 use tenon_store::{
     Store,
-    schedules::{DateTime, ScheduleStoreError, Utc},
+    schedules::{ScheduleStoreError, Timestamp},
 };
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -18,7 +18,7 @@ impl Cursor {
         store: &mut Store,
         config_revision: Option<&str>,
         max_queued: u32,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Duration, ScheduleStoreError> {
         let mut more = false;
         if store.scheduled_queue_available(max_queued)? {
@@ -60,7 +60,7 @@ pub(super) fn spawn(api: super::Api, mut stop: watch::Receiver<bool>) -> JoinHan
                         &mut db,
                         cfg.as_ref().map(|c| c.revision()),
                         max_queued,
-                        std::time::SystemTime::now().into(),
+                        Timestamp::now(),
                     ),
                     Err(_) => return None,
                 };
@@ -100,12 +100,11 @@ mod tests {
         let workspace = db.register_workspace(&root, "fixture").unwrap();
         let wf = WorkflowDefinition::parse(br#"{"version":1,"id":"review","max_parallel":1,"nodes":[{"id":"choice","kind":"gate","target":"Approve?","inputs":{}}],"edges":[]}"#).unwrap();
         db.publish_workflow(&wf, None).unwrap();
-        let now = std::time::SystemTime::now();
-        let due: DateTime<Utc> = now.into();
-        let before = (now - Duration::from_secs(5)).into();
+        let due = Timestamp::now();
+        let before = due - Duration::from_secs(5);
         let owner = db.owner_id().unwrap();
         let data = json!({"workspace_id":workspace.id,"workflow_revision":wf.revision(),"inputs":{},
-            "trigger":{"at":due.to_rfc3339()},"misfire":"latest","lookback_seconds":60,"enabled":true});
+            "trigger":{"at":due.to_string()},"misfire":"latest","lookback_seconds":60,"enabled":true});
         let def = ScheduleDefinition::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
         let first = db.create_schedule(&def, &owner, before).unwrap().id;
         let second = db.create_schedule(&def, &owner, before).unwrap().id;

@@ -10,7 +10,7 @@ tenon-network = { path = "../tenon-network" }
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls","stream"] }
 axum = { version = "0.8", default-features = false, features = ["http1","tokio"] }
 getrandom = "0.4"
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

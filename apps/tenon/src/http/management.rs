@@ -135,7 +135,7 @@ async fn mutate(api: Api, replace: Option<(ScheduleId, String)>, req: Request) -
                 replace.as_ref().map(|(id, r)| (id, r.as_str())),
                 &key,
                 &definition,
-                std::time::SystemTime::now().into(),
+                tenon_store::schedules::Timestamp::now(),
             )
             .map_err(|e| match e {
                 tenon_store::schedules::ScheduleStoreError::Precondition => ApiError(

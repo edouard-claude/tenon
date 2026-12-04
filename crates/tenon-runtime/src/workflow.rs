@@ -3,10 +3,10 @@ mod agents;
 mod tools;
 pub mod verify;
 use crate::config::ConfigRevision;
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::SystemTime};
+use std::collections::BTreeMap;
 use tenon_core::{Counter, PrincipalId, RunId, WorkspaceId};
 use tenon_kernel::workflow::{
     Completion, ExecutionId, ExecutionState, NodePhase, Step, WorkflowExecution,
@@ -58,8 +58,24 @@ struct Scope {
     revision: String,
     inputs: Value,
 }
-fn timestamp() -> DateTime<Utc> {
-    SystemTime::now().into()
+fn stored_time(raw: &str) -> Result<Timestamp, Error> {
+    // A leap-second instant reads as the start of the following second.
+    tenon_store::schedules::parse_rfc3339(raw)
+        .map(|at| at.timestamp())
+        .map_err(|_| Error::Stale)
+}
+fn workflow_deadline(admitted_at: &str) -> Result<Timestamp, Error> {
+    stored_time(admitted_at)?
+        .checked_add(SignedDuration::from_hours(1))
+        .map_err(|_| Error::Limit)
+}
+fn node_deadline(outer: Timestamp, started: Option<Timestamp>, timeout: Option<u32>) -> Timestamp {
+    started.zip(timeout).map_or(outer, |(at, seconds)| {
+        outer.min(
+            at.checked_add(SignedDuration::from_secs(seconds.into()))
+                .unwrap_or(Timestamp::MAX),
+        )
+    })
 }
 fn limit(value: &Value) -> Result<(), Error> {
     if wire::canonical(value)?.len() > 64 << 10 {
@@ -139,7 +155,7 @@ fn event(
         seq,
         generation,
         kind: kind.into(),
-        at: timestamp().to_rfc3339_opts(SecondsFormat::Millis, true),
+        at: format!("{:.3}", Timestamp::now()),
         data: serde_json::from_value(data)?,
         caused_by: None,
         effect_id: None,
@@ -326,7 +342,7 @@ struct Progress {
     output_ref: Option<String>,
     tool_seal: Option<String>,
     verification_ref: Option<String>,
-    started_at: Option<DateTime<Utc>>,
+    started_at: Option<Timestamp>,
 }
 type Nodes = BTreeMap<String, Progress>;
 fn history(store: &Store, run: &RunId, revision: &str) -> Result<Nodes, Error> {
@@ -354,7 +370,7 @@ fn history(store: &Store, run: &RunId, revision: &str) -> Result<Nodes, Error> {
             let phase: NodePhase = serde_json::from_value(e.data["to"].clone())?;
             let ordinal = u8::try_from(n.ordinal.get()).map_err(|_| Error::Stale)?;
             let started_at = if phase == NodePhase::Running {
-                Some(e.at.parse().map_err(|_| Error::Stale)?)
+                Some(stored_time(&e.at)?)
             } else {
                 prev.and_then(|p| p.started_at)
             };
@@ -503,8 +519,8 @@ struct Coordinator<'a> {
     workspace: &'a WorkspaceId,
     engine: WorkflowExecution<'a>,
     nodes: Nodes,
-    deadline: DateTime<Utc>,
-    clock_anchor: (DateTime<Utc>, std::time::Instant),
+    deadline: Timestamp,
+    clock_anchor: (Timestamp, std::time::Instant),
 }
 
 impl Coordinator<'_> {
@@ -522,7 +538,7 @@ impl Coordinator<'_> {
             data["output_ref"] = json!(reference)
         }
         let started_at = if phase == NodePhase::Running {
-            Some(timestamp())
+            Some(Timestamp::now())
         } else {
             prior.and_then(|s| s.started_at)
         };
@@ -573,32 +589,31 @@ impl Coordinator<'_> {
             output,
         )
     }
-    fn now(&self) -> DateTime<Utc> {
-        let elapsed = chrono::Duration::from_std(self.clock_anchor.1.elapsed())
-            .unwrap_or(chrono::Duration::MAX);
+    fn now(&self) -> Timestamp {
         self.clock_anchor
             .0
-            .checked_add_signed(elapsed)
-            .unwrap_or(DateTime::<Utc>::MAX_UTC)
-            .max(timestamp())
+            .checked_add(self.clock_anchor.1.elapsed())
+            .unwrap_or(Timestamp::MAX)
+            .max(Timestamp::now())
     }
-    fn remaining(&self, id: &str) -> chrono::Duration {
-        let deadline = self
+    fn deadline_for(&self, id: &str) -> Timestamp {
+        let timeout = self
             .graph
             .nodes
             .iter()
             .find(|n| n.id == id)
-            .and_then(|n| n.timeout_seconds)
-            .zip(self.nodes.get(id).and_then(|p| p.started_at))
-            .map(|(seconds, start)| {
-                self.deadline
-                    .min(start + chrono::Duration::seconds(i64::from(seconds)))
-            })
-            .unwrap_or(self.deadline);
-        deadline - self.now()
+            .and_then(|n| n.timeout_seconds);
+        node_deadline(
+            self.deadline,
+            self.nodes.get(id).and_then(|n| n.started_at),
+            timeout,
+        )
+    }
+    fn remaining(&self, id: &str) -> SignedDuration {
+        self.deadline_for(id).duration_since(self.now())
     }
     fn expired(&self, id: &str) -> bool {
-        self.remaining(id) <= chrono::Duration::zero()
+        self.remaining(id) <= SignedDuration::ZERO
     }
     fn drive(&mut self, decision: Option<GateDecision<'_>>) -> Result<(), Error> {
         let p = self.store.run_projection(self.run)?;
@@ -921,11 +936,7 @@ pub fn advance_with_config(
         }
         engine.restore_node(id, n.phase, n.ordinal, output)?;
     }
-    let deadline = admission
-        .at
-        .parse::<DateTime<Utc>>()
-        .map_err(|_| Error::Stale)?
-        + chrono::Duration::hours(1);
+    let deadline = workflow_deadline(&admission.at)?;
     let mut runner = Coordinator {
         store,
         run,
@@ -937,7 +948,7 @@ pub fn advance_with_config(
         engine,
         nodes,
         deadline,
-        clock_anchor: (timestamp(), std::time::Instant::now()),
+        clock_anchor: (Timestamp::now(), std::time::Instant::now()),
     };
     runner.drive(decision)?;
     let p = runner.store.run_projection(run)?;
@@ -998,4 +1009,32 @@ pub fn inspect(store: &Store, run: &RunId, id: &str) -> Result<Value, Error> {
         json!({"run_id":run,"workflow_revision":scope.revision,"generation":store.run_projection(run)?.generation,
         "node":id,"kind":node.kind,"target":node.target,"progress":progress,"bindings":inputs.ok(),"verification":verification,"output":result}),
     )
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::{Error, SignedDuration, Timestamp, node_deadline, stored_time, workflow_deadline};
+
+    #[test]
+    fn restored_deadlines_use_saved_instants_and_preserve_the_outer_limit() {
+        let start = stored_time("2025-03-30T01:59:59.125+01:00").unwrap();
+        let outer = workflow_deadline("2025-03-30T00:59:59.125Z").unwrap();
+        assert_eq!(format!("{outer:.3}"), "2025-03-30T01:59:59.125Z");
+        let node = node_deadline(outer, Some(start), Some(2));
+        assert_eq!(format!("{node:.3}"), "2025-03-30T01:00:01.125Z");
+        assert_eq!(node_deadline(outer, Some(start), Some(7200)), outer);
+        assert_eq!(node_deadline(outer, None, Some(2)), outer);
+
+        let late = Timestamp::MAX
+            .checked_sub(SignedDuration::from_secs(10))
+            .unwrap();
+        assert!(matches!(
+            workflow_deadline(&format!("{late:.3}")),
+            Err(Error::Limit)
+        ));
+        assert_eq!(
+            node_deadline(Timestamp::MAX, Some(late), Some(30)),
+            Timestamp::MAX
+        );
+    }
 }

@@ -9,7 +9,7 @@ publish.workspace = true
 rustix = { version = "1", features = ["fs"] }
 sha2="0.10"
 tempfile="3"
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 getrandom = "0.4"
 serde.workspace = true
 serde_json.workspace = true

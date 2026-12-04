@@ -1,7 +1,7 @@
 //! Sealed calls to the first-party idempotent admission service in this Tenon home.
 use crate::config::ConfigRevision;
 use crate::runs::{Authority, RunError, RunService, StartRun};
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 use tenon_core::{Counter, WorkspaceId};
@@ -70,8 +70,7 @@ pub fn prepare(
         policy_revision: cfg.revision().into(),
         capabilities: vec!["mcp_invoke".into()],
         idempotency: Idempotency::IdempotentKey,
-        expires_at: DateTime::<Utc>::from(SystemTime::now() + Duration::from_secs(ttl.into()))
-            .to_rfc3339_opts(SecondsFormat::Millis, true),
+        expires_at: utc_millis(SystemTime::now() + Duration::from_secs(ttl.into())),
     };
     let seal = SealedEffect::prepare(&e, tenon_store::mcp::MAX_SEAL_BYTES)
         .map_err(|_| RunError::Invalid("invalid admission seal"))?;

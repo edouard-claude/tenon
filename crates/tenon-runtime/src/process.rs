@@ -1,6 +1,6 @@
 //! Fenced execution of explicitly registered BusyBox read-only commands.
 use crate::selected_files::{self, Files};
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -49,9 +49,6 @@ struct Policy {
     image: String,
     epoch: String,
     files: Files,
-}
-fn time(at: SystemTime) -> String {
-    DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 fn validate(
     profile: &Profile,
@@ -152,7 +149,7 @@ pub fn prepare(db: &mut Store, p: Proposal<'_>) -> Result<Value, Error> {
         adapter_revision: entry.revision,
         policy_revision: policy_ref,
         capabilities: vec!["process_run".into()],
-        expires_at: time(SystemTime::now() + Duration::from_secs(p.ttl_seconds.into())),
+        expires_at: utc_millis(SystemTime::now() + Duration::from_secs(p.ttl_seconds.into())),
         idempotency: Idempotency::Opaque,
     };
     let seal = SealedEffect::prepare(&e, 8192).map_err(|_| Error::Invalid)?;
@@ -243,7 +240,7 @@ fn settle(
     disposition: &str,
     out: Outcome,
 ) -> Result<Value, Error> {
-    let mut receipt = base_receipt(seal, disposition, &time(SystemTime::now()));
+    let mut receipt = base_receipt(seal, disposition, &utc_millis(SystemTime::now()));
     receipt["exit_status"] = json!(out.exit);
     receipt["reason"] = json!(out.reason);
     receipt["quiescent"] = json!(out.quiescent);
@@ -370,7 +367,7 @@ fn current(db: &Store, seal: &SealedEffect, policy: &Policy) -> Result<bool, Err
         && state.generation == e.generation
         && state.attempt_active
         && !state.cancel_requested
-        && e.expires_at > time(SystemTime::now()))
+        && e.expires_at > utc_millis(SystemTime::now()))
 }
 pub async fn dispatch(db: &Mutex<Store>, digest: &str) -> Result<Value, Error> {
     use tokio::process::Command;

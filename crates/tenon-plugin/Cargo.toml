@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 wasmparser = { version = "0.254.2", default-features = false, features = ["component-model", "validate", "features"] }
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

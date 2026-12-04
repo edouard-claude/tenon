@@ -1,5 +1,5 @@
 //! Explicit single-use owner grants for one registered upstream tool and exact arguments.
-use chrono::{DateTime, SecondsFormat, Utc};
+use crate::time::utc_millis;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -185,16 +185,13 @@ pub fn prepare(
         adapter_revision: registered.revision,
         policy_revision: registered.catalog_ref.ok_or(Error::Denied)?,
         capabilities: vec!["mcp_invoke".into()],
-        expires_at: timestamp(SystemTime::now() + Duration::from_secs(ttl.into())),
+        expires_at: utc_millis(SystemTime::now() + Duration::from_secs(ttl.into())),
         idempotency: Idempotency::Opaque,
     };
     let seal = SealedEffect::prepare(&effect, MAX_SEAL_BYTES).map_err(|_| Error::Invalid)?;
     db.put_artifact("application/json", seal.canonical())?;
     db.plugin_step(&seal, Step::Prepare)?;
     Ok(json!({"seal":seal.digest(),"effect":effect,"state":"awaiting_approval"}))
-}
-fn timestamp(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 pub(crate) fn read_seal(db: &Store, digest: &str) -> Result<SealedEffect, Error> {
     let seal = SealedEffect::verify_json(&db.read_artifact(digest)?, digest, MAX_SEAL_BYTES)
@@ -264,7 +261,7 @@ fn settle(
         seal,
         disposition,
         output_ref.as_deref(),
-        &timestamp(SystemTime::now()),
+        &utc_millis(SystemTime::now()),
     );
     db.link_native_tool_receipt(seal, &mut receipt)?;
     let receipt_ref = db
@@ -335,7 +332,7 @@ async fn dispatch_inner(store: &Mutex<Store>, digest: &str, native: bool) -> Res
         if !registered.info.enabled
             || registered.info.catalog_ref.as_deref() != Some(&e.policy_revision)
             || registered.info.revision != e.adapter_revision
-            || e.expires_at <= timestamp(SystemTime::now())
+            || e.expires_at <= utc_millis(SystemTime::now())
         {
             return Err(Error::Denied);
         }

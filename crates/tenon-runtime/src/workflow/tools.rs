@@ -45,7 +45,7 @@ impl Coordinator<'_> {
             .ok_or(Error::Stale)?;
         let (id, op, revision) = target(&n.target)?;
         let bytes = wire::canonical(inputs)?;
-        let ttl = self.remaining(&execution.node).num_seconds().clamp(1, 3600) as u32;
+        let ttl = self.remaining(&execution.node).as_secs().clamp(1, 3600) as u32;
         transition(self.store, self.run, RunState::Running, "workflow_progress")?;
         let generation = self.store.run_projection(self.run)?.generation;
         let owner = NodeOwner {
@@ -111,19 +111,16 @@ impl Coordinator<'_> {
             let mut view = plugin_tools::status(self.store, &seal)?;
             let state = view["transition"]["to"].as_str().ok_or(Error::Stale)?;
             let max_ms = view["limits"]["timeout_ms"].as_i64().ok_or(Error::Stale)?;
-            let expired = self.remaining(&id).num_milliseconds() < max_ms
-                || view["effect"]["expires_at"]
-                    .as_str()
-                    .ok_or(Error::Stale)?
-                    .parse::<DateTime<Utc>>()
-                    .map_err(|_| Error::Stale)?
-                    <= timestamp();
+            let expired = self.remaining(&id).as_millis() < i128::from(max_ms)
+                || stored_time(view["effect"]["expires_at"].as_str().ok_or(Error::Stale)?)?
+                    <= Timestamp::now();
             if matches!(state, "authorized" | "awaiting_approval") && (expired || cancelling) {
                 plugin_tools::close_pending(self.store, &seal)?;
                 view = plugin_tools::status(self.store, &seal)?;
             } else if state == "authorized" {
                 transition(self.store, self.run, RunState::Running, "tool_granted")?;
-                let remaining = self.remaining(&id).to_std().unwrap_or_default();
+                let remaining =
+                    std::time::Duration::try_from(self.remaining(&id)).unwrap_or_default();
                 let deadline = std::time::Instant::now()
                     .checked_add(remaining)
                     .ok_or(Error::Limit)?;

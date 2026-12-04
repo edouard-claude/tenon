@@ -157,7 +157,7 @@ impl SealedEffect {
         }
         let value = json::parse_strict(bytes)?;
         if let Err(error) = EFFECT_SCHEMA.validate(&value) {
-            return Err(SealError::Schema(error.instance_path.to_string()));
+            return Err(SealError::Schema(error.instance_path().to_string()));
         }
         let mut effect: Effect = serde_json::from_value(value)?;
         if !effect.expires_at.ends_with(['Z', 'z']) && !effect.expires_at.ends_with("+00:00") {

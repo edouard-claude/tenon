@@ -1,14 +1,11 @@
 use super::{print_json, read_definition_bytes};
 use clap::Subcommand;
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::path::{Path, PathBuf};
 use tenon_core::ScheduleId;
 use tenon_runtime::config::ConfigRevision;
 use tenon_store::{
     Store,
-    schedules::{DateTime, ScheduleDefinition, ScheduleStoreError, Utc},
+    schedules::{FireInstant, ScheduleDefinition, ScheduleStoreError, Timestamp},
 };
 
 #[derive(Subcommand)]
@@ -53,8 +50,8 @@ pub(super) enum ScheduleCommand {
     /// Inspect the next bounded batch of timing decisions without advancing the cursor.
     Preview {
         id: ScheduleId,
-        #[arg(long)]
-        at: Option<DateTime<Utc>>,
+        #[arg(long, value_parser = tenon_store::schedules::parse_rfc3339)]
+        at: Option<FireInstant>,
     },
     /// Claim one due batch and admit eligible runs atomically.
     Tick {
@@ -66,8 +63,8 @@ pub(super) enum ScheduleCommand {
     /// Read committed UTC fire dispositions following an exclusive instant.
     Fires {
         id: ScheduleId,
-        #[arg(long)]
-        after: Option<DateTime<Utc>>,
+        #[arg(long, value_parser = tenon_store::schedules::parse_rfc3339)]
+        after: Option<FireInstant>,
         #[arg(long, default_value_t = 50)]
         limit: u8,
     },
@@ -90,7 +87,7 @@ pub(super) fn execute(
     config: Option<&ConfigRevision>,
 ) -> Result<(), (u8, String)> {
     let mut store = Store::open(home).map_err(|e| (4, e.to_string()))?;
-    let now = DateTime::<Utc>::from(SystemTime::now());
+    let now = Timestamp::now();
     match command {
         ScheduleCommand::RestoreHistory { after, limit } => print_json(
             &store
@@ -124,7 +121,7 @@ pub(super) fn execute(
         ScheduleCommand::Disable { id, if_match } => toggle(&mut store, &id, &if_match, false, now),
         ScheduleCommand::Preview { id, at } => print_json(
             &store
-                .preview_schedule(&id, at.unwrap_or(now))
+                .preview_schedule(&id, at.unwrap_or(now.into()))
                 .map_err(failure)?,
         ),
         ScheduleCommand::Tick { id, execute } => {
@@ -156,7 +153,7 @@ fn toggle(
     id: &ScheduleId,
     expected: &str,
     enabled: bool,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), (u8, String)> {
     let mut definition = store.schedule(id).map_err(failure)?.definition;
     definition.enabled = enabled;
